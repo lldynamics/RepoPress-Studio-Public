@@ -27,9 +27,7 @@ struct MarkdownOutlinePopover: View {
   let activeItemID: String?
   @Binding var collapsedItemIDs: Set<String>
   let foldedBodyHeadingLocations: Set<Int>
-  let canFoldBody: (MarkdownOutlineItem) -> Bool
-  let canPromoteSubtree: (MarkdownOutlineItem) -> Bool
-  let canDemoteSubtree: (MarkdownOutlineItem) -> Bool
+  let outlineActions: [Int: MarkdownOutlineActions]
   let isPinned: Bool
   let width: CGFloat
   let fillsAvailableHeight: Bool
@@ -54,9 +52,7 @@ struct MarkdownOutlinePopover: View {
     activeItemID: String?,
     collapsedItemIDs: Binding<Set<String>>,
     foldedBodyHeadingLocations: Set<Int> = [],
-    canFoldBody: @escaping (MarkdownOutlineItem) -> Bool = { _ in false },
-    canPromoteSubtree: @escaping (MarkdownOutlineItem) -> Bool = { $0.level > 1 },
-    canDemoteSubtree: @escaping (MarkdownOutlineItem) -> Bool = { $0.level < 6 },
+    outlineActions: [Int: MarkdownOutlineActions] = [:],
     isPinned: Bool,
     width: CGFloat = 280,
     fillsAvailableHeight: Bool? = nil,
@@ -83,9 +79,7 @@ struct MarkdownOutlinePopover: View {
     self.activeItemID = activeItemID
     self._collapsedItemIDs = collapsedItemIDs
     self.foldedBodyHeadingLocations = foldedBodyHeadingLocations
-    self.canFoldBody = canFoldBody
-    self.canPromoteSubtree = canPromoteSubtree
-    self.canDemoteSubtree = canDemoteSubtree
+    self.outlineActions = outlineActions
     self.isPinned = isPinned
     self.width = width
     self.fillsAvailableHeight = fillsAvailableHeight ?? isPinned
@@ -297,6 +291,7 @@ struct MarkdownOutlinePopover: View {
 
   @ViewBuilder
   func outlineActionContents(for item: MarkdownOutlineItem) -> some View {
+    let actions = isSnapshotCurrent ? outlineActions[item.headingLocation] : nil
     Button {
       onAction(.moveUp, item)
     } label: {
@@ -324,16 +319,16 @@ struct MarkdownOutlinePopover: View {
     } label: {
       Label("提升章节及子标题层级", systemImage: "decrease.indent")
     }
-    .disabled(!canPromoteSubtree(item))
+    .disabled(actions?.canPromoteSubtree != true)
 
     Button {
       onAction(.demoteSubtree, item)
     } label: {
       Label("降低章节及子标题层级", systemImage: "increase.indent")
     }
-    .disabled(!canDemoteSubtree(item))
+    .disabled(actions?.canDemoteSubtree != true)
 
-    if canFoldBody(item) {
+    if actions?.canFoldBody == true {
       Button {
         onAction(.toggleBodyFold, item)
       } label: {

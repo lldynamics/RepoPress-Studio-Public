@@ -8,6 +8,16 @@ services:
       OLLAMA_MAX_LOADED_MODELS: "1"
     volumes:
       - embeddings-data:/root/.ollama
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Optional: bound container RAM according to your NAS capacity (e.g. mem_limit: 2g).
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
     restart: unless-stopped
   translation:
     image: libretranslate/libretranslate@sha256:ebb53bc483dba812ada3544e64ed47a3ead042cd48bd50f00c10dd079a7e0401
@@ -16,6 +26,15 @@ services:
       LT_HOST: "127.0.0.1"
       # Add extra LibreTranslate language codes (e.g. en,zh,ja,ko,fr,de,es) if you translate RSS/articles in other languages.
       LT_LOAD_ONLY: "en,zh"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
     restart: unless-stopped
 volumes:
   embeddings-data:

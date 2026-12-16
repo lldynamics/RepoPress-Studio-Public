@@ -17,10 +17,43 @@ struct TaxonomySuggestionField: View {
     let additional = Self.additionalSuggestions(values: values, suggestions: suggestions)
 
     VStack(alignment: .leading, spacing: 6) {
-      Text(LocalizedStringKey(title))
-        .font(.workbenchMetadata)
-        .foregroundStyle(.workbenchSecondary)
+      HStack(spacing: WorkbenchSpacing.content) {
+        Text(LocalizedStringKey(title))
+          .font(.workbenchBody)
+          .foregroundStyle(.workbenchSecondary)
+          .fixedSize()
+        TextField(LocalizedStringKey(title), text: $entryText, prompt: Text(addPrompt))
+          .textFieldStyle(.plain)
+          .padding(.vertical, WorkbenchSpacing.tight)
+          .focused($isEntryFocused)
+          .onSubmit(commitEntry)
+          .onChange(of: isEntryFocused) { _, isFocused in
+            // Typed text is kept when focus leaves, as the old free-text field did.
+            if !isFocused { commitEntry() }
+          }
+          .accessibilityLabel(LocalizedStringKey(title))
+          .accessibilityValue(
+            values.isEmpty
+              ? String(localized: "未填写") : values.joined(separator: ", ")
+          )
+          .accessibilityHint("输入后按回车添加，可用逗号分隔多个")
 
+        if !additional.isEmpty {
+          Menu {
+            ForEach(additional, id: \.self) { suggestion in
+              Button(suggestion) { append(suggestion) }
+                .accessibilityLabel(String(localized: "添加“\(suggestion)”"))
+            }
+          } label: {
+            Image(systemName: "plus.circle")
+          }
+          .menuStyle(.borderlessButton)
+          .menuIndicator(.hidden)
+          .fixedSize()
+          .help(Text(addPrompt))
+          .accessibilityLabel(Text(addPrompt))
+        }
+      }
       if !selected.isEmpty {
         WorkbenchFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
           ForEach(selected, id: \.self) { value in
@@ -29,29 +62,6 @@ struct TaxonomySuggestionField: View {
         }
       }
 
-      TextField(LocalizedStringKey(title), text: $entryText, prompt: Text(addPrompt))
-        .textFieldStyle(.roundedBorder)
-        .focused($isEntryFocused)
-        .onSubmit(commitEntry)
-        .onChange(of: isEntryFocused) { _, isFocused in
-          // Typed text is kept when focus leaves, as the old free-text field did.
-          if !isFocused { commitEntry() }
-        }
-        .accessibilityLabel(LocalizedStringKey(title))
-        .accessibilityValue(
-          values.isEmpty
-            ? String(localized: "未填写") : values.joined(separator: ", ")
-        )
-        .accessibilityHint("输入后按回车添加，可用逗号分隔多个")
-
-      if !additional.isEmpty {
-        WorkbenchFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
-          ForEach(additional, id: \.self) { suggestion in
-            suggestionChip(suggestion)
-          }
-        }
-        .padding(.vertical, 2)
-      }
     }
   }
 
@@ -72,37 +82,9 @@ struct TaxonomySuggestionField: View {
       .accessibilityLabel(String(localized: "移除“\(value)”"))
     }
     .padding(.horizontal, WorkbenchSpacing.control)
-    .padding(.vertical, WorkbenchSpacing.tight)
-    .background(workbenchAccentColor.opacity(0.18), in: Capsule())
+    .background(workbenchAccentColor.opacity(WorkbenchOpacity.selectionBackground), in: Capsule())
     .foregroundStyle(workbenchAccentColor)
-    .overlay(Capsule().stroke(workbenchAccentColor.opacity(0.4), lineWidth: 1))
     .accessibilityElement(children: .contain)
-  }
-
-  private func suggestionChip(_ suggestion: String) -> some View {
-    Button {
-      append(suggestion)
-    } label: {
-      HStack(spacing: 3) {
-        Image(systemName: "plus")
-          .font(.workbenchMetadata)
-        Text(suggestion)
-          .font(.workbenchMetadata)
-      }
-      .padding(.horizontal, WorkbenchSpacing.control)
-      .padding(.vertical, WorkbenchSpacing.tight)
-      .foregroundStyle(.workbenchSecondary)
-      .overlay(
-        Capsule()
-          .strokeBorder(
-            Color.primary.opacity(0.22),
-            style: StrokeStyle(lineWidth: 1, dash: [3, 2])
-          )
-      )
-      .contentShape(Capsule())
-    }
-    .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.bubble))
-    .accessibilityLabel(String(localized: "添加“\(suggestion)”"))
   }
 
   private func commitEntry() {

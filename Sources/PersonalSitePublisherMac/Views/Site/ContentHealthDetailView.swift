@@ -39,6 +39,7 @@ struct ContentHealthDetailView: View {
   @State private var showsSuppressionSettings = false
   @State private var suppressionErrorMessage: String?
   @State private var scannedHealthVersion: Int?
+  @State private var paragraphReview: ContentHealthParagraphReviewRequest?
 
   init(
     store: WorkbenchStore,
@@ -78,7 +79,7 @@ struct ContentHealthDetailView: View {
         refreshContentHealthSnapshot()
       }
       .onChange(of: filter) { _, newFilter in
-        applyPreferredGrouping(for: newFilter)
+        articleGrouping = Self.preferredGrouping(for: newFilter)
         if newFilter != .overview {
           sourceFilter = Self.preferredSource(for: newFilter)
           aiFixFilter = Self.preferredAIFixFilter(for: newFilter)
@@ -98,6 +99,9 @@ struct ContentHealthDetailView: View {
       }
       .background(articleInfoAssistHost)
       .sheet(item: $aiFixResultPreview) { ArticleInfoResultSheet(details: $0) }
+      .sheet(item: $paragraphReview) {
+        ContentHealthParagraphReviewSheet(store: store, request: $0, health: healthState)
+      }
       .sheet(item: $slugReferenceReview) { review in
         SlugReferenceUpdateReviewSheet(review: review) {
           applyReviewedSlugReferences(review)
@@ -114,6 +118,7 @@ struct ContentHealthDetailView: View {
       }
       .onChange(of: store.activeProfileID) {
         showsSuppressionSettings = false
+        paragraphReview = nil
         suppressionErrorMessage = nil
         issueSelection.wrappedValue = nil
         issueSearch = ""
@@ -127,19 +132,14 @@ struct ContentHealthDetailView: View {
       .accessibilityIdentifier("content-health-workspace")
   }
 
-  private func applyPreferredGrouping(for newFilter: ContentHealthContextFilter) {
-    articleGrouping = Self.preferredGrouping(for: newFilter)
-  }
-
-  @ViewBuilder
   private var detailContent: some View {
     ScrollView(.vertical, showsIndicators: true) {
       VStack(alignment: .leading, spacing: WorkbenchSpacing.content) {
-        if let result = slugReferenceResult {
-          SlugReferenceUpdateResultView(result: result) { draftID in
-            guard store.focusDraft(draftID, section: .contentHealth) else { return }
-            showsSlugRecoveryVersions = true
-          }
+        SlugReferenceHistorySection(
+          store: store, result: $slugReferenceResult, refresh: { refreshContentHealthSnapshot() }
+        ) { draftID in
+          guard store.focusDraft(draftID, section: .contentHealth) else { return }
+          showsSlugRecoveryVersions = true
         }
         healthSnapshotContent
           .accessibilityElement(children: .contain)
@@ -152,9 +152,10 @@ struct ContentHealthDetailView: View {
   @ViewBuilder
   private var healthSnapshotContent: some View {
     if let healthSnapshotErrorMessage {
-      snapshotFailureState(healthSnapshotErrorMessage)
+      ContentHealthSnapshotFailureState(
+        errorMessage: healthSnapshotErrorMessage, retry: refreshContentHealthSnapshot)
     } else if wasHealthSnapshotCancelled {
-      snapshotCancelledState
+      ContentHealthSnapshotCancelledState(refresh: refreshContentHealthSnapshot)
     } else if let snapshot = healthSnapshot, snapshot.profileID == store.activeProfileID,
       let presentation = articlePresentation,
       presentation.matches(
@@ -250,6 +251,14 @@ struct ContentHealthDetailView: View {
         }
       }
 
+      if let version = scannedHealthVersion, version == healthState.snapshotVersion,
+        let request = ContentHealthParagraphReviewRequest(
+          rows: issueRows, profileID: snapshot.profileID, version: version)
+      {
+        Button("批量审阅重复段落…") { paragraphReview = request }
+          .accessibilityIdentifier("content-health-review-duplicates")
+          .disabled(isHealthSnapshotRefreshing)
+      }
       if issueRows.isEmpty {
         filteredEmptyState(snapshot)
       } else {
@@ -527,32 +536,8 @@ struct ContentHealthDetailView: View {
     aiFixResultPreview = nil
   }
 
-  private var snapshotCancelledState: some View {
-    ContentHealthSnapshotCancelledState(refresh: refreshContentHealthSnapshot)
-  }
-
-  private func snapshotFailureState(_ errorMessage: String) -> some View {
-    ContentHealthSnapshotFailureState(
-      errorMessage: errorMessage, retry: refreshContentHealthSnapshot)
-  }
-
   private func prepareSlugReferenceReview(draftID: UUID) {
-    guard let target = store.draft(for: draftID),
-      let impact = store.slugChangeImpact(for: draftID)
-    else { return }
-    var sources: [UUID: (draft: ArticleDraft, body: String, path: String)] = [:]
-    for sourceID in Set(impact.references.map(\.sourceDraftID)) {
-      guard let draft = store.draft(for: sourceID) else { continue }
-      sources[sourceID] = (
-        draft, store.draftBodyEditorBuffer(for: sourceID).bodyMarkdown,
-        store.profile(for: draft).markdownPath(for: draft)
-      )
-    }
-    guard
-      let review = SlugReferenceUpdateReview(
-        profileID: store.activeProfileID,
-        impact: impact, targetSlug: target.slug, sources: sources)
-    else {
+    guard let review = SlugReferenceUpdateReview(store: store, draftID: draftID) else {
       slugReferenceResult = SlugReferenceUpdateResult(
         application: SlugChangeApplicationResult(
           wasApplied: false, message: String(localized: "引用已发生变化，请重新检查后再审阅。")), review: nil)
@@ -566,13 +551,10 @@ struct ContentHealthDetailView: View {
     guard store.activeProfileID == review.profileID else { return }
     let result = store.updateReferencesForPendingSlugChange(
       draftID: review.impact.targetDraftID,
-      expectedImpact: review.impact,
-      expectedTargetSlug: review.targetSlug
+      expectedImpact: review.impact, expectedTargetSlug: review.targetSlug
     )
     slugReferenceResult = SlugReferenceUpdateResult(application: result, review: review)
-    if result.wasApplied {
-      refreshContentHealthSnapshot()
-    }
+    if result.wasApplied { refreshContentHealthSnapshot() }
   }
 
   private func slugChangeResolutionCard(_ impact: SlugChangeImpact) -> some View {

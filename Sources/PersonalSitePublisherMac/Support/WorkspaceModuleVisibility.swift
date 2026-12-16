@@ -89,3 +89,17 @@ struct WorkspaceModuleVisibilityStorage: DynamicProperty {
     Binding(get: { wrappedValue }, set: { wrappedValue = $0 })
   }
 }
+
+/// AppStorage can invalidate its dynamic property on unrelated defaults writes.
+/// Only forward changes to the effective module flags to the whole workspace.
+struct WorkspaceModuleVisibilityObserver: ViewModifier {
+  @WorkspaceModuleVisibilityStorage private var storedVisibility
+  let session: WorkspaceWindowSession
+  let onChange: (WorkspaceModuleVisibility) -> Void
+
+  func body(content: Content) -> some View {
+    content.onChange(of: storedVisibility, initial: true) { _, value in
+      if session.moduleVisibility != value { onChange(value) }
+    }
+  }
+}

@@ -3,7 +3,7 @@ import Foundation
 /// The atomic destination named by a publish-readiness finding. This remains
 /// independent of SwiftUI so every caller can make the same routing decision.
 public enum PublishReadinessTarget: Equatable, Sendable {
-  case body(query: String?)
+  case body(query: String?, range: NSRange? = nil)
   case metadata(field: String?)
   case images(attachmentID: UUID?)
   case seo

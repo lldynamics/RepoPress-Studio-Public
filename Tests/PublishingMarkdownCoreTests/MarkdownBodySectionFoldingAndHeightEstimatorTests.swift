@@ -83,6 +83,49 @@ final class MarkdownBodySectionFoldingAndHeightEstimatorTests: XCTestCase {
     XCTAssertNotEqual(newDeepDive.headingLocation, deepDive.headingLocation)
   }
 
+  func testParsedFoldSectionsRetainNestedIdentityAndRejectNewAmbiguity() {
+    let original = "## A\n### 同名\nA1\n## B\n### 同名\nB1\n## C\n末段"
+    let edited = "前言🌲\r\n" + original + "\n## C\n另一段"
+    let old = MarkdownBodySectionFoldingService.foldableSections(in: original)
+    let updated = MarkdownBodySectionFoldingService.foldableSections(in: edited)
+    XCTAssertEqual(old.map(\.title), ["A", "同名", "B", "同名", "C"])
+    XCTAssertEqual(updated.map(\.title), ["A", "同名", "B", "同名", "C", "C"])
+    guard old.count == 5, updated.count == 6 else { return }
+    let folded: Set<Int> = [
+      old[0].headingLocation, old[1].headingLocation,
+      old[3].headingLocation, old[4].headingLocation,
+    ]
+    let remapped = MarkdownBodySectionFoldingService.remappedFoldedHeadingLocations(
+      previousMarkdown: original, updatedSections: updated, foldedHeadingLocations: folded)
+    XCTAssertEqual(
+      remapped,
+      [updated[0].headingLocation, updated[1].headingLocation, updated[3].headingLocation])
+    XCTAssertEqual(
+      remapped,
+      MarkdownBodySectionFoldingService.remappedFoldedHeadingLocations(
+        previousMarkdown: original, updatedMarkdown: edited, foldedHeadingLocations: folded))
+    XCTAssertEqual(
+      MarkdownBodySectionFoldingService.resolvedFoldedSections(
+        from: updated, foldedHeadingLocations: remapped),
+      [updated[0], updated[3]])
+    let afterUnfold = remapped.subtracting([updated[0].headingLocation])
+    XCTAssertEqual(
+      MarkdownBodySectionFoldingService.resolvedFoldedSections(
+        from: updated, foldedHeadingLocations: afterUnfold),
+      [updated[1], updated[3]])
+  }
+
+  func testResolvingEmptyFoldsSkipsSectionParsing() {
+    func unexpectedScan() -> [MarkdownFoldableSection] {
+      XCTFail("An empty fold selection should not request a document scan")
+      return []
+    }
+    XCTAssertTrue(
+      MarkdownBodySectionFoldingService.resolvedFoldedSections(
+        from: unexpectedScan(), foldedHeadingLocations: []
+      ).isEmpty)
+  }
+
   func testColdStartHeightScanPreservesLineMetricsAcrossUTF16BufferBoundary() {
     let prefix = "outside "
     let body =

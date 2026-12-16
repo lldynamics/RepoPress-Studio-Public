@@ -24,8 +24,12 @@ public struct BrowserWorkbenchAccess {
     var deviceName: String? = nil
   }
 
+  private static let maxFailedPairAttempts = 20
+  private static let failedPairWindow: Duration = .seconds(60)
+
   private var codes: [String: Grant] = [:]
   private var sessions: [String: Grant] = [:]
+  private var failedPairAttempts: [ContinuousClock.Instant] = []
   private let now: () -> ContinuousClock.Instant
   private let pairingLifetime: Duration
   public let localOrigin: String
@@ -137,7 +141,11 @@ public struct BrowserWorkbenchAccess {
     -> String
   {
     prune()
+    guard failedPairAttempts.count < Self.maxFailedPairAttempts else {
+      throw BrowserWorkbenchFailure(status: 429, message: "配对失败次数过多，请稍后再试。")
+    }
     guard code.utf8.count == 64, let grant = codes[code], grant.origin == origin else {
+      failedPairAttempts.append(now())
       throw BrowserWorkbenchFailure(status: 401, message: "配对链接无效或已过期，请从 Mac 重新打开。")
     }
     guard sessions.count < 32 else {
@@ -205,6 +213,7 @@ public struct BrowserWorkbenchAccess {
     let instant = now()
     codes = codes.filter { $0.value.expiresAt > instant }
     sessions = sessions.filter { $0.value.expiresAt > instant }
+    failedPairAttempts.removeAll { $0.duration(to: instant) >= Self.failedPairWindow }
   }
 
   public static func randomSecret() -> String {

@@ -174,7 +174,8 @@ final class BrowserWorkbenchController: ObservableObject {
     return { path, payload in
       try await session.handle(
         path: path, payload: payload,
-        publicationOwner: BrowserWorkbenchRequestContext.current.audience?.ownerID)
+        publicationOwner: BrowserWorkbenchRequestContext.current.audience?.ownerID,
+        savingDevice: BrowserWorkbenchRequestContext.current.savingDevice)
     }
   }
 
@@ -500,6 +501,11 @@ final class BrowserWorkbenchController: ObservableObject {
     eventCancellables.removeAll()
     guard let store = coordinator.store else { return }
     lastObservedPublishingState = store.repository.isPublishing
+    store.nativeWritingHandoffChanges
+      .sink { [weak self] _ in
+        self?.server.broadcast(event: "drafts-changed", payload: [:])
+      }
+      .store(in: &eventCancellables)
     store.$draftMutationRevision
       .dropFirst()
       .sink { [weak self] revision in

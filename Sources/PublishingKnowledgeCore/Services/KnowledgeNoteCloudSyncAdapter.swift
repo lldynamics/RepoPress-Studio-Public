@@ -174,11 +174,13 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
       else { return nil }
       switch kind {
       case .note:
-        guard let stored = try await service.noteAsync(documentID: id) else { return nil }
+        guard let stored = try await localNoteForSync(documentID: id) else { return nil }
         let note = Self.portableNote(stored)
         let current = Self.revisionForUpload(note)
         return .upsert(note: note, revision: current, systemFields: entry.systemFields)
       case .tombstone:
+        // A restore may have committed since the engine enumerated pending IDs.
+        guard try await localNoteForSync(documentID: id) == nil else { return nil }
         return .tombstone(
           id: id, deletedAt: entry.pendingDeletedAt ?? Date(), revision: revision,
           systemFields: entry.systemFields)
@@ -437,6 +439,13 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
         try await recordLocalDeletionIntent(ids: eligibleIDs)
       }
       return try await operation()
+    }
+  }
+
+  func restoreLocalDocuments(ids: Set<UUID>, deletedAt: [UUID: Date]) async throws {
+    try await withMutationGate {
+      try await service.restoreFromRecycleBinAsync(documentIDs: ids, deletedAt: deletedAt)
+      invalidateRestoredDeletions(ids)
     }
   }
 

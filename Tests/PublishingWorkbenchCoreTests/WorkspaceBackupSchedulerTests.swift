@@ -1,12 +1,61 @@
 import Foundation
 import PublishingBackupCore
 import XCTest
+import os
 
 @testable import PublishingKnowledgeCore
 @testable import PublishingWorkbenchCore
 
 @MainActor
 final class WorkspaceBackupSchedulerTests: XCTestCase {
+  func testHistoryIsBoundToVerifiedDataAndClearsBeforeDestinationRefresh() async throws {
+    let harness = try makeHarness()
+    defer { harness.cleanup() }
+    let scheduler = makeScheduler(harness)
+    await scheduler.performBackup(isAutomatic: true)
+    let initial = try XCTUnwrap(scheduler.recentBackups.first)
+    XCTAssertTrue(scheduler.isCurrentSnapshot(initial))
+    XCTAssertEqual(initial.verifiedCategories, [.operationHistory])
+    XCTAssertEqual(initial.manifestDigest?.count, 32)
+    await scheduler.refreshRecentBackups()
+    XCTAssertFalse(scheduler.isRefreshingBackups)
+    let refreshed = try XCTUnwrap(scheduler.recentBackups.first)
+    XCTAssertEqual(initial.manifestDigest, refreshed.manifestDigest)
+    XCTAssertTrue(scheduler.isCurrentSnapshot(refreshed))
+    var changed = refreshed
+    changed.manifestDigest = nil
+    XCTAssertFalse(scheduler.isCurrentSnapshot(changed))
+    let other = harness.rootURL.appendingPathComponent("new-location", isDirectory: true)
+    try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+    try scheduler.setDestinationFolder(other)
+    XCTAssertTrue(scheduler.recentBackups.isEmpty)
+    XCTAssertFalse(scheduler.isCurrentSnapshot(refreshed))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: initial.backupURL.path))
+    await scheduler.refreshRecentBackups()
+    XCTAssertTrue(scheduler.recentBackups.isEmpty)
+    await scheduler.stopAndWaitForBackgroundWork()
+  }
+
+  func testHistoryHasStableOrderAndBoundsCachedSnapshotsWithoutPruning() async throws {
+    let harness = try makeHarness()
+    defer { harness.cleanup() }
+    let scheduler = makeScheduler(harness)
+    await scheduler.performBackup(isAutomatic: true)
+    let initial = try XCTUnwrap(scheduler.recentBackups.first)
+    let limit = WorkspaceBackupScheduler.selectedDiskRecentInventoryLimit
+    let history = (0..<(limit + 5)).map { index in
+      var snapshot = initial
+      snapshot.createdAt = Date(timeIntervalSince1970: TimeInterval(index / 2))
+      snapshot.backupURL = harness.rootURL.appendingPathComponent("copy-\(index)")
+      return snapshot
+    }
+    let ordered = WorkspaceBackupInventoryWorker.sortedHistory(history)
+    XCTAssertEqual(ordered.count, limit)
+    XCTAssertEqual(ordered.first, history.last)
+    XCTAssertEqual(ordered, WorkspaceBackupInventoryWorker.sortedHistory(history.reversed()))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: initial.backupURL.path))
+  }
+
   func testAutomaticBackupSwitchPreservesExistingPlanUntilExplicitReenable() async throws {
     let harness = try makeHarness()
     defer { harness.cleanup() }
@@ -991,6 +1040,26 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
     XCTAssertEqual(scheduler.settings.frequency, initialFrequency)
   }
 
+  func testPerformBackupOffloadsDirectoryCreationAndMoveOffMainThread() async throws {
+    let harness = try makeHarness()
+    defer { harness.cleanup() }
+    let recordingFileManager = MainThreadRecordingFileManager()
+    let scheduler = WorkspaceBackupScheduler(
+      store: harness.store,
+      defaults: harness.defaults,
+      fileManager: recordingFileManager,
+      defaultDestinationFolderURL: harness.injectedBackupURL
+    )
+    scheduler.setSelectedCategories([.operationHistory])
+
+    await scheduler.performBackup(isAutomatic: true)
+
+    let backupPath = try XCTUnwrap(scheduler.settings.lastBackupPath)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: backupPath))
+    XCTAssertGreaterThan(recordingFileManager.operationCount, 0)
+    XCTAssertEqual(recordingFileManager.mainThreadOperations, [])
+  }
+
   private func makeScheduler(_ harness: WorkspaceBackupSchedulerHarness) -> WorkspaceBackupScheduler
   {
     let scheduler = WorkspaceBackupScheduler(
@@ -1109,5 +1178,36 @@ private struct WorkspaceBackupSchedulerHarness {
   func cleanup() {
     defaults.removePersistentDomain(forName: suiteName)
     try? FileManager.default.removeItem(at: rootURL)
+  }
+}
+
+private final class MainThreadRecordingFileManager: FileManager {
+  private let state = OSAllocatedUnfairLock(initialState: (count: 0, mainThreadOps: [String]()))
+
+  var operationCount: Int { state.withLock(\.count) }
+  var mainThreadOperations: [String] { state.withLock(\.mainThreadOps) }
+
+  private func record(_ operation: String) {
+    let onMain = Thread.isMainThread
+    state.withLock { state in
+      state.count += 1
+      if onMain { state.mainThreadOps.append(operation) }
+    }
+  }
+
+  override func createDirectory(
+    at url: URL,
+    withIntermediateDirectories createIntermediates: Bool,
+    attributes: [FileAttributeKey: Any]? = nil
+  ) throws {
+    record("createDirectory")
+    try super.createDirectory(
+      at: url, withIntermediateDirectories: createIntermediates, attributes: attributes
+    )
+  }
+
+  override func moveItem(at srcURL: URL, to dstURL: URL) throws {
+    record("moveItem")
+    try super.moveItem(at: srcURL, to: dstURL)
   }
 }

@@ -1,9 +1,81 @@
+import Combine
 import XCTest
 
 @testable import PublishingWorkbenchCore
 
 @MainActor
 final class DraftScopedPreflightSchedulingTests: XCTestCase {
+  func testPassiveListChecksWaitThroughAnEditingCommitOnlyForTheAffectedList() throws {
+    let store = try TestWorkbenchFactory.makeStore(prefix: "DraftListCheckIdle")
+    let draft = makeDraft(profile: store.activeProfile, title: "A", slug: "a", body: "正文")
+    store.setDrafts([draft])
+    let ids = [draft.id]
+    XCTAssertNil(store.draftListCheckDeadline(for: ids))
+    let edit = try XCTUnwrap(
+      store.stageDraftBody("正文🚀", for: draft.id, baseRevision: 0, notifyEditorObservers: false))
+    let time = try XCTUnwrap(store.publishingStore.documentSession.lastLiveBodyEdit?.time)
+    let deadline = try XCTUnwrap(store.draftListCheckDeadline(for: ids, now: time))
+    XCTAssertEqual(deadline - time, .milliseconds(240))
+    XCTAssertNil(store.draftListCheckDeadline(for: [UUID()], now: time))
+    store.flushDraftBodyEditorBuffer(for: draft.id)
+    XCTAssertFalse(store.draftBodyEditorBuffer(for: draft.id).isDirty)
+    XCTAssertEqual(store.draftListCheckDeadline(for: ids, now: time), deadline)
+    XCTAssertNil(store.draftListCheckDeadline(for: ids, now: deadline))
+    let external = try XCTUnwrap(
+      store.stageDraftBody("外部修改", for: draft.id, baseRevision: edit.buffer.revision))
+    XCTAssertTrue(external.wasAccepted)
+    XCTAssertNil(store.draftListCheckDeadline(for: ids, now: time))
+  }
+
+  func testLiveEditsInvalidateImmediatelyAndPublishFirstAndLatestRevision() async throws {
+    let store = try TestWorkbenchFactory.makeStore(prefix: "LiveEditPresentation")
+    let draft = makeDraft(profile: store.activeProfile, title: "A", slug: "a", body: "初稿")
+    store.setDrafts([draft])
+    let initial = try XCTUnwrap(store.draftPreflightRefreshIdentity(for: draft.id))
+    let session = store.publishingStore.publishSession
+    try await Task.sleep(for: .milliseconds(20))
+    var displayed: [UInt64] = []
+    let subscription = session.draftPublishStatusDidChange.sink {
+      displayed.append(store.draftBodyEditorBuffer(for: draft.id).revision)
+    }
+    defer { subscription.cancel() }
+    for revision in UInt64(1)...4 {
+      let result = try XCTUnwrap(
+        store.stageDraftBody(
+          "初稿\(revision)", for: draft.id, baseRevision: revision - 1,
+          notifyEditorObservers: false))
+      XCTAssertTrue(result.wasAccepted)
+      XCTAssertEqual(
+        store.draftPreflightRefreshIdentity(for: draft.id)?.draftInputGeneration,
+        initial.draftInputGeneration + revision)
+      try await Task.sleep(for: .milliseconds(10))
+      XCTAssertEqual(displayed, [1])
+    }
+    for _ in 0..<60 where displayed.count < 2 {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    XCTAssertEqual(displayed, [1, 4])
+    XCTAssertTrue(store.draftBodyEditorBuffer(for: draft.id).isDirty)
+  }
+
+  func testSwitchingDraftOrReceivingExternalChangeSupersedesDeferredStatus() async throws {
+    let store = try TestWorkbenchFactory.makeStore(prefix: "LiveEditSwitch")
+    let session = store.publishingStore.publishSession
+    try await Task.sleep(for: .milliseconds(20))
+    var count = 0
+    let subscription = session.draftPublishStatusDidChange.sink { count += 1 }
+    defer { subscription.cancel() }
+    let first = UUID()
+    let second = UUID()
+    for (id, expected) in [(first, 1), (first, 1), (second, 2), (second, 2), (nil, 3)] {
+      session.invalidateDraftPreflightInputs(liveDraftID: id)
+      try await Task.sleep(for: .milliseconds(10))
+      XCTAssertEqual(count, expected)
+    }
+    try await Task.sleep(for: .milliseconds(300))
+    XCTAssertEqual(count, 3)
+  }
+
   func testRunPreflightOnlyFlushesTheSelectedDraftBuffer() throws {
     let store = try TestWorkbenchFactory.makeStore(prefix: "DraftScopedPreflightSelected")
     let profile = store.activeProfile

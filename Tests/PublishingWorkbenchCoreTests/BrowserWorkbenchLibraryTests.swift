@@ -586,6 +586,10 @@ final class BrowserWorkbenchLibraryTests: XCTestCase {
     XCTAssertEqual(firstItem["feedTitle"] as? String, "Swift Weekly")
     XCTAssertEqual(firstItem["author"] as? String, "Chris")
 
+    let excluded = try await session.handle(
+      path: "/api/reading/mark-all-read", payload: ["scope": "folder:Tech", "author": "Nobody"])
+    XCTAssertEqual(excluded["marked"] as? Int, 0)
+
     // 2. Mark all read scoped to folder:Tech leaves Design unread
     let marked = try await session.handle(
       path: "/api/reading/mark-all-read", payload: ["scope": "folder:Tech"])

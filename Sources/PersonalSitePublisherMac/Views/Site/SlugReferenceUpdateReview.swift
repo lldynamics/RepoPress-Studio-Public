@@ -25,6 +25,27 @@ struct SlugReferenceUpdateReview: Identifiable {
   let targetSlug: String
   let articles: [Article]
 
+  @MainActor
+  init?(store: WorkbenchStore, draftID: UUID) {
+    guard let target = store.draft(for: draftID),
+      target.belongs(toSiteProfileID: store.activeProfileID),
+      !store.privateContentDisplay(for: target).isMasked,
+      let impact = store.slugChangeImpact(for: draftID)
+    else { return nil }
+    var sources: [UUID: (draft: ArticleDraft, body: String, path: String)] = [:]
+    for id in Set(impact.references.map(\.sourceDraftID)) {
+      guard let draft = store.draft(for: id), draft.belongs(toSiteProfileID: store.activeProfileID),
+        !store.privateContentDisplay(for: draft).isMasked
+      else { return nil }
+      sources[id] = (
+        draft, store.draftBodyEditorBuffer(for: id).bodyMarkdown,
+        store.profile(for: draft).markdownPath(for: draft)
+      )
+    }
+    self.init(
+      profileID: store.activeProfileID, impact: impact, targetSlug: target.slug, sources: sources)
+  }
+
   init?(
     profileID: UUID, impact: SlugChangeImpact, targetSlug: String,
     sources: [UUID: (draft: ArticleDraft, body: String, path: String)]
@@ -37,11 +58,7 @@ struct SlugReferenceUpdateReview: Identifiable {
       guard range.location >= 0, range.length >= 0,
         range.location <= body.length, range.length <= body.length - range.location
       else { return nil }
-      let newTarget =
-        reference.syntax == .wiki
-        ? (targetSlug.trimmedForPublishing.nilIfEmpty
-          ?? impact.newRoute.trimmingCharacters(in: CharacterSet(charactersIn: "/")))
-        : impact.newRoute
+      let newTarget = impact.replacementTarget(for: reference, targetSlug: targetSlug)
       changes.append(
         Change(
           id: reference.id, draftID: reference.sourceDraftID,
@@ -82,6 +99,86 @@ struct SlugReferenceUpdateReview: Identifiable {
 struct SlugReferenceUpdateResult {
   let application: SlugChangeApplicationResult
   let review: SlugReferenceUpdateReview?
+  var undoOutcome: SlugChangeApplicationResult?
+
+  var availableUndo: SlugReferenceUndo? {
+    guard application.wasApplied, undoOutcome?.wasApplied != true, review != nil else { return nil }
+    return application.undo
+  }
+
+  @MainActor
+  static func reviewSavedBatch(in store: WorkbenchStore) -> Self {
+    let unavailable = Self(
+      application: SlugChangeApplicationResult(
+        wasApplied: false,
+        message: String(localized: "无法核对上次引用更新。请检查文章和恢复版本后重试。")), review: nil)
+    guard let saved = store.reviewSavedSlugReferenceUpdate(), let receipt = saved.application.undo,
+      let target = store.draft(for: saved.impact.targetDraftID)
+    else { return unavailable }
+    var sources: [UUID: (draft: ArticleDraft, body: String, path: String)] = [:]
+    for id in Set(saved.impact.references.map(\.sourceDraftID)) {
+      guard let draft = store.draft(for: id), let body = receipt.originalBody(for: id) else {
+        return unavailable
+      }
+      sources[id] = (draft, body, store.activeProfile.markdownPath(for: draft))
+    }
+    guard
+      let review = SlugReferenceUpdateReview(
+        profileID: store.activeProfileID, impact: saved.impact, targetSlug: target.slug,
+        sources: sources)
+    else { return unavailable }
+    return Self(application: saved.application, review: review)
+  }
+
+  @MainActor
+  func isVisible(in store: WorkbenchStore) -> Bool {
+    guard let review else { return true }
+    guard review.profileID == store.activeProfileID else { return false }
+    if let availableUndo, availableUndo.batchID != store.savedSlugReferenceUpdateID { return false }
+    return (review.articles.map(\.id) + [review.impact.targetDraftID]).allSatisfy { id in
+      guard let draft = store.draft(for: id) else { return false }
+      return draft.belongs(toSiteProfileID: review.profileID)
+        && !store.privateContentDisplay(for: draft).isMasked
+    }
+  }
+
+  @MainActor
+  func undoing(_ receipt: SlugReferenceUndo, in store: WorkbenchStore) -> Self {
+    guard availableUndo === receipt, isVisible(in: store) else { return self }
+    var result = self
+    result.undoOutcome = store.undoSlugReferenceUpdate(receipt)
+    return result
+  }
+}
+
+struct SlugReferenceHistorySection: View {
+  let store: WorkbenchStore
+  @Binding var result: SlugReferenceUpdateResult?
+  let refresh: () -> Void
+  let openVersions: (UUID) -> Void
+
+  var body: some View {
+    if let batchID = store.savedSlugReferenceUpdateID,
+      result?.availableUndo?.batchID != batchID
+    {
+      Button {
+        result = .reviewSavedBatch(in: store)
+      } label: {
+        Label("核对上次引用更新…", systemImage: "clock.arrow.circlepath")
+      }
+      .accessibilityIdentifier("content-health-review-last-slug-references")
+    }
+    if let current = result, current.isVisible(in: store) {
+      SlugReferenceUpdateResultView(
+        result: current,
+        undo: { receipt in
+          guard result?.availableUndo === receipt else { return }
+          let updated = current.undoing(receipt, in: store)
+          result = updated
+          if updated.undoOutcome?.wasApplied == true { refresh() }
+        }, openVersions: openVersions)
+    }
+  }
 }
 
 struct SlugReferenceUpdateReviewSheet: View {
@@ -95,7 +192,7 @@ struct SlugReferenceUpdateReviewSheet: View {
     let visibleArticles = review.filteredArticles(searchText: searchText)
     VStack(alignment: .leading, spacing: WorkbenchSpacing.card) {
       HStack(spacing: WorkbenchSpacing.control) {
-        Text("审阅 Slug 引用更新")
+        Text("审阅文章地址变更")
           .font(.workbenchHeadline)
         Spacer()
         if !review.articles.isEmpty {
@@ -128,7 +225,11 @@ struct SlugReferenceUpdateReviewSheet: View {
       }
       Text(review.impact.targetTitle)
         .font(.workbenchBody.weight(.medium))
-      if review.impact.referenceCount == 0 {
+      if review.impact.hasAmbiguousLinks {
+        AccessibleStatusMessage(
+          message: String(localized: "链接地址对应多篇文章，请先处理冲突，再重新审阅。"),
+          severity: .warning)
+      } else if review.impact.referenceCount == 0 {
         Text("当前没有其他文章引用旧路径。")
           .font(.workbenchBody)
       } else {
@@ -199,14 +300,14 @@ struct SlugReferenceUpdateReviewSheet: View {
               }
             }
           }
-          if review.articles.isEmpty {
+          if review.articles.isEmpty && !review.impact.hasAmbiguousLinks {
             EmptyStateView(
               title: "无需更新站内引用",
               message: "没有其他文章链接到此旧路径。确认后将完成本次 Slug 变更核对。",
               systemImage: "checkmark.circle",
               density: .compactPane
             )
-          } else if visibleArticles.isEmpty {
+          } else if visibleArticles.isEmpty && !review.articles.isEmpty {
             EmptyStateView(
               title: "未找到匹配的来源文章",
               systemImage: "line.3.horizontal.decrease.circle",
@@ -229,6 +330,7 @@ struct SlugReferenceUpdateReviewSheet: View {
             ? "确认完成 Slug 变更核对"
             : "确认更新 \(review.impact.referenceCount) 处引用"
         ) { confirm() }
+        .disabled(review.impact.hasAmbiguousLinks)
         .workbenchProminentActionStyle()
         .keyboardShortcut(.defaultAction)
         .accessibilityIdentifier("content-health-confirm-slug-references")
@@ -244,14 +346,33 @@ struct SlugReferenceUpdateReviewSheet: View {
 
 struct SlugReferenceUpdateResultView: View {
   let result: SlugReferenceUpdateResult
+  let undo: (SlugReferenceUndo) -> Void
   let openVersions: (UUID) -> Void
+  @State private var pendingUndo: SlugReferenceUndo?
 
   var body: some View {
+    let outcome = result.undoOutcome ?? result.application
     VStack(alignment: .leading, spacing: 8) {
       AccessibleStatusMessage(
-        message: result.application.message,
-        severity: result.application.wasApplied ? .success : .error)
+        message: outcome.message, severity: outcome.wasApplied ? .success : .error)
       if result.application.wasApplied, let review = result.review {
+        if let receipt = result.availableUndo {
+          Button("撤销本次引用更新…") { pendingUndo = receipt }
+            .accessibilityIdentifier("content-health-undo-slug-references")
+            .alert(
+              "撤销本次引用更新？",
+              isPresented: Binding(
+                get: { pendingUndo === receipt },
+                set: { if !$0 { pendingUndo = nil } }
+              )
+            ) {
+              Button("取消", role: .cancel) {}
+              Button("确认撤销引用更新") { undo(receipt) }
+                .accessibilityIdentifier("content-health-confirm-undo-slug-references")
+            } message: {
+              Text("将恢复本批文章的原引用和待处理旧地址，保留目标文章的新地址。若有后续编辑，整批撤销将停止。")
+            }
+        }
         DisclosureGroup(String(localized: "查看更新文章与恢复版本")) {
           ForEach(review.articles) { article in
             Button {

@@ -187,6 +187,13 @@ final class RPWorkspaceExchangeComparisonCoreTests: XCTestCase {
       (.attachments, { $0.attachments[0].mimeType = "image/jpeg" }),
     ]
 
+    var allChanged = baseline
+    for (_, mutate) in mutations { mutate(&allChanged) }
+    XCTAssertEqual(
+      RPWorkspaceExchangeComparisonCore.changedFields(incoming: allChanged, local: baseline),
+      RPWorkspaceExchangeChangedField.allCases
+    )
+
     for (expectedField, mutate) in mutations {
       var modified = baseline
       mutate(&modified)

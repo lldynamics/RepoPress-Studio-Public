@@ -307,6 +307,9 @@ struct WorkspaceCommandPalette: View {
         synchronizeSelection()
       }
     }
+    .onChange(of: store.privacySettings.masksPrivateContent) { _, _ in
+      updateArticleSearch()
+    }
     .onChange(of: articleScope) { _, _ in
       showsAllArticleResults = false
       updateArticleSearch()
@@ -1005,22 +1008,13 @@ struct WorkspaceCommandPalette: View {
   }
 
   private func updateArticleSearch() {
-    // Empty queries use the lightweight recent-article index. Capture live
-    // editor buffers only when a full-text query can actually run.
-    let inputs =
-      effectiveScope.includesArticles && !normalizedQuery.isEmpty
-      ? publishing.drafts.map { draft in
-        DraftFullTextSearchInput(
-          draft: draft,
-          bodyMarkdown: publishing.draftBodyEditorBuffer(for: draft.id).bodyMarkdown
-        )
-      } : []
     articleSearch.update(
       query: normalizedQuery,
       scope: effectiveScope,
       articleScope: effectiveArticleScope,
       activeProfileID: publishing.activeProfileID,
-      inputs: inputs,
+      drafts: { [publishing] in publishing.drafts },
+      liveBody: { [publishing] in publishing.draftBodyEditorBuffer(for: $0.id).bodyMarkdown },
       masksPrivateContent: store.privacySettings.masksPrivateContent
     )
   }

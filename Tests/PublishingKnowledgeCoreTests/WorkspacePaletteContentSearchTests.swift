@@ -122,6 +122,54 @@ final class WorkspacePaletteContentSearchTests: XCTestCase {
     }
   }
 
+  func testRSSBatchSnippetsRetainPriorityRankAndLimitAcrossPages() async throws {
+    let root = try temporaryDirectory(named: "rss-palette-batch")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("reader.sqlite")
+    let feed = RSSFeed(title: "Batch", url: try XCTUnwrap(URL(string: "https://example.com/rss")))
+    let articles = try (0..<26).map { index in
+      RSSArticle(
+        id: "row-\(index)", feedID: feed.id, title: "Article \(index)",
+        link: try XCTUnwrap(URL(string: "https://example.com/\(index)")),
+        publishedAt: Date(timeIntervalSince1970: Double(100 - index)),
+        summaryHTML: index == 3 ? "palettebatch summary" : "Unrelated",
+        contentHTML: "<p>palettebatch body \(index)</p>"
+      )
+    }
+    do {
+      let database = try RSSReaderDatabase(fileURL: file)
+      try database.upsertFeed(feed)
+      try database.upsertArticles(articles)
+      for index in [0, 1, 2, 7, 23] {
+        let article = articles[index]
+        let source = index == 1 ? articles[0].link : article.link
+        let text = index == 2 ? "Unrelated cache" : "palettebatch cache \(index)"
+        try database.upsertFullTextRecord(
+          .ready(
+            articleID: article.id, contentHTML: "<p>\(text)</p>", plainText: text,
+            sourceURL: source, resolvedURL: source,
+            extractorIdentifier: RSSArticleDOMExtractionService.extractorIdentifier,
+            extractorVersion: RSSArticleDOMExtractionService.extractorVersion,
+            confidence: 0.9, attemptedAt: Date()
+          ))
+      }
+    }
+    let store = RSSReaderStore(fileURL: file)
+    let revision = store.mutationRevision
+    let results = try await store.workspacePaletteSearch(query: "palettebatch", limit: 100)
+    XCTAssertEqual(results.map(\.id), articles.prefix(24).map(\.id))
+    for (index, hit) in results.enumerated() {
+      switch index {
+      case 0, 7, 23: XCTAssertEqual(hit.snippet, "palettebatch cache \(index)")
+      case 3: XCTAssertEqual(hit.snippet, "palettebatch summary")
+      default: XCTAssertEqual(hit.snippet, "palettebatch body \(index)")
+      }
+    }
+    let subset = try await store.workspacePaletteSearch(query: "palettebatch", limit: 7)
+    XCTAssertEqual(subset, Array(results.prefix(7)))
+    XCTAssertEqual(store.mutationRevision, revision)
+  }
+
   func testRSSSnippetPrefersMatchingSnapshotWhenFeedBodyDoesNotMatch() {
     let feedBody = RSSWorkspacePaletteSearchPresentation.preferredFeedBodyText(
       query: "snapshotmarker",

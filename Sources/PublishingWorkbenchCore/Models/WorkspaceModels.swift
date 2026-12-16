@@ -174,6 +174,7 @@ public struct ReleaseRecord: Identifiable, Codable, Hashable, Sendable {
   public var branchName: String?
   public var targetBranch: String?
   public var commitSHA: String?
+  public internal(set) var failureDiagnosis: PublishFailureDiagnosis?
   /// A later PR/MR head explicitly accepted by the user. `commitSHA` always
   /// remains the commit produced by the original publish operation.
   public var acceptedReviewHeadCommitSHA: String?
@@ -211,6 +212,7 @@ public struct ReleaseRecord: Identifiable, Codable, Hashable, Sendable {
     branchName: String? = nil,
     targetBranch: String? = nil,
     commitSHA: String? = nil,
+    failureDiagnosis: PublishFailureDiagnosis? = nil,
     acceptedReviewHeadCommitSHA: String? = nil,
     acceptedReviewHeadAt: Date? = nil,
     reviewNumber: Int? = nil,
@@ -244,6 +246,7 @@ public struct ReleaseRecord: Identifiable, Codable, Hashable, Sendable {
     self.branchName = branchName
     self.targetBranch = targetBranch
     self.commitSHA = commitSHA
+    self.failureDiagnosis = kind == .remotePublishFailure ? failureDiagnosis : nil
     self.acceptedReviewHeadCommitSHA = acceptedReviewHeadCommitSHA
     self.acceptedReviewHeadAt = acceptedReviewHeadAt
     self.reviewNumber = reviewNumber
@@ -323,6 +326,7 @@ public struct ReleaseRecord: Identifiable, Codable, Hashable, Sendable {
     case branchName
     case targetBranch
     case commitSHA
+    case failureDiagnosis
     case acceptedReviewHeadCommitSHA
     case acceptedReviewHeadAt
     case reviewNumber
@@ -360,6 +364,11 @@ public struct ReleaseRecord: Identifiable, Codable, Hashable, Sendable {
     branchName = try container.decodeIfPresent(String.self, forKey: .branchName)
     targetBranch = try container.decodeIfPresent(String.self, forKey: .targetBranch)
     commitSHA = try container.decodeIfPresent(String.self, forKey: .commitSHA)
+    // Older releases lack the hint. A future hint must not invalidate a workspace.
+    if kind == .remotePublishFailure {
+      failureDiagnosis = try container.decodeIfPresent(String.self, forKey: .failureDiagnosis)
+        .flatMap(PublishFailureDiagnosis.init(rawValue:))
+    }
     acceptedReviewHeadCommitSHA = try container.decodeIfPresent(
       String.self, forKey: .acceptedReviewHeadCommitSHA)
     acceptedReviewHeadAt = try container.decodeIfPresent(Date.self, forKey: .acceptedReviewHeadAt)

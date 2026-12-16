@@ -2,12 +2,188 @@ import AppKit
 import Combine
 import PublishingGitCore
 import PublishingTestSupport
+import SwiftUI
 import XCTest
 
 @testable import PersonalSitePublisherMac
 @testable import PublishingWorkbenchCore
 
 final class MarkdownComposerPerformanceTests: XCTestCase {
+  @MainActor
+  func testBacklinkRequestsSeparatePrivacyAndDocumentRevisions() async throws {
+    let profile = SiteProfile.defaultProfile
+    let draft = ArticleDraft.empty(profile: profile)
+    var hidden = ArticleDraft.empty(profile: profile)
+    hidden.visibility = .private
+    let general = ArticleDraft(siteProfileID: profile.id, scope: .general, title: "本地")
+    typealias Request = ArticleBacklinksSection.Request
+    XCTAssertNil(Request(draft: general, profile: profile, revision: 0, includePrivate: true))
+    XCTAssertNil(Request(draft: hidden, profile: profile, revision: 0, includePrivate: false))
+    let visible = try XCTUnwrap(
+      Request(draft: draft, profile: profile, revision: 1, includePrivate: false))
+    let full = try XCTUnwrap(
+      Request(draft: draft, profile: profile, revision: 1, includePrivate: true))
+    XCTAssertNotEqual(visible, full)
+    XCTAssertNotEqual(
+      visible, Request(draft: draft, profile: profile, revision: 2, includePrivate: false))
+    let drafts = [draft, hidden, general]
+    let publicReport = await visible.load(drafts: drafts)
+    let fullReport = await full.load(drafts: drafts)
+    XCTAssertNotNil(publicReport.summary(for: draft.id))
+    XCTAssertNil(publicReport.summary(for: hidden.id))
+    XCTAssertNotNil(fullReport.summary(for: hidden.id))
+    XCTAssertNil(fullReport.summary(for: general.id))
+  }
+
+  @MainActor
+  func testLiveReturnToPublishedTextAdvancesOnlyRevision() {
+    let state = makeSession()
+    let version = state.markdownCompletionBodyVersion
+    var changes = 0
+    let cancellable = state.objectWillChange.sink { changes += 1 }
+    var buffer = DraftBodyEditorBuffer(
+      draftID: UUID(), bodyMarkdown: "正文🚀", revision: 1, isDirty: true)
+    state.liveBodyRevision = buffer.revision
+    state.liveBodyMarkdown = buffer.bodyMarkdown
+    XCTAssertTrue(state.acknowledgeLiveBuffer(buffer))
+    XCTAssertEqual(state.editorBodyRevision, 0)
+    XCTAssertEqual(changes, 0)
+
+    buffer.revision = 2
+    buffer.bodyMarkdown = "正文"
+    state.liveBodyRevision = buffer.revision
+    state.liveBodyMarkdown = buffer.bodyMarkdown
+    XCTAssertTrue(state.acknowledgeLiveBuffer(buffer))
+    XCTAssertTrue(state.acknowledgeLiveBuffer(buffer))
+    XCTAssertEqual(state.editorBodyRevision, 2)
+    XCTAssertEqual(state.markdownCompletionBodyVersion, version)
+    XCTAssertEqual(changes, 1)
+    withExtendedLifetime(cancellable) {}
+  }
+
+  @MainActor
+  func testLiveAcknowledgmentRequiresMatchingRevisionAndExactSource() {
+    let state = makeSession(body: "é")
+    state.liveBodyRevision = 1
+    var buffer = DraftBodyEditorBuffer(
+      draftID: UUID(), bodyMarkdown: "é", revision: 2, isDirty: true)
+    XCTAssertFalse(state.acknowledgeLiveBuffer(buffer))
+    buffer.revision = 1
+    buffer.bodyMarkdown = "e\u{301}"
+    XCTAssertFalse(state.acknowledgeLiveBuffer(buffer))
+    state.liveBodyMarkdown = buffer.bodyMarkdown
+    XCTAssertTrue(state.acknowledgeLiveBuffer(buffer))
+    XCTAssertEqual(state.editorBodyRevision, 0)
+  }
+
+  @MainActor
+  private func makeSession(body: String = "正文") -> MarkdownComposerEditorSessionState {
+    MarkdownComposerEditorSessionState(
+      editorBody: body,
+      editorDocument: body,
+      selectedRange: NSRange(location: 0, length: 0),
+      isFindReplacePresented: false,
+      findQuery: "",
+      replacementText: "",
+      isFindCaseSensitive: false,
+      isFindWholeWord: false,
+      isFindRegularExpression: false,
+      findMatchSnapshot: .empty,
+      editorScrollRestorationUpdate: nil,
+      editorScrollProgress: 0,
+      editorBodyRevision: 0
+    )
+  }
+
+  @MainActor
+  func testFirstMountAcceptsAnEditBeforeBackgroundAnalysis() async throws {
+    let measure = ProcessInfo.processInfo.environment["REPOPRESS_MEASURE_FIRST_MOUNT"] == "1"
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: root.lastPathComponent))
+    defer {
+      defaults.removePersistentDomain(forName: root.lastPathComponent)
+      try? FileManager.default.removeItem(at: root)
+    }
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: root.appendingPathComponent("workspace.json")),
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
+    let paragraph = String(repeating: "一段正文，带有 Markdown 和 emoji 🌲。\n", count: 50)
+    let body = (0..<(measure ? 160 : 6)).map { "## Chapter \($0)\n\(paragraph)" }
+      .joined(separator: "\n")
+    let draft = ArticleDraft(
+      siteProfileID: store.activeProfileID, scope: .general, title: "首开🌲", bodyMarkdown: body)
+    store.setDrafts([draft])
+    store.setSelectedDraftID(draft.id)
+    let router = WorkspaceSceneCommandRouter()
+    _ = NSApplication.shared
+    let window = NSWindow(
+      contentRect: NSRect(x: 60, y: 60, width: 1100, height: 800),
+      styleMask: [.titled], backing: .buffered, defer: false)
+    defer {
+      window.contentView = nil
+      window.orderOut(nil)
+    }
+    var target: MarkdownEditorCommandTarget?
+    func composer() -> MacMarkdownComposerView {
+      MacMarkdownComposerView(
+        draft: .constant(draft), store: store, initialSplitPreviewPresented: false,
+        onCommandTargetReady: { target = $0 })
+    }
+    let start = ContinuousClock.now
+    let view = composer()
+    let constructed = ContinuousClock.now
+    let host = NSHostingView(
+      rootView: view.environmentObject(router).defaultAppStorage(defaults)
+        .frame(width: 1100, height: 800))
+    window.contentView = host
+    window.makeKeyAndOrderFront(nil)
+    host.layoutSubtreeIfNeeded()
+    let deadline = start.advanced(by: .seconds(30))
+    while target?.coordinator?.textView == nil && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    let coordinator = try XCTUnwrap(target?.coordinator)
+    let editor = try XCTUnwrap(coordinator.textView)
+    let ready = ContinuousClock.now
+    XCTAssertTrue(editor.isEditable)
+    let offset = coordinator.bodyUTF16Offset
+    let insertStart = ContinuousClock.now
+    editor.insertText("新🌲", replacementRange: NSRange(location: offset, length: 0))
+    let inserted = ContinuousClock.now
+    let expected = "新🌲" + body
+    XCTAssertEqual((editor.string as NSString).substring(from: offset), expected)
+    XCTAssertEqual(store.draftBodyEditorBuffer(for: draft.id).bodyMarkdown, expected)
+    await coordinator.waitForPendingBindingFlush()
+    XCTAssertEqual((editor.string as NSString).substring(from: offset), expected)
+    XCTAssertEqual(store.draftBodyEditorBuffer(for: draft.id).bodyMarkdown, expected)
+    if measure {
+      let repeated = ContinuousClock.now
+      for _ in 0..<30 { withExtendedLifetime(composer()) {} }
+      let rebuild = repeated.duration(to: .now)
+      print(
+        "First mount utf16=\(body.utf16.count) construct=\(start.duration(to: constructed))"
+          + " ready=\(start.duration(to: ready)) insert=\(insertStart.duration(to: inserted))"
+          + " rebuild30=\(rebuild)")
+    }
+
+    // Exercise a return to identical text, when equality cannot stop at
+    // the first differing scalar. AppKit may vend a bridged NSString.
+    let insertion = "e\u{301}🚀"
+    let end = (editor.string as NSString).length
+    editor.insertText(insertion, replacementRange: NSRange(location: end, length: 0))
+    let live = store.draftBodyEditorBuffer(for: draft.id).bodyMarkdown
+    XCTAssertTrue(live.utf16.elementsEqual((expected + insertion).utf16))
+    XCTAssertTrue(live.isContiguousUTF8)
+    editor.insertText("", replacementRange: NSRange(location: end, length: insertion.utf16.count))
+    await coordinator.waitForPendingBindingFlush()
+    let restored = store.draftBodyEditorBuffer(for: draft.id).bodyMarkdown
+    XCTAssertTrue(restored.utf16.elementsEqual(expected.utf16))
+    XCTAssertTrue(restored.isContiguousUTF8)
+    XCTAssertTrue(coordinator.text.isContiguousUTF8)
+    XCTAssertTrue(coordinator.text.utf16.elementsEqual(editor.string.utf16))
+  }
+
   @MainActor
   func testStatisticsStatePublishesOnlyDistinctSnapshots() {
     let state = MarkdownComposerStatisticsState()

@@ -231,6 +231,113 @@ final class RepositoryImageInventoryServiceTests: XCTestCase {
 }
 
 extension RepositoryImageInventoryServiceTests {
+  private func imageFixture(_ files: [String: Data]) throws -> (URL, SiteProfile) {
+    let root = try temporaryDirectory()
+    let folder = root.appendingPathComponent("static", isDirectory: true)
+    for (path, contents) in files {
+      let file = folder.appendingPathComponent(path)
+      try FileManager.default.createDirectory(
+        at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try contents.write(to: file)
+    }
+    var profile = SiteProfile.defaultProfile
+    profile.localRepositoryRootPath = root.path
+    profile.assetRoot = "static"
+    return (folder, profile)
+  }
+
+  @MainActor
+  func testDuplicateImagesUseFullContentsOfVisibleFilesAndKeepOnePerGroup() async throws {
+    let bytes = Data(repeating: 42, count: 65_536)
+    let original = bytes + Data([1])
+    let small = Data([1, 2, 3])
+    let (folder, profile) = try imageFixture([
+      "a.png": original, "nested/b.jpg": original, "nested/c.png": original,
+      "same-size.png": bytes + Data([2]), "d.png": small, "e.png": small, "unique.png": Data([1]),
+    ])
+    let service = RepositoryImageInventoryService()
+    let inventory = try service.inventory(drafts: [], profile: profile)
+    let paths = Set(inventory.assets.map(\.repositoryPath))
+    let report = try await service.duplicateReportAsync(
+      inventory: inventory, visiblePaths: paths, profile: profile)
+    XCTAssertFalse(report.isIncomplete)
+    XCTAssertEqual(
+      report.groups.map { $0.files.map(\.repositoryPath) },
+      [
+        ["static/a.png", "static/nested/b.jpg", "static/nested/c.png"],
+        ["static/d.png", "static/e.png"],
+      ])
+    XCTAssertEqual(report.groups.map(\.extraBytes), [131_074, 3])
+    XCTAssertEqual(report.extraBytes, 131_077)
+    let filtered = try service.duplicateReport(
+      inventory: inventory, visiblePaths: ["static/a.png", "static/same-size.png"],
+      profile: profile)
+    XCTAssertTrue(filtered.groups.isEmpty)
+    XCTAssertFalse(filtered.isIncomplete)
+    XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("nested/b.jpg")), original)
+  }
+
+  func testDuplicateImagesSkipChangedUnreadableAndLinkedFilesAndFlagPartialScan() throws {
+    let image = Data([1, 2, 3])
+    let (folder, profile) = try imageFixture([
+      "a.png": image, "b.png": image, "gone.png": image, "changed.png": image, "linked.png": image,
+      "subdir/c.png": image, "empty.png": Data(),
+    ])
+    let service = RepositoryImageInventoryService()
+    let inventory = try service.inventory(drafts: [], profile: profile)
+    let partial = RepositoryImageInventory(
+      profileID: inventory.profileID, repositoryRootPath: inventory.repositoryRootPath,
+      assetRootPath: inventory.assetRootPath, assets: inventory.assets, wasTruncated: true)
+    try FileManager.default.removeItem(at: folder.appendingPathComponent("gone.png"))
+    try Data([4]).write(to: folder.appendingPathComponent("changed.png"))
+    try FileManager.default.linkItem(
+      at: folder.appendingPathComponent("linked.png"), to: folder.appendingPathComponent("link.png")
+    )
+    let subdir = folder.appendingPathComponent("subdir")
+    let replacement = folder.deletingLastPathComponent().appendingPathComponent("elsewhere")
+    try FileManager.default.moveItem(at: subdir, to: replacement)
+    try FileManager.default.createSymbolicLink(at: subdir, withDestinationURL: replacement)
+    let report = try service.duplicateReport(
+      inventory: partial, visiblePaths: Set(inventory.assets.map(\.repositoryPath)),
+      profile: profile)
+    XCTAssertTrue(report.isIncomplete)
+    XCTAssertTrue(report.wasTruncated)
+    XCTAssertEqual(report.skippedCount, 5)
+    XCTAssertEqual(
+      report.groups.map { $0.files.map(\.repositoryPath) }, [["static/a.png", "static/b.png"]])
+  }
+
+  func testDuplicateImagesRequireCurrentProfileAndAssetDirectoryAndHonorCancellation() throws {
+    let bytes = Data(repeating: 23, count: 200_000)
+    let (_, profile) = try imageFixture(["first.png": bytes, "second.png": bytes])
+    let service = RepositoryImageInventoryService()
+    let inventory = try service.inventory(drafts: [], profile: profile)
+    let paths = Set(inventory.assets.map(\.repositoryPath))
+    var other = SiteProfile(name: "Other")
+    other.localRepositoryRootPath = profile.localRepositoryRootPath
+    other.assetRoot = profile.assetRoot
+    var changed = profile
+    changed.assetRoot = "elsewhere"
+    var moved = profile
+    moved.localRepositoryRootPath = try temporaryDirectory().path
+    for mismatched in [other, changed, moved] {
+      assertInventoryError(.pathOutsideAssetRoot) {
+        try service.duplicateReport(inventory: inventory, visiblePaths: paths, profile: mismatched)
+      }
+    }
+    var checks = 0
+    XCTAssertThrowsError(
+      try service.duplicateReport(inventory: inventory, visiblePaths: paths, profile: profile) {
+        checks += 1
+        // Initial check, two paths, first candidate, then two chunks of the same file.
+        if checks == 6 { throw CancellationError() }
+      }
+    ) { XCTAssertTrue($0 is CancellationError) }
+    XCTAssertEqual(checks, 6)
+  }
+}
+
+extension RepositoryImageInventoryServiceTests {
   @MainActor
   func testBrowserMediaListsPublicFilesAndImportsWithoutOverwritingOrFollowingLinks() async throws {
     let root = try temporaryDirectory()
@@ -390,5 +497,103 @@ extension RepositoryImageInventoryServiceTests {
       _ = try await session.handle(path: "/api/media/list", payload: [:])
       XCTFail("A session must not access another profile even when both point to the same checkout")
     } catch let failure as BrowserWorkbenchFailure { XCTAssertEqual(failure.status, 401) }
+  }
+}
+
+@MainActor
+extension RepositoryImageInventoryServiceTests {
+  private func consolidationFixture() async throws -> (
+    WorkbenchStore, RepositoryImageConsolidation, ArticleDraft, URL
+  ) {
+    let data = Data(repeating: 11, count: 70_000)
+    let (folder, profile) = try imageFixture(["copy.png": data, "keep.png": data])
+    let service = RepositoryImageInventoryService()
+    let location = try service.validatedAssetLocation(
+      profile: profile, repositoryPath: "static/copy.png")
+    var draft = ArticleDraft(
+      siteProfileID: profile.id, title: "Article",
+      bodyMarkdown:
+        "📝\r\n![Alt](/copy.png \"Title\")\r\n\r\n![B](/copy.png)\r\n\r\n`![example](/copy.png)`")
+    var attachment = RepositoryImageInventoryService.repositoryAttachment(
+      location: location, profile: profile, draft: draft)
+    attachment.caption = "Caption"
+    draft.attachments = [attachment]
+    draft.coverAttachmentID = attachment.id
+    var other = draft
+    other.id = UUID()
+    other.title = "Other"
+    var ambiguous = draft
+    ambiguous.id = UUID()
+    ambiguous.bodyMarkdown = "Prefix ![ambiguous](/copy.png)"
+    var remote = draft
+    remote.id = UUID()
+    remote.attachments[0].remoteObjectKey = "remote"
+    var hidden = draft
+    hidden.id = UUID()
+    hidden.visibility = .private
+    let drafts = [draft, other, ambiguous, remote, hidden]
+    let inventory = try service.inventory(drafts: drafts, profile: profile)
+    let report = try service.duplicateReport(
+      inventory: inventory, visiblePaths: Set(inventory.assets.map(\.repositoryPath)),
+      profile: profile)
+    let group = try XCTUnwrap(report.groups.first)
+    let snapshot = WorkbenchSnapshot(
+      profiles: [profile], activeProfileID: profile.id, drafts: drafts, releaseRecords: [])
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(
+        fileURL: folder.deletingLastPathComponent().appendingPathComponent("workspace.json")),
+      initialSnapshotSource: .preloaded(.init(snapshot: snapshot)), safeMode: true,
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
+    let plan = try await store.previewRepositoryImageConsolidation(
+      group: group, keeping: "static/keep.png", inventory: inventory)
+    XCTAssertEqual(plan.skipped, 3)
+    XCTAssertEqual(plan.edits.map(\.id), [draft.id, other.id])
+    return (store, plan, draft, folder)
+  }
+
+  func testConsolidationPreservesImageBytesMetadataCodeAndRecovery() async throws {
+    let (store, plan, original, folder) = try await consolidationFixture()
+    XCTAssertEqual(plan.edits.first?.imageCount, 2)
+    XCTAssertEqual(store.draft(for: original.id), original)
+    XCTAssertTrue(store.draftVersions.isEmpty)
+    let saved = try await store.applyRepositoryImageConsolidation(
+      plan, selected: [original.id], isCurrent: { true })
+    XCTAssertTrue(saved)
+    let changed = try XCTUnwrap(store.draft(for: original.id))
+    XCTAssertEqual(changed.coverAttachmentID, original.coverAttachmentID)
+    XCTAssertEqual(changed.attachments.first?.id, original.attachments.first?.id)
+    XCTAssertEqual(changed.attachments.first?.caption, "Caption")
+    XCTAssertEqual(changed.attachments.first?.altText, original.attachments.first?.altText)
+    XCTAssertEqual(changed.attachments.first?.repositoryPath, "static/keep.png")
+    XCTAssertEqual(
+      changed.bodyMarkdown,
+      "📝\r\n![Alt](/keep.png \"Title\")\r\n\r\n![B](/keep.png)\r\n\r\n`![example](/copy.png)`")
+    XCTAssertEqual(store.versions(for: original.id).first?.draft, original)
+    XCTAssertEqual(store.drafts[1].bodyMarkdown, original.bodyMarkdown)
+    for name in ["keep.png", "copy.png"] {
+      XCTAssertEqual(
+        try Data(contentsOf: folder.appendingPathComponent(name)),
+        Data(repeating: 11, count: 70_000))
+    }
+  }
+
+  func testConsolidationRejectsChangedImagesAndPendingInputBeforeMutation() async throws {
+    for change in ["bytes", "buffer", "selection"] {
+      let (store, plan, original, folder) = try await consolidationFixture()
+      if change == "bytes" {
+        try Data(repeating: 22, count: 70_000).write(to: folder.appendingPathComponent("keep.png"))
+      } else if change == "buffer" {
+        let revision = store.draftBodyEditorBuffer(for: original.id).revision
+        _ = store.stageDraftBody("typing", for: original.id, baseRevision: revision)
+      }
+      do {
+        _ = try await store.applyRepositoryImageConsolidation(
+          plan, selected: [original.id], isCurrent: { change != "selection" })
+        XCTFail("Stale consolidation succeeded: \(change)")
+      } catch AssetReferenceRepairError.stalePreview {}
+      XCTAssertTrue(store.draftVersions.isEmpty)
+      XCTAssertEqual(store.draft(for: original.id), original)
+    }
   }
 }

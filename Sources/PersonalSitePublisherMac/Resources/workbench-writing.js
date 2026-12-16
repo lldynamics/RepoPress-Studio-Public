@@ -952,10 +952,26 @@ window.RepoPressWriting = (() => {
       if (!host) return;
       try {
         const lineH = parseFloat(getComputedStyle(body).lineHeight) || 24;
-        const rawTop = caretLineTop(body.selectionStart) + lineH - body.scrollTop;
+        const caretBottom = caretLineTop(body.selectionStart) + lineH - body.scrollTop;
+        const caretTop = caretBottom - lineH;
         const hostHeight = host.clientHeight || 360;
-        const clampedTop = Math.max(12, Math.min(rawTop + 4, Math.max(12, hostHeight - Math.min(240, lineH * 8))));
-        popover.style.top = Math.round(clampedTop) + 'px';
+        const popHeight = Math.min(240, popover.offsetHeight || Math.min(220, lineH * 7));
+        const hostRect = typeof host.getBoundingClientRect === 'function' ? host.getBoundingClientRect() : null;
+        const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+        const keyboardBar = document.body?.classList?.contains('mobile-keyboard-open') ? 54 : 8;
+        const viewportBottom = vv ? (vv.offsetTop + vv.height - keyboardBar) : ((typeof window !== 'undefined' ? window.innerHeight : hostHeight) - keyboardBar);
+        const viewportTop = vv ? vv.offsetTop + 8 : 8;
+        const maxTopInHost = hostRect
+          ? Math.min(hostHeight - popHeight - 8, viewportBottom - hostRect.top - popHeight)
+          : (hostHeight - popHeight - 8);
+        const minTopInHost = hostRect ? Math.max(8, viewportTop - hostRect.top) : 8;
+        let top = caretBottom + 4;
+        if (top > maxTopInHost) {
+          // Flip above caret when soft keyboard or bottom edge blocks below
+          const above = caretTop - popHeight - 6;
+          top = above >= minTopInHost ? above : Math.max(minTopInHost, maxTopInHost);
+        }
+        popover.style.top = Math.round(Math.max(8, top)) + 'px';
       } catch {}
     }
 
@@ -986,6 +1002,7 @@ window.RepoPressWriting = (() => {
           btn.append(detailEl);
         }
         btn.addEventListener('mousedown', event => { event.preventDefault(); });
+        btn.addEventListener('pointerdown', event => { if (event.isPrimary) event.preventDefault(); });
         btn.addEventListener('click', () => applyCompletionCandidate(candidate));
         return btn;
       });
@@ -1508,7 +1525,7 @@ window.RepoPressWriting = (() => {
   function ensureAutoConnected() {
     // The full workbench binds with its own API and document provider after its deferred script loads.
     if (autoInstance || document.querySelector('script[src="/workbench.js"]')) return;
-    if (document.getElementById('body') && (document.getElementById('formatBar') || document.getElementById('outlinePanel'))) {
+    if (document.getElementById('body') && (document.getElementById('format-toolbar') || document.getElementById('formatBar') || document.getElementById('outlinePanel'))) {
       autoInstance = connect({});
     }
   }

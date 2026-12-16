@@ -1019,8 +1019,14 @@ extension WritingDraftListCacheTests {
         onSelectDraft: { _ in }, onFocusDraft: { _, _ in }, writingListState: state
       ).environmentObject(router), width: 280, height: 850)
     defer { ui.tearDown() }
-    try await ui.wait { ui.element(identifier: "writing-draft-quick-filter-attention") != nil }
-    for candidate in [DraftListFilter.pendingChanges, .draft, .attention, .all] {
+    try await ui.wait { ui.element(identifier: "writing-draft-quick-filter-ready") != nil }
+    XCTAssertEqual(DraftListFilter.primaryFilters, [.all, .draft, .ready, .published])
+    XCTAssertTrue(DraftListFilter.overflowFilters.contains(.pendingChanges))
+    XCTAssertTrue(DraftListFilter.overflowFilters.contains(.attention))
+    XCTAssertEqual(
+      Set(DraftListFilter.primaryFilters + DraftListFilter.overflowFilters),
+      Set(DraftListFilter.allCases))
+    for candidate in [DraftListFilter.ready, .draft, .published, .all] {
       try ui.press(identifier: "writing-draft-quick-filter-\(candidate.rawValue)")
       try await ui.wait { state.filter == candidate }
     }

@@ -6,9 +6,9 @@ import PublishingMarkdownCore
 import SwiftUI
 
 final class MarkdownEditorScrollView: NSScrollView {
-  /// Paint-only geometry is cached in view coordinates; inset changes must recompute it.
-  var onTextContainerInsetChange: (() -> Void)?
-  private var textContainerInsetNotificationScheduled = false
+  /// Paint-only geometry depends on both the column width and the centering inset.
+  var onTextColumnReflow: (() -> Void)?
+  private var textColumnRepaintScheduled = false
   var onColumnGeometryChange: ((MarkdownEditorColumnGeometry) -> Void)? {
     didSet {
       // A representable may now belong to a different document even when its
@@ -54,7 +54,7 @@ final class MarkdownEditorScrollView: NSScrollView {
   private var previousViewportSize: NSSize?
   private var cachedLayoutWidth: CGFloat = 0
   private var cachedTextHeight: CGFloat?
-  private let documentGeometryObserver = MarkdownEditorDocumentGeometry.Observer()
+  private let geometryObserver = MarkdownEditorDocumentGeometry.Observer()
   private var selectionToKeepVisible: NSRange?
   private var selectionRevealUsesCachedLayout = false
   private var heightInvalidationWorkItem: DispatchWorkItem?
@@ -256,15 +256,15 @@ final class MarkdownEditorScrollView: NSScrollView {
 
   /// Coalesced to the next main-queue turn so the owner repaints against the
   /// settled layout instead of re-entering this layout pass.
-  private func scheduleTextContainerInsetNotification() {
-    guard onTextContainerInsetChange != nil, !textContainerInsetNotificationScheduled else {
+  private func scheduleTextColumnRepaint() {
+    guard onTextColumnReflow != nil, !textColumnRepaintScheduled else {
       return
     }
-    textContainerInsetNotificationScheduled = true
+    textColumnRepaintScheduled = true
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
-      self.textContainerInsetNotificationScheduled = false
-      self.onTextContainerInsetChange?()
+      self.textColumnRepaintScheduled = false
+      self.onTextColumnReflow?()
     }
   }
 
@@ -327,7 +327,7 @@ final class MarkdownEditorScrollView: NSScrollView {
         && abs(cachedLayoutWidth - nextBodyWidth) > 0.5
       ? MarkdownEditorViewportAnchor.capture(in: self) : nil
     super.layout()
-    documentGeometryObserver.observe(textViewForSelection?.textLayoutManager) { [weak self] in
+    geometryObserver.observe(textViewForSelection?.textLayoutManager) { [weak self] in
       self?.cachedTextHeight = nil
       self?.cachedFoldGeometry = nil
       self?.needsLayout = true
@@ -344,10 +344,9 @@ final class MarkdownEditorScrollView: NSScrollView {
       && (cachedTextHeight == nil || viewportSizeChanged || selectionRevealUsesCachedLayout)
     let contentHeight = contentSize.height
     let contentWidth = max(contentSize.width, 1)
-    let bodyWidth = MarkdownEditorColumnGeometry.containerWidth(
+    let layoutWidth = MarkdownEditorColumnGeometry.containerWidth(
       viewportWidth: contentWidth, preferredBodyWidth: preferredBodyWidth)
     let horizontalInset = MarkdownEditorColumnGeometry.horizontalInset
-    let layoutWidth = bodyWidth
     let widthChanged = abs(cachedLayoutWidth - layoutWidth) > 0.5
     if let deferredFrameReflow,
       deferredFrameReflow.text != textView.string
@@ -394,22 +393,19 @@ final class MarkdownEditorScrollView: NSScrollView {
       && !requiresImmediateReflow
     if widthChanged && !defersWidthChangeForLiveResize && !isDeferringFrameReflow {
       textView.textContainer?.containerSize = NSSize(
-        width: layoutWidth,
-        height: CGFloat.greatestFiniteMagnitude
-      )
+        width: layoutWidth, height: .greatestFiniteMagnitude)
       cachedTextHeight = nil
+      if cachedLayoutWidth > 0 { scheduleTextColumnRepaint() }
       cachedLayoutWidth = layoutWidth
       requiresImmediateReflow = false
     }
-    // Center the readable column: the document view spans the full pane (so
-    // the scroller stays at the window edge) and the leftover width becomes
-    // symmetric insets around the current text container.
+    // Center the text column within the full-width document view.
     let containerWidth = textView.textContainer?.containerSize.width ?? layoutWidth
     let centeredInset = max(horizontalInset, ((contentWidth - containerWidth) / 2).rounded(.down))
     let textContainerInset = NSSize(width: centeredInset, height: 16)
     if textView.textContainerInset != textContainerInset {
       textView.textContainerInset = textContainerInset
-      scheduleTextContainerInsetNotification()
+      scheduleTextColumnRepaint()
     }
     let fragmentPadding =
       textView.textContainer?.lineFragmentPadding
@@ -427,35 +423,27 @@ final class MarkdownEditorScrollView: NSScrollView {
       widthChanged && !defersWidthChangeForLiveResize
       ? (finalLiveResizeAnchor ?? normalViewportAnchor)?.origin(afterReflowIn: textView)
       : nil
-    let textHeight =
-      textView.textLayoutManager.map { _ in
-        if shouldRevealSelection {
-          MarkdownEditorDocumentGeometry.ensureSelectionLayout(in: textView)
-        }
-        if let cachedTextHeight {
-          return cachedTextHeight
-        }
-        let measuredHeight = MarkdownEditorDocumentGeometry.height(in: textView) ?? contentHeight
-        cachedTextHeight = measuredHeight
-        return measuredHeight
-      } ?? contentHeight
+    var textHeight = contentHeight
+    if textView.textLayoutManager != nil {
+      if shouldRevealSelection {
+        MarkdownEditorDocumentGeometry.ensureSelectionLayout(in: textView)
+      }
+      textHeight = cachedTextHeight ?? geometryObserver.height(in: textView) ?? contentHeight
+      cachedTextHeight = textHeight
+    }
 
     let foldedPrefixHeight: CGFloat
     let previousFoldPrefixHeight =
       (contentView as? MarkdownFrontMatterClipView)?.hiddenPrefixHeight ?? 0
-    if foldedFrontMatterBodyOffset > 0,
-      foldedFrontMatterBodyOffset <= (textView.string as NSString).length,
-      !Self.canMeasureFrontMatterFold(viewportSize: contentView.bounds.size)
-    {
+    let prefix = MarkdownFrontMatterFoldGeometry.prefix(
+      at: foldedFrontMatterBodyOffset, in: textView)
+    if prefix != nil, !Self.canMeasureFrontMatterFold(viewportSize: contentView.bounds.size) {
       // The first pass can run before the clip view has a size. Measuring then
       // yields a prefix taller than the document, and scrolling to it leaves
       // TextKit 2 anchoring the front matter at the top once the real layout
       // arrives. Keep the previous fold until the viewport is measurable.
       foldedPrefixHeight = previousFoldPrefixHeight
-    } else if foldedFrontMatterBodyOffset > 0,
-      foldedFrontMatterBodyOffset <= (textView.string as NSString).length
-    {
-      let prefix = (textView.string as NSString).substring(to: foldedFrontMatterBodyOffset)
+    } else if let prefix {
       if let cache = cachedFoldGeometry, cache.prefix == prefix,
         abs(cache.width - layoutWidth) < 0.5, !widthChanged
       {
@@ -878,6 +866,11 @@ final class MarkdownEditorScrollView: NSScrollView {
       }
 
       let editIndex = performanceTypingEditCount + 1
+      #if SCREENSHOT_CAPTURE_BUILD
+        let drawInterval = Self.performanceSignposter.beginInterval(
+          "AutoTypingToDraw", id: Self.performanceSignposter.makeSignpostID(),
+          "editIndex: \(editIndex, privacy: .public)")
+      #endif
       let stepIntervalState = Self.performanceSignposter.beginInterval(
         "AutoTypingStep",
         id: Self.performanceSignposter.makeSignpostID(),
@@ -889,6 +882,14 @@ final class MarkdownEditorScrollView: NSScrollView {
         stepIntervalState,
         "editIndex: \(editIndex, privacy: .public), completed: true"
       )
+      #if SCREENSHOT_CAPTURE_BUILD
+        // A later edit can supersede the previous one before AppKit draws.
+        // Leave the earlier interval unmatched instead of crediting it twice.
+        (textView as? DroppableMarkdownTextView)?.onNextTypingDraw = {
+          Self.performanceSignposter.endInterval(
+            "AutoTypingToDraw", drawInterval, "editIndex: \(editIndex, privacy: .public)")
+        }
+      #endif
       let selectedLocation = min(
         edit.range.location + (edit.replacement as NSString).length,
         (textView.string as NSString).length
@@ -926,58 +927,23 @@ final class MarkdownEditorScrollView: NSScrollView {
         location: insertionLocation,
         length: max(0, source.length - insertionLocation)
       )
+      let action: (match: String, replacement: String, operation: String, unicodeClass: String)
       switch index % 6 {
-      case 0:
-        return PerformanceAutoTypingEdit(
-          range: NSRange(location: insertionLocation, length: 0),
-          replacement: "增量",
-          operation: "insert-chinese",
-          unicodeClass: "chinese"
-        )
-      case 1:
-        return PerformanceAutoTypingEdit(
-          range: NSRange(location: insertionLocation, length: 0),
-          replacement: "🚀",
-          operation: "insert-emoji",
-          unicodeClass: "emoji"
-        )
-      case 2:
-        let range = source.range(of: "增量", options: [], range: searchRange)
-        guard range.location != NSNotFound else { return nil }
-        return PerformanceAutoTypingEdit(
-          range: range,
-          replacement: "局部",
-          operation: "replace-chinese",
-          unicodeClass: "chinese"
-        )
-      case 3:
-        let range = source.range(of: "🚀", options: [], range: searchRange)
-        guard range.location != NSNotFound else { return nil }
-        return PerformanceAutoTypingEdit(
-          range: range,
-          replacement: "",
-          operation: "delete-emoji",
-          unicodeClass: "emoji"
-        )
-      case 4:
-        let range = source.range(of: "局部", options: [], range: searchRange)
-        guard range.location != NSNotFound else { return nil }
-        return PerformanceAutoTypingEdit(
-          range: range,
-          replacement: "增量",
-          operation: "replace-chinese",
-          unicodeClass: "chinese"
-        )
-      default:
-        let range = source.range(of: "增量", options: [], range: searchRange)
-        guard range.location != NSNotFound else { return nil }
-        return PerformanceAutoTypingEdit(
-          range: range,
-          replacement: "",
-          operation: "delete-chinese",
-          unicodeClass: "chinese"
-        )
+      case 0: action = ("", "增量", "insert-chinese", "chinese")
+      case 1: action = ("", "🚀", "insert-emoji", "emoji")
+      case 2: action = ("增量", "局部", "replace-chinese", "chinese")
+      case 3: action = ("🚀", "", "delete-emoji", "emoji")
+      case 4: action = ("局部", "增量", "replace-chinese", "chinese")
+      default: action = ("增量", "", "delete-chinese", "chinese")
       }
+      let range =
+        action.match.isEmpty
+        ? NSRange(location: insertionLocation, length: 0)
+        : source.range(of: action.match, options: [], range: searchRange)
+      guard range.location != NSNotFound else { return nil }
+      return PerformanceAutoTypingEdit(
+        range: range, replacement: action.replacement, operation: action.operation,
+        unicodeClass: action.unicodeClass)
     }
 
     private func stopPerformanceAutoScroll() {
@@ -1018,6 +984,14 @@ final class MarkdownEditorScrollView: NSScrollView {
   #endif
 }
 final class DroppableMarkdownTextView: NSTextView {
+  // The editor owns its frame and centers the column using these insets.
+  // AppKit's default origin can lay out every paragraph during attachment.
+  var usesEditorColumnOrigin = false
+  override var textContainerOrigin: NSPoint {
+    guard usesEditorColumnOrigin else { return super.textContainerOrigin }
+    return NSPoint(x: textContainerInset.width, y: textContainerInset.height)
+  }
+
   static func makeTextKit2(
     frame: NSRect = .zero,
     containerSize: NSSize
@@ -1244,9 +1218,19 @@ final class DroppableMarkdownTextView: NSTextView {
     drawMarkdownFoldedSectionPills(in: dirtyRect)
   }
 
+  #if SCREENSHOT_CAPTURE_BUILD
+    fileprivate var onNextTypingDraw: (() -> Void)?
+  #endif
+
   override func draw(_ dirtyRect: NSRect) {
     super.draw(dirtyRect)
     drawMarkdownInlineAttachments(in: dirtyRect)
+    #if SCREENSHOT_CAPTURE_BUILD
+      if let finish = onNextTypingDraw, dirtyRect.intersects(visibleRect) {
+        onNextTypingDraw = nil
+        finish()
+      }
+    #endif
   }
 
   override func becomeFirstResponder() -> Bool {

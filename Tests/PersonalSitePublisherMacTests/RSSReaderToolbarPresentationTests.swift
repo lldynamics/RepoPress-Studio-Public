@@ -13,8 +13,7 @@ final class RSSReaderToolbarPresentationTests: XCTestCase {
       AXIsProcessTrusted(), "macOS Accessibility authorization is required for the hosted UI test")
     let article = makeArticle()
     let reader = makeReader(article: article)
-    let ui = EditorAccessibilityFixture(
-      reader.readerToolbar(for: article, speechArticle: article), width: 900, height: 100)
+    let ui = EditorAccessibilityFixture(reader, width: 900, height: 500)
     defer { ui.tearDown() }
     try await ui.wait { ui.element(identifier: "rss-reader-reading-menu") != nil }
     XCTAssertNotNil(ui.element(identifier: "rss-reader-workflow-menu"))
@@ -32,8 +31,7 @@ final class RSSReaderToolbarPresentationTests: XCTestCase {
       AXIsProcessTrusted(), "macOS Accessibility authorization is required for the hosted UI test")
     let article = makeArticle()
     let reader = makeReader(article: article)
-    let ui = EditorAccessibilityFixture(
-      reader.readerToolbar(for: article, speechArticle: article), width: 190, height: 100)
+    let ui = EditorAccessibilityFixture(reader, width: 190, height: 500)
     defer { ui.tearDown() }
     try await ui.wait { ui.element(identifier: "rss-reader-more-actions") != nil }
     XCTAssertTrue(

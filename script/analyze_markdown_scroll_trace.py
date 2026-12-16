@@ -486,6 +486,29 @@ def analyze(arguments: argparse.Namespace) -> tuple[dict[str, Any], bool, bool]:
         milliseconds(end - start) for start, end in typing_step_intervals
     ]
     typing_step_p95_milliseconds = percentile(typing_step_durations, 0.95)
+    # The synchronous insertText interval and the next visible text-view
+    # draw answer different questions. Older captures have only the former.
+    typing_draw_report = None
+    if is_typing and not is_manual:
+        draws, unmatched = completed_intervals_started_in_window(
+            signposts, "AutoTypingToDraw", auto_start, auto_end
+        )
+        draw_times = [milliseconds(end - start) for start, end in draws]
+        draw_p95 = percentile(draw_times, 0.95)
+        if draws or unmatched:
+            typing_draw_report = {
+                "sampleCount": len(draws),
+                "unmatchedBeginCount": unmatched,
+                "allStepsDrawn": (
+                    len(draws) == step_events == requested_edit_count
+                    and step_events > 0 and not unmatched
+                ),
+                "medianMilliseconds": (
+                    round(statistics.median(draw_times), 3) if draw_times else None
+                ),
+                "p95Milliseconds": round(draw_p95, 3) if draw_p95 is not None else None,
+                "maximumMilliseconds": round(max(draw_times), 3) if draw_times else None,
+            }
     typing_step_p95_within_frame_budget = (
         not is_typing
         or is_manual
@@ -903,6 +926,7 @@ def analyze(arguments: argparse.Namespace) -> tuple[dict[str, Any], bool, bool]:
             ),
             "stepEventCount": step_events if is_typing else 0,
             "stepIntervalCount": len(typing_step_durations),
+            "editToDraw": typing_draw_report,
             "stepMedianMilliseconds": (
                 round(statistics.median(typing_step_durations), 3)
                 if typing_step_durations

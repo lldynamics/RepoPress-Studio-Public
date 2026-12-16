@@ -18,13 +18,14 @@ import {
 import { WorkbenchError } from './errors.mjs';
 import { GitService } from './git-service.mjs';
 import { LibraryStore } from './library-store.mjs';
-import { renderMarkdownPreview, renderStandaloneHTML } from './markdown-preview.mjs';
+import { renderMarkdownPreview, renderRichTextHTML, renderStandaloneHTML } from './markdown-preview.mjs';
 import { MarkdownStore, maximumReplaceTargets } from './markdown-store.mjs';
 import { backfillEmbeddings, semanticPage } from './semantic-search.mjs';
 import { MediaStore } from './media-store.mjs';
 import { assertCapability, computeCapabilities } from './policy.mjs';
 import { ReadingStore } from './reading-store.mjs';
 import { SiteService } from './site-service.mjs';
+import { exportWorkspaceExchange, importWorkspaceExchange, previewWorkspaceExchange } from './workspace-exchange.mjs';
 
 const loopback = '127.0.0.1';
 const maximumRequestBytes = 9 * 1024 * 1024;
@@ -38,7 +39,10 @@ const UPLOAD_ROUTES = new Set([
   '/api/library/source-check',
   '/api/library/attachment-add',
   '/api/library/rpnotes-import-preview',
+  '/api/library/voice-note',
   '/api/site/migration-preview',
+  '/api/site/exchange-preview',
+  '/api/site/exchange-import',
   '/api/ai/chat',
   '/api/ai/action'
 ]);
@@ -68,15 +72,15 @@ const MEDIA_ROUTES = new Map([
 ]);
 const SITE_HEADER_EXEMPT_ROUTES = new Set([
   '/api/events', '/api/list', '/api/areas', '/api/remember', '/api/logout',
-  '/api/device', '/api/site/switch', '/api/site/overview', '/api/site/summary', '/api/search-sites'
+  '/api/device', '/api/devices', '/api/device-revoke', '/api/site/switch', '/api/site/overview', '/api/site/summary', '/api/search-sites'
 ]);
 const DRAFT_CHANGE_ROUTES = new Set([
   '/api/save', '/api/create', '/api/trash', '/api/recycle-restore',
-  '/api/version-restore', '/api/replace-confirm', '/api/replace-rollback', '/api/metadata-batch',
+  '/api/version-restore', '/api/version-partial-restore', '/api/slug-apply', '/api/replace-confirm', '/api/replace-rollback', '/api/metadata-batch', '/api/ai/batch-apply',
   '/api/transfer-to-site', '/api/create-translation',
   '/api/image', '/api/media/attach', '/api/media/cover', '/api/media/gallery-save',
   '/api/media/process', '/api/media/repair-confirm', '/api/media/optimize', '/api/media/recycle', '/api/media/recycle-restore',
-  '/api/site/migration-confirm', '/api/site/conflict-resolve', '/api/site/branch-switch', '/api/site/pull', '/api/site/git-continue', '/api/site/git-abort',
+  '/api/site/rollback', '/api/site/migration-confirm', '/api/site/exchange-import', '/api/site/conflict-resolve', '/api/site/branch-switch', '/api/site/pull', '/api/site/git-continue', '/api/site/git-abort',
   '/api/library/cite', '/api/library/convert-to-draft', '/api/reading/cite',
   '/api/reading/digest', '/api/reading/highlights-export'
 ]);
@@ -84,7 +88,7 @@ const SITE_CHANGE_ROUTES = new Set([
   '/api/site/switch', '/api/site/create', '/api/site/save', '/api/site/scan', '/api/site/conflict-resolve'
 ]);
 const HEALTH_CHANGE_ROUTES = new Set([
-  '/api/site/scan', '/api/site/preflight', '/api/site/conflict-resolve'
+  '/api/site/scan', '/api/site/preflight', '/api/site/conflict-resolve', '/api/site/health-suppress'
 ]);
 const LIBRARY_CHANGE_ROUTES = new Set([
   '/api/library/create', '/api/library/save', '/api/library/import-confirm',
@@ -93,10 +97,10 @@ const LIBRARY_CHANGE_ROUTES = new Set([
   '/api/library/folder-create', '/api/library/folder-update', '/api/library/folder-delete',
   '/api/library/document-update', '/api/library/collection-save', '/api/library/collection-remove',
   '/api/library/source-apply', '/api/library/reclean', '/api/library/restore', '/api/library/convert-to-draft',
-  '/api/library/rpnotes-import-confirm'
+  '/api/library/rpnotes-import-confirm', '/api/library/voice-note'
 ]);
 const maximumStreams = 32;
-const MAIN_CSP = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; frame-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src https:; connect-src 'self'; manifest-src 'self'";
+const MAIN_CSP = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; frame-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src https: blob:; connect-src 'self'; manifest-src 'self'";
 const DIAGRAM_CSP = "sandbox allow-scripts; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; script-src 'self'; style-src 'unsafe-inline'; img-src data:";
 
 const baseHeaders = {
@@ -113,7 +117,7 @@ const htmlType = 'text/html; charset=utf-8';
 const compressAsset = promisify(gzip);
 const requestDecoder = new TextDecoder('utf-8', { fatal: true });
 
-function prepareAsset(body, type, { diagram = false } = {}) {
+function prepareAsset(body, type, { diagram = false, serviceWorker = false } = {}) {
   const buf = Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8');
   const hash = createHash('sha256').update(buf).digest('hex').slice(0, 32);
   return {
@@ -122,8 +126,109 @@ function prepareAsset(body, type, { diagram = false } = {}) {
     etag: `"${hash}"`,
     compression: null,
     gzipEtag: `"${hash}-gzip"`,
-    diagram
+    diagram,
+    serviceWorker
   };
+}
+
+function buildServiceWorkerSource(cacheVersion, precachePaths) {
+  return `'use strict';
+const SHELL_CACHE = 'repopress-shell-${cacheVersion}';
+const SHARE_CACHE = 'repopress-pending-share-v1';
+const SHARE_KEY = '/_pending_share';
+const PRECACHE = ${JSON.stringify(precachePaths)};
+
+self.addEventListener('install', event => {
+  event.waitUntil(
+    caches.open(SHELL_CACHE).then(cache => cache.addAll(PRECACHE)).then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener('activate', event => {
+  event.waitUntil(
+    caches.keys().then(keys => Promise.all(
+      keys.filter(key => key.startsWith('repopress-shell-') && key !== SHELL_CACHE).map(key => caches.delete(key))
+    )).then(() => self.clients.claim())
+  );
+});
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+self.addEventListener('fetch', event => {
+  const req = event.request;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+
+  // Handle Web Share Target POST /capture locally in browser cache without unauthenticated server writes.
+  if (req.method === 'POST' && url.pathname === '/capture') {
+    event.respondWith((async () => {
+      try {
+        const form = await req.formData();
+        const title = String(form.get('title') || '').slice(0, 200);
+        const text = String(form.get('text') || '').slice(0, 20000);
+        const sharedUrl = String(form.get('url') || '').slice(0, 2048);
+        const rawFiles = form.getAll('files').filter(item => item && typeof item.arrayBuffer === 'function').slice(0, 4);
+        const files = [];
+        for (const file of rawFiles) {
+          if (file.size <= 0 || file.size > 6 * 1024 * 1024) continue;
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          files.push({
+            name: String(file.name || 'shared-file').slice(0, 180),
+            type: String(file.type || 'application/octet-stream').slice(0, 120),
+            size: file.size,
+            dataBase64: bytesToBase64(bytes)
+          });
+        }
+        const cache = await caches.open(SHARE_CACHE);
+        await cache.put(SHARE_KEY, new Response(JSON.stringify({
+          title, text, url: sharedUrl, files, savedAt: Date.now()
+        }), { headers: { 'Content-Type': 'application/json; charset=utf-8' } }));
+      } catch {}
+      return Response.redirect('/capture?shared=1', 303);
+    })());
+    return;
+  }
+
+  if (req.method !== 'GET') return;
+  if (url.pathname.startsWith('/api/')) return;
+
+  if (req.mode === 'navigate' || url.pathname === '/' || url.pathname === '/capture') {
+    event.respondWith(
+      fetch(req).then(res => {
+        if (res && res.ok && url.pathname === '/') {
+          const copy = res.clone();
+          caches.open(SHELL_CACHE).then(cache => cache.put('/', copy)).catch(() => {});
+        }
+        return res;
+      }).catch(async () => {
+        const cached = await caches.match('/');
+        return cached || new Response('Offline', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+      })
+    );
+    return;
+  }
+
+  if (PRECACHE.includes(url.pathname)) {
+    event.respondWith(
+      caches.open(SHELL_CACHE).then(async cache => {
+        const cached = await cache.match(url.pathname);
+        const networkPromise = fetch(req).then(res => {
+          if (res && res.ok) cache.put(url.pathname, res.clone()).catch(() => {});
+          return res;
+        }).catch(() => cached);
+        return cached || networkPromise;
+      })
+    );
+  }
+});
+`;
 }
 
 function buildAssets({ mode = 'source-only', edition = 'linux' } = {}) {
@@ -145,26 +250,46 @@ function buildAssets({ mode = 'source-only', edition = 'linux' } = {}) {
   }
 
   const nas = edition === 'nas';
-  if (nas) {
+  const availableIcons = [];
+  try {
     // The desktop ICNS already contains PNG renditions of the product icon.
     const icon = readFileSync(new URL('AppIcon.icns', resources));
+    const pngChunks = new Map();
     for (let offset = 8; offset + 8 <= icon.length;) {
       const length = icon.readUInt32BE(offset + 4);
       if (length < 8 || offset + length > icon.length) throw new Error('Invalid bundled application icon.');
-      const size = { ic08: 256, ic09: 512 }[icon.toString('ascii',offset,offset+4)];
-      if (size) add('/icon-'+size+'.png',icon.subarray(offset+8,offset+length),'image/png');
+      const tag = icon.toString('ascii', offset, offset + 4);
+      const size = { ic12: 64, ic07: 128, ic08: 256, ic09: 512 }[tag];
+      if (size) pngChunks.set(size, icon.subarray(offset + 8, offset + length));
       offset += length;
     }
+    if (pngChunks.has(64)) add('/favicon.png', pngChunks.get(64), 'image/png');
+    for (const size of [128, 256, 512]) {
+      const bytes = pngChunks.get(size);
+      if (!bytes) continue;
+      add(`/icon-${size}.png`, bytes, 'image/png');
+      availableIcons.push(size);
+    }
+    if (pngChunks.has(256)) add('/apple-touch-icon.png', pngChunks.get(256), 'image/png');
+  } catch (error) {
+    if (nas) throw error;
   }
   const editionAttribute = nas ? ' data-workbench-edition="nas"' : '';
+  const appTitle = nas ? 'RepoPress NAS' : 'RepoPress Workbench';
   let shell = page.replace(
     '<html lang="zh-Hans">',
     `<html lang="zh-Hans" data-workbench-host="linux" data-workbench-mode="${mode}"${editionAttribute}>`
   );
+  const headExtras = [
+    `  <meta name="apple-mobile-web-app-title" content="${appTitle}">`,
+    ...(result.has('/favicon.png') ? ['  <link rel="icon" type="image/png" href="/favicon.png">'] : []),
+    ...(result.has('/apple-touch-icon.png') ? ['  <link rel="apple-touch-icon" href="/apple-touch-icon.png">'] : [])
+  ];
   if (mode === 'source-only') {
-    shell = shell.replace('</head>', '  <link rel="stylesheet" href="/workbench-standalone.css">\n</head>');
+    headExtras.push('  <link rel="stylesheet" href="/workbench-standalone.css">');
     add('/workbench-standalone.css', readFileSync(new URL('workbench-standalone.css', import.meta.url)), 'text/css; charset=utf-8');
   }
+  shell = shell.replace('</head>', `${headExtras.join('\n')}\n</head>`);
   add('/', shell, htmlType);
   add('/workbench.css', readFileSync(new URL('workbench.css', resources)), 'text/css; charset=utf-8');
 
@@ -179,16 +304,49 @@ function buildAssets({ mode = 'source-only', edition = 'linux' } = {}) {
 
   const translations = readFileSync(new URL('workbench-en.json', resources), 'utf8');
   add('/workbench-locale.js', `window.RepoPressEnglish = ${JSON.stringify(JSON.parse(translations))};`, javascript);
+  const manifestIcons = [];
+  for (const size of availableIcons) {
+    manifestIcons.push({ src: `/icon-${size}.png`, sizes: `${size}x${size}`, type: 'image/png', purpose: 'any' });
+    if (size >= 256) {
+      manifestIcons.push({ src: `/icon-${size}.png`, sizes: `${size}x${size}`, type: 'image/png', purpose: 'maskable' });
+    }
+  }
   add('/manifest.webmanifest', JSON.stringify({
+    id: '/',
+    scope: '/',
     name: nas ? 'RepoPress NAS' : 'RepoPress Workbench',
     short_name: nas ? 'RepoPress NAS' : 'RepoPress',
     start_url: '/',
-    ...(nas ? { icons: [256,512].map(size => ({ src:'/icon-'+size+'.png',sizes:size+'x'+size,type:'image/png' })), share_target: { action: '/capture', method: 'GET', params: { title:'title', text:'text', url:'url' } },
-      shortcuts: [{ name:'收集到资料库',url:'/capture' }] } : {}),
+    ...(manifestIcons.length ? { icons: manifestIcons } : {}),
+    ...(nas ? {
+      share_target: {
+        action: '/capture',
+        method: 'POST',
+        enctype: 'multipart/form-data',
+        params: {
+          title: 'title',
+          text: 'text',
+          url: 'url',
+          files: [{
+            name: 'files',
+            accept: ['image/*', 'application/pdf', 'text/plain', 'text/markdown', 'text/html', '.md', '.txt', '.docx', '.epub']
+          }]
+        }
+      },
+      shortcuts: [{ name: '收集到资料库', url: '/capture' }]
+    } : {}),
     display: 'standalone',
-    background_color: '#ffffff',
-    theme_color: '#ffffff'
+    background_color: '#f7f7f6',
+    theme_color: '#f7f7f6'
   }), 'application/manifest+json; charset=utf-8');
+
+  const precachePaths = [...result.keys()].filter(p => p !== '/sw.js').sort();
+  const versionHash = createHash('sha256');
+  for (const p of precachePaths) {
+    versionHash.update(p);
+    versionHash.update(result.get(p).etag);
+  }
+  add('/sw.js', buildServiceWorkerSource(versionHash.digest('hex').slice(0, 16), precachePaths), javascript, { serviceWorker: true });
   return result;
 }
 
@@ -229,6 +387,7 @@ async function sendAsset(req, res, asset) {
     : {
       ...baseHeaders,
       'Cache-Control': 'no-cache',
+      ...(asset.serviceWorker ? { 'Service-Worker-Allowed': '/' } : {}),
       'Content-Type': asset.type,
       ETag: etag,
       Vary: 'Accept-Encoding'
@@ -342,7 +501,11 @@ export function createWorkbenchServer({
     ? new LibraryStore({ database: db, tools: config?.tools, allowLoopbackForTest: allowLoopbackFetchForTest })
     : null;
   const aiService = mode === 'full'
-    ? new AIService(config?.ai, { database: db, libraryStore: config?.modules?.library === false ? null : libraryStore })
+    ? new AIService(config?.ai, {
+      database: db,
+      libraryStore: config?.modules?.library === false ? null : libraryStore,
+      allowLoopbackForTest: allowLoopbackFetchForTest
+    })
     : null;
   const readingStore = mode === 'full' && db
     ? new ReadingStore({
@@ -396,7 +559,10 @@ export function createWorkbenchServer({
       currentStore,
       sendToTab: (eventName, data) => sendEventToTab(auth.key, req.headers['x-repopress-tab'] || '', eventName, data)
     }),
-    action: (payload, { currentStore }) => aiService.runAction(payload, { currentStore })
+    action: (payload, { currentStore }) => aiService.runAction(payload, { currentStore }),
+    test: (payload, { currentStore }) => aiService.testConnection(payload, { currentStore }),
+    'batch-preview': (payload, { currentStore }) => aiService.batchMaintenancePreview(payload, { currentStore }),
+    'batch-apply': (payload, { currentStore }) => aiService.batchMaintenanceApply(payload, { currentStore })
   });
   registerRoutes('library', libraryStore, 'Library module', {
     list: payload => semanticPage(libraryStore, payload),
@@ -439,7 +605,31 @@ export function createWorkbenchServer({
     'annotation-remove': payload => libraryStore.removeAnnotation(payload),
     cite: (payload, { currentStore }) => libraryStore.citeToArticle(payload, { markdownStore: currentStore }),
     related: payload => libraryStore.relatedItems(payload),
-    'convert-to-draft': (payload, { currentStore }) => libraryStore.convertToDraft(payload, { markdownStore: currentStore })
+    'convert-to-draft': (payload, { currentStore }) => libraryStore.convertToDraft(payload, { markdownStore: currentStore }),
+    'voice-note': async payload => {
+      if (!readingStore) throw new WorkbenchError(503, 'Audio transcription is unavailable.');
+      const transcribed = await readingStore.transcribeVoiceNote({
+        data: payload.data,
+        confirmed: payload.confirmed === true
+      });
+      if (payload.createNote === true) {
+        const now = new Date();
+        const defaultTitle = `语音速记 ${now.toISOString().slice(0, 16).replace('T', ' ')}`;
+        const title = typeof payload.title === 'string' && payload.title.trim()
+          ? payload.title.trim().slice(0, 200)
+          : defaultTitle;
+        const bodyText = payload.includeTimestamps ? transcribed.markdown : transcribed.plainText;
+        const tags = Array.isArray(payload.tags) ? payload.tags.map(t => String(t).trim()).filter(Boolean).slice(0, 20) : ['语音速记'];
+        const created = libraryStore.createNote({
+          title,
+          body: bodyText,
+          folderID: typeof payload.folderID === 'string' && payload.folderID ? payload.folderID : null,
+          tags
+        });
+        return { ...transcribed, id: created.id, title: created.title, created: true };
+      }
+      return { ...transcribed, created: false };
+    }
   });
   registerRoutes('reading', readingStore, 'Reading module', {
     list: payload => readingStore.list(payload),
@@ -690,6 +880,17 @@ export function createWorkbenchServer({
       throw new WorkbenchError(412, 'The current workspace has changed.');
     }
 
+    const git = currentEntry.gitService;
+    const ensureCurrentWorkspace = () => {
+      authStore.authenticate(req, authContext);
+      if (currentEntry !== activeEntry()) throw new WorkbenchError(412, 'The current workspace has changed.');
+    };
+    let publication = null;
+    if (git && (path === '/api/list' || (['/api/open', '/api/save'].includes(path) &&
+        !String(payload.id).startsWith('local:') && !(path === '/api/save' && payload.siteDraft === true)))) {
+      publication = await git.writingPublication();
+      ensureCurrentWorkspace();
+    }
     let result;
     switch (path) {
       case '/api/areas': {
@@ -700,36 +901,110 @@ export function createWorkbenchServer({
         break;
       }
       case '/api/list': {
-        const listed = currentStore.list({ includeLocal: Boolean(payload.includeLocal && caps.localDrafts) });
+        const reviewFilters = caps.preflight && git ? ['attention', 'checkFailed'] : [];
+        if (publication) reviewFilters.push('pendingChanges');
+        const review = payload.reviewFilter;
+        if (review !== undefined && !['pendingChanges', 'attention', 'checkFailed'].includes(review)) {
+          throw new WorkbenchError(400, 'Unknown article review filter.');
+        }
+        const listed = currentStore.list({ includeLocal: Boolean(payload.includeLocal && caps.localDrafts), publication });
+        if (review === 'pendingChanges' && publication) {
+          for (const row of listed.drafts) if (row.articleState === 'ready') row.reviewMatch = review;
+        } else if (reviewFilters.includes(review)) {
+          await git.reviewWritingList(listed.drafts, review);
+          ensureCurrentWorkspace();
+        }
+        const handoff = mode === 'full' && currentStore.writingHandoff(listed.drafts);
         result = {
           ...listed,
+          ...(handoff ? { handoff } : {}),
           editorCapabilities: { maximumReplaceTargets, typography: mode === 'full' },
           areas: enabledAreas(),
           canRemember: Boolean(caps.rememberDevice),
           device: { id: auth.shortID, name: auth.name },
-          ...(mode === 'full' ? { capabilities: caps } : {})
+          ...(mode === 'full' ? { capabilities: caps, reviewFilters, hasPushBaseline: Boolean(publication) } : {})
         };
         break;
       }
-      case '/api/open':
-        result = currentStore.open(payload.id, { localDraft: Boolean(payload.localDraft && caps.localDrafts) });
+      case '/api/open': {
+        result = currentStore.open(payload.id, { localDraft: Boolean(payload.localDraft && caps.localDrafts), publication });
+        if (db && result?.id) {
+          const rawGoal = db.getState(`wordGoal:${currentStore.siteID}:${result.id}`);
+          const parsedGoal = Number(rawGoal);
+          if (Number.isInteger(parsedGoal) && parsedGoal > 0) result.wordGoal = parsedGoal;
+        }
         break;
+      }
+      case '/api/word-goal': {
+        if (mode === 'source-only' || !db) throw new WorkbenchError(404, 'This workbench operation is unavailable.');
+        const docID = typeof payload.id === 'string' ? payload.id.trim() : '';
+        if (!docID || docID.length > 500) throw new WorkbenchError(400, 'Specify a valid article ID.');
+        const goal = Math.floor(Number(payload.wordGoal) || 0);
+        if (!Number.isFinite(goal) || goal < 0 || goal > 500_000) {
+          throw new WorkbenchError(400, 'Specify a word goal between 0 and 500000.');
+        }
+        const stateKey = `wordGoal:${currentStore.siteID}:${docID}`;
+        db.setState(stateKey, goal > 0 ? String(goal) : null);
+        result = { ok: true, id: docID, wordGoal: goal };
+        break;
+      }
       case '/api/search':
         result = currentStore.search(payload.query, { includeLocal: Boolean(payload.includeLocal && caps.localDrafts) });
         break;
       case '/api/create':
+        if (payload.localDraft !== undefined && typeof payload.localDraft !== 'boolean') {
+          throw new WorkbenchError(400, 'Choose a valid draft destination.');
+        }
+        if (payload.localDraft) assertCapability(caps, 'localDrafts');
         result = currentStore.create(payload.title, payload.requestID, {
           template: payload.template || '',
           localDraft: Boolean(payload.localDraft && caps.localDrafts)
         });
         break;
       case '/api/save':
-        result = currentStore.save(payload);
+        result = currentStore.save(payload, undefined, publication);
+        if (mode === 'full' && payload.caret !== undefined && !payload.isPrivate &&
+            result.body.replace(/\r\n?/gu, '\n') === payload.body.replace(/\r\n?/gu, '\n')) {
+          currentStore.recordWritingHandoff(result, payload.caret, auth.shortID, auth.name);
+        }
         break;
       case '/api/device':
         if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
         result = authStore.renameDevice(auth, payload.name);
         break;
+      case '/api/devices':
+        if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
+        result = {
+          canRevoke: !isPlainLanHTTP,
+          devices: authStore.listDevices(onlineKeySet()).map(dev => ({
+            ...dev,
+            isCurrent: dev.id === auth.shortID
+          }))
+        };
+        break;
+      case '/api/device-revoke': {
+        if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
+        if (isPlainLanHTTP) throw new WorkbenchError(403, 'Revoking other devices from the browser requires HTTPS or loopback.');
+        if (payload.confirmed !== true) throw new WorkbenchError(400, 'Confirm revoking the selected device or sessions.');
+        const allOthers = payload.allOthers === true;
+        if (!allOthers && String(payload.id || '').trim().toUpperCase() === auth.shortID) {
+          throw new WorkbenchError(400, 'Use sign out to disconnect the current device.');
+        }
+        const revokedKeys = authStore.revoke({
+          id: allOthers ? undefined : payload.id,
+          all: allOthers,
+          excludeKey: allOthers ? auth.key : null
+        });
+        closeStreamsForKeys(revokedKeys);
+        db?.logOperation({
+          siteID: currentStore.siteID,
+          category: 'system',
+          action: 'device-revoke',
+          summary: allOthers ? `断开其他 ${revokedKeys.length} 个设备会话` : `吊销设备 ${String(payload.id || '').toUpperCase()}`
+        });
+        result = { ok: true, revoked: revokedKeys.length };
+        break;
+      }
       case '/api/remember': {
         if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
         assertCapability(caps, 'rememberDevice', 'Remembering devices requires a persistent --data-dir.');
@@ -905,6 +1180,16 @@ export function createWorkbenchServer({
         result = currentStore.slugPreview(payload);
         break;
       }
+      case '/api/slug-impact': {
+        if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
+        result = currentStore.slugImpact(payload);
+        break;
+      }
+      case '/api/slug-apply': {
+        if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
+        result = currentStore.applySlugChange(payload);
+        break;
+      }
       case '/api/export-markdown': {
         if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
         result = currentStore.exportMarkdown(payload);
@@ -913,6 +1198,19 @@ export function createWorkbenchServer({
       case '/api/export-html': {
         if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
         result = currentStore.exportHTML(payload, renderStandaloneHTML);
+        break;
+      }
+      case '/api/export-richtext': {
+        if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
+        const bodyText = typeof payload.body === 'string' ? payload.body : '';
+        if (Buffer.byteLength(bodyText) > 1024 * 1024) {
+          throw new WorkbenchError(413, 'The Markdown body exceeds 1 MiB.');
+        }
+        result = renderRichTextHTML({
+          title: typeof payload.title === 'string' ? payload.title : '',
+          body: bodyText,
+          preset: payload.preset === 'zhihu' ? 'zhihu' : 'wechat'
+        });
         break;
       }
       case '/api/transfer-to-site': {
@@ -945,6 +1243,17 @@ export function createWorkbenchServer({
         result = currentStore.restoreVersion(payload);
         break;
       }
+      case '/api/version-partial-restore': {
+        if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
+        assertCapability(caps, 'snapshots');
+        result = currentStore.partialRestoreVersion(payload);
+        break;
+      }
+      case '/api/unpublish-impact': {
+        if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
+        result = currentStore.unpublishImpact(payload);
+        break;
+      }
       case '/api/trash': {
         if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
         assertCapability(caps, 'recycleBin', 'Recycle bin requires a persistent --data-dir.');
@@ -954,6 +1263,12 @@ export function createWorkbenchServer({
       case '/api/recycle-list': {
         if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
         result = currentStore.listRecycleBin();
+        break;
+      }
+      case '/api/recycle-compare': {
+        if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
+        assertCapability(caps, 'recycleBin', 'Recycle bin requires a persistent --data-dir.');
+        result = currentStore.compareRecycled(payload);
         break;
       }
       case '/api/recycle-restore': {
@@ -984,12 +1299,21 @@ export function createWorkbenchServer({
       }
       case '/api/metadata-batch': {
         if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
-        result = currentStore.batchUpdateMetadata(payload);
+        if (!['all', 'selected'].includes(payload.scope) ||
+            (payload.preview !== true && (payload.confirmed !== true || typeof payload.expected !== 'string'))) {
+          throw new WorkbenchError(400, 'Preview the selected changes and confirm before applying them.');
+        }
+        result = currentStore.batchUpdateMetadata({ ...payload, preview: payload.preview === true });
         break;
       }
       case '/api/calendar': {
         if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
         result = currentStore.calendar(payload.month);
+        break;
+      }
+      case '/api/writing-stats': {
+        if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
+        result = currentStore.writingStats({ days: payload.days });
         break;
       }
       case '/api/create-translation': {
@@ -1083,6 +1407,9 @@ export function createWorkbenchServer({
       }
       case '/api/publish/receipt': {
         if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
+        if (!isPlainLanHTTP && !currentEntry.gitService.getStatus().running && (caps.singlePublish || caps.publishAll)) {
+          await currentEntry.gitService.reconcilePublicationReceipts(payload.id);
+        }
         result = currentEntry.gitService.getReceipt(payload.id);
         break;
       }
@@ -1092,9 +1419,25 @@ export function createWorkbenchServer({
         result = await currentEntry.siteService.healthReport();
         break;
       }
+      case '/api/site/health-suppress': {
+        if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
+        result = currentEntry.siteService.manageHealthSuppression(payload);
+        break;
+      }
+      case '/api/site/link-audit': {
+        if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
+        result = await currentEntry.siteService.auditLinks({
+          checkExternal: payload.checkExternal === true,
+          confirmed: payload.confirmed === true,
+          maxExternal: payload.maxExternal,
+          allowLoopbackForTest: Boolean(config?.allowLoopbackForTest)
+        });
+        break;
+      }
       case '/api/site/scan': {
         if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
-        await currentEntry.gitService.scanRepository({ fetchRemote: payload.fetch !== false });
+        const allowRemoteFetch = payload.fetch !== false && !isPlainLanHTTP && Boolean(caps.singlePublish || caps.publishAll);
+        await currentEntry.gitService.scanRepository({ fetchRemote: allowRemoteFetch });
         result = await currentEntry.siteService.overview({
           sitesSummary: sitesSummaryList(),
           capabilities: caps
@@ -1121,6 +1464,7 @@ export function createWorkbenchServer({
       case '/api/site/deployment-check': {
         if (!currentEntry.gitService) throw new WorkbenchError(404, 'Site unavailable.');
         result = await currentEntry.gitService.checkDeployment(payload.id);
+        sendEvent('event: publish-status\ndata: {"running":false,"phase":"deploymentChecked"}\n\n');
         break;
       }
       case '/api/site/rollback': {
@@ -1183,6 +1527,42 @@ export function createWorkbenchServer({
       case '/api/site/migration-confirm': {
         if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
         result = currentEntry.siteService.confirmMigration(payload);
+        break;
+      }
+      case '/api/site/exchange-preview': {
+        if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
+        result = previewWorkspaceExchange({
+          data: payload.data,
+          markdownStore: currentStore
+        });
+        break;
+      }
+      case '/api/site/exchange-import': {
+        if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
+        result = await importWorkspaceExchange({
+          data: payload.data,
+          selectedDraftIDs: payload.selectedDraftIDs,
+          destination: payload.destination,
+          slugOverrides: payload.slugOverrides,
+          confirmed: payload.confirmed === true,
+          markdownStore: currentStore,
+          mediaStore: currentEntry.mediaStore,
+          database: db
+        });
+        break;
+      }
+      case '/api/site/exchange-export': {
+        if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
+        result = exportWorkspaceExchange({
+          draftIDs: payload.draftIDs,
+          includeSite: payload.includeSite !== false,
+          includeLocal: payload.includeLocal !== false,
+          includeAttachments: payload.includeAttachments !== false,
+          markdownStore: currentStore,
+          mediaStore: currentEntry.mediaStore,
+          siteConfig: currentEntry.config,
+          database: db
+        });
         break;
       }
       case '/api/site/branches': {
@@ -1255,6 +1635,43 @@ export function createWorkbenchServer({
         if (payload.download === true) return;
         break;
       }
+      case '/api/site/backups': {
+        if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
+        let lastRun = null;
+        try {
+          const rawLast = db?.getState('backupSchedule:lastRun');
+          if (rawLast) lastRun = JSON.parse(rawLast);
+        } catch {}
+        result = {
+          schedule: config?.backupSchedule || { enabled: false, intervalHours: 24, maxRetained: 7 },
+          lastRun,
+          canRunBackup: Boolean(caps.workspaceBackup && db?.persistent),
+          items: currentEntry.siteService.listScheduledBackups()
+        };
+        break;
+      }
+      case '/api/site/backup-run': {
+        assertCapability(caps, 'workspaceBackup');
+        if (payload.confirmed !== true) throw new WorkbenchError(400, 'Confirm creating a local backup snapshot.');
+        result = await currentEntry.siteService.runScheduledBackup({
+          maxRetained: config?.backupSchedule?.maxRetained ?? 7,
+          reason: 'manual'
+        });
+        break;
+      }
+      case '/api/site/backup-download': {
+        assertCapability(caps, 'workspaceBackup');
+        if (payload.confirmed !== true) throw new WorkbenchError(400, 'Confirm downloading this backup snapshot.');
+        const opened = currentEntry.siteService.openScheduledBackup(payload.filename);
+        res.writeHead(200, {
+          ...baseHeaders,
+          'Content-Type': opened.mimeType,
+          'Content-Length': opened.size,
+          'Content-Disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(opened.filename)
+        });
+        await pipeline(opened.stream, res);
+        return;
+      }
       default: {
         const mediaAction = MEDIA_ROUTES.get(path);
         if (mediaAction) {
@@ -1274,7 +1691,7 @@ export function createWorkbenchServer({
     sendJSON(res, 200, result);
     if (!streams.size) return;
 
-    if (DRAFT_CHANGE_ROUTES.has(path)) {
+    if (DRAFT_CHANGE_ROUTES.has(path) && !(path === '/api/metadata-batch' && payload.preview === true)) {
       sendEvent('event: drafts-changed\ndata: {}\n\n', req.headers['x-repopress-tab']);
     }
     if (SITE_CHANGE_ROUTES.has(path)) {
@@ -1338,6 +1755,36 @@ export function createWorkbenchServer({
     });
     server.on('close', () => clearInterval(readingTimer));
   }
+  let backupTimer;
+  let activeScheduledBackup = false;
+  if (db?.persistent && config?.backupSchedule?.enabled) {
+    const intervalMs = (config.backupSchedule.intervalHours || 24) * 3600_000;
+    const maybeRunBackup = async () => {
+      if (activeScheduledBackup || refreshShutdown.signal.aborted) return;
+      try {
+        const rawLast = db.getState('backupSchedule:lastRun');
+        if (rawLast) {
+          const parsed = JSON.parse(rawLast);
+          const elapsed = Date.now() - Date.parse(parsed.exportedAt || '');
+          if (Number.isFinite(elapsed) && elapsed < intervalMs) return;
+        }
+      } catch {}
+      activeScheduledBackup = true;
+      try {
+        await activeEntry().siteService.runScheduledBackup({
+          maxRetained: config.backupSchedule.maxRetained ?? 7,
+          reason: 'scheduled'
+        });
+      } catch {} finally {
+        activeScheduledBackup = false;
+      }
+    };
+    server.on('listening', () => {
+      backupTimer = setInterval(() => { void maybeRunBackup(); }, Math.min(intervalMs, 30 * 60_000));
+      backupTimer.unref();
+    });
+    server.on('close', () => clearInterval(backupTimer));
+  }
 
   async function startControl(socketPath) {
     if (!socketPath) return null;
@@ -1364,6 +1811,14 @@ export function createWorkbenchServer({
           origins: allowedOriginsList().map(value => value.origin),
           sites: sitesSummaryList()
         };
+        if (config?.backupSchedule) {
+          let lastBackup = null;
+          try {
+            const raw = db?.getState('backupSchedule:lastRun');
+            if (raw) lastBackup = JSON.parse(raw);
+          } catch {}
+          status.backupSchedule = { ...config.backupSchedule, lastRun: lastBackup };
+        }
         if (config?.edition === 'nas') {
           status.edition = 'nas';
           status.rssRefresh = { intervalMinutes: readingTimer ? config.readingRefreshMinutes : 0, last: lastScheduledRefresh };
@@ -1392,6 +1847,13 @@ export function createWorkbenchServer({
     startControl,
     getActiveSiteID: () => activeSiteID,
     listen(port = listenCfg.port, host = listenCfg.host) {
+      for (const { config: site, gitService } of siteEntries.values()) {
+        if (gitService && (site.capabilities?.allowGitPush || site.capabilities?.allowPublishAll)) {
+          void gitService.reconcilePublicationReceipts().catch(() => {
+            // Preserve the unresolved receipt when the repository is offline.
+          });
+        }
+      }
       return server.listen(port, host);
     },
     async close() {

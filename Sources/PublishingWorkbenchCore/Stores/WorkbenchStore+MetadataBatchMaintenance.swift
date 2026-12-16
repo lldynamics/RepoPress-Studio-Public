@@ -1,6 +1,51 @@
 import Foundation
 
+package struct MetadataBatchReview {
+  package var unavailable: [UUID] = []
+  package var conflicts: [UUID] = []
+}
+
 extension WorkbenchStore {
+  /// Recheck the same visibility rules for the candidates menu, the preview
+  /// and the final write, including when a second window changes site or mask.
+  package func metadataBatchCandidates(in ids: Set<UUID>) -> [ArticleDraft] {
+    let knownProfileIDs = Set(profiles.map(\.id))
+    return drafts.filter {
+      ids.contains($0.id) && knownProfileIDs.contains($0.siteProfileID)
+        && ($0.isGeneralDraft || $0.belongs(toSiteProfileID: activeProfileID))
+        && !privateContentDisplay(for: $0).isMasked
+    }
+  }
+
+  package func reviewMetadataBatch(_ plan: MetadataBatchMaintenancePlan) -> MetadataBatchReview {
+    let previews = plan.applicablePreviews
+    let ids = Set(previews.map(\.documentID))
+    let candidates = metadataBatchCandidates(in: ids)
+    return reviewMetadataBatch(
+      previews, field: plan.field,
+      currentByID: Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, $0) }))
+  }
+
+  private func reviewMetadataBatch(
+    _ previews: [MetadataBatchMaintenancePreview], field: MetadataBatchMaintenanceField,
+    currentByID: [UUID: ArticleDraft]
+  ) -> MetadataBatchReview {
+    let service = MetadataBatchMaintenanceService()
+    var review = MetadataBatchReview()
+    for preview in previews {
+      guard let current = currentByID[preview.documentID],
+        current.siteProfileID == preview.siteProfileID, current.scope == preview.scope
+      else {
+        review.unavailable.append(preview.documentID)
+        continue
+      }
+      if service.values(for: current, field: field) != preview.originalValues {
+        review.conflicts.append(preview.documentID)
+      }
+    }
+    return review
+  }
+
   /// Applies a frozen metadata-only plan after re-reading every affected field.
   /// A conflict in any selected article rejects the batch before versions or
   /// writes are created; callers must create a fresh preview.
@@ -17,39 +62,25 @@ extension WorkbenchStore {
     // synchronously committed.
     guard flushPendingChanges() else { return .preflightPersistenceFailed }
 
-    let currentByID = Dictionary(uniqueKeysWithValues: drafts.map { ($0.id, $0) })
-    let knownProfileIDs = Set(profiles.map(\.id))
-    let unavailable = previews.compactMap { preview -> UUID? in
-      guard let current = currentByID[preview.documentID],
-        current.siteProfileID == preview.siteProfileID,
-        current.scope == preview.scope,
-        knownProfileIDs.contains(current.siteProfileID)
-      else {
-        return preview.documentID
+    let currentByID = Dictionary(
+      uniqueKeysWithValues: metadataBatchCandidates(in: selectedDraftIDs).map { ($0.id, $0) })
+    let review = reviewMetadataBatch(previews, field: plan.field, currentByID: currentByID)
+    guard review.unavailable.isEmpty else { return .unavailable(review.unavailable) }
+    guard review.conflicts.isEmpty else { return .conflicts(review.conflicts) }
+
+    var updatedByID: [UUID: ArticleDraft] = [:]
+    for preview in previews {
+      guard let original = currentByID[preview.documentID] else {
+        return .unavailable([preview.documentID])
       }
-      return nil
+      var draft = original
+      switch plan.field {
+      case .tags: draft.tags = preview.proposedValues
+      case .categories: draft.categories = preview.proposedValues
+      }
+      draft.markUpdated(replacing: original)
+      updatedByID[draft.id] = draft
     }
-    guard unavailable.isEmpty else { return .unavailable(unavailable) }
-
-    let service = MetadataBatchMaintenanceService()
-    let conflicts = previews.compactMap { preview -> UUID? in
-      guard let current = currentByID[preview.documentID] else { return preview.documentID }
-      return service.values(for: current, field: plan.field) == preview.originalValues
-        ? nil
-        : preview.documentID
-    }
-    guard conflicts.isEmpty else { return .conflicts(conflicts) }
-
-    let updatedByID = Dictionary(
-      uniqueKeysWithValues: previews.compactMap { preview -> (UUID, ArticleDraft)? in
-        guard var draft = currentByID[preview.documentID] else { return nil }
-        switch plan.field {
-        case .tags: draft.tags = preview.proposedValues
-        case .categories: draft.categories = preview.proposedValues
-        }
-        draft.markUpdated(replacing: currentByID[preview.documentID]!)
-        return (draft.id, draft)
-      })
     let changedIDs = Set(updatedByID.keys)
 
     guard let versionCount = prepareRetainedBatchRecoveryVersions(for: changedIDs) else {

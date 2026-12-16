@@ -280,6 +280,49 @@ final class MarkdownOutlineStateTests: XCTestCase {
     )
   }
 
+  func testExpandedDuplicateMakesOnlyItsOwnParentPathAmbiguous() {
+    let unique = service.outline(in: "# 甲\n## 同名\n# 乙\n## 同名")
+    let duplicate = service.outline(in: "前言🙂\n# 乙\n## 同名\n# 甲\n## 同名\n## 同名")
+
+    XCTAssertEqual(
+      MarkdownOutlinePresentationPolicy.remappedCollapsedItemIDs(
+        oldItems: unique, newItems: duplicate, collapsedItemIDs: [unique[1].id, unique[3].id]
+      ),
+      [duplicate[1].id]
+    )
+    XCTAssertEqual(
+      MarkdownOutlinePresentationPolicy.remappedCollapsedItemIDs(
+        oldItems: duplicate, newItems: unique,
+        collapsedItemIDs: [duplicate[1].id, duplicate[3].id]
+      ),
+      [unique[3].id]
+    )
+  }
+
+  func testLargeReorderedOutlineRemapsRepeatedHeadingsByCompleteAncestorPath() {
+    let chapters = (0..<1_024).map { "# 章节 \($0)\n## 进度\n### 明细\n正文" }
+    let old = service.outline(in: chapters.joined(separator: "\n"), scansPublicRisk: false)
+    let updated = service.outline(
+      in: "前言🙂\n" + chapters.reversed().joined(separator: "\n"), scansPublicRisk: false)
+    guard old.count == chapters.count * 3, updated.count == old.count else {
+      return XCTFail("Each generated chapter must contain three headings")
+    }
+    let selected = chapters.indices.filter { $0.isMultiple(of: 2) }
+    let collapsed = Set(selected.map { old[$0 * 3 + 2].id })
+    let expected = Set(selected.map { updated[(chapters.count - 1 - $0) * 3 + 2].id })
+    XCTAssertEqual(
+      MarkdownOutlinePresentationPolicy.remappedCollapsedItemIDs(
+        oldItems: old, newItems: updated, collapsedItemIDs: collapsed
+      ),
+      expected
+    )
+    XCTAssertTrue(
+      MarkdownOutlinePresentationPolicy.remappedCollapsedItemIDs(
+        oldItems: old, newItems: updated, collapsedItemIDs: []
+      ).isEmpty
+    )
+  }
+
   func testPendingRefreshRetainsSameDraftDisplayButRejectsActions() {
     let draftID = UUID()
     var state = MarkdownComposerAnalysisState()

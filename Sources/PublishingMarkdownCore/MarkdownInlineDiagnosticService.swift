@@ -26,8 +26,14 @@ public enum MarkdownInlineDiagnosticService {
     in markdown: String,
     context: MarkdownInlineDiagnosticContext = .empty
   ) -> [MarkdownInlineDiagnostic] {
+    diagnostics(in: markdown, context: context, scan: MarkdownCodeRangeScanner.scan(markdown))
+  }
+
+  package static func diagnostics(
+    in markdown: String, context: MarkdownInlineDiagnosticContext, scan: MarkdownCodeRangeScanResult
+  ) -> [MarkdownInlineDiagnostic] {
     let source = markdown as NSString
-    let codeRanges = MarkdownCodeRangeScanner.scan(markdown).allRanges
+    let codeRanges = scan.allRanges
     var result: [MarkdownInlineDiagnostic] = []
     result.append(
       contentsOf: imageAltDiagnostics(in: markdown, source: source, codeRanges: codeRanges))
@@ -39,15 +45,21 @@ public enum MarkdownInlineDiagnosticService {
       source: source,
       codeRanges: codeRanges
     ))
-    result.append(contentsOf: orderedListDiagnostics(in: markdown, codeRanges: codeRanges))
-    result.append(contentsOf: unclosedFenceDiagnostics(in: markdown))
+    if source.range(of: "、", options: .literal).location != NSNotFound {
+      result.append(contentsOf: orderedListDiagnostics(in: markdown, codeRanges: codeRanges))
+    }
+    if source.range(of: "```", options: .literal).location != NSNotFound
+      || source.range(of: "~~~", options: .literal).location != NSNotFound
+    {
+      result.append(contentsOf: unclosedFenceDiagnostics(in: markdown))
+    }
     result.append(contentsOf: internalLinkDiagnostics(
       in: markdown,
       source: source,
       codeRanges: codeRanges,
       knownArticleTitles: context.knownArticleTitles
     ))
-    result.append(contentsOf: embeddedHTMLDiagnostics(in: markdown))
+    result.append(contentsOf: embeddedHTMLDiagnostics(in: markdown, codeRanges: codeRanges))
     return result.sorted {
       if $0.range.location == $1.range.location { return $0.id < $1.id }
       return $0.range.location < $1.range.location
@@ -126,6 +138,7 @@ public enum MarkdownInlineDiagnosticService {
         offset = lineEnd
         lineIndex += 1
       }
+      guard contentsEnd > lineStart, source.character(at: lineStart) == 0x23 else { continue }
       let range = NSRange(location: lineStart, length: contentsEnd - lineStart)
       let line = source.substring(with: range)
       let hashes = line.prefix { $0 == "#" }.count
@@ -200,8 +213,11 @@ public enum MarkdownInlineDiagnosticService {
     }
   }
 
-  private static func embeddedHTMLDiagnostics(in markdown: String) -> [MarkdownInlineDiagnostic] {
-    MarkdownEmbeddedHTMLService.prepare(markdown: markdown).issues.map { issue in
+  private static func embeddedHTMLDiagnostics(
+    in markdown: String, codeRanges: [NSRange]
+  ) -> [MarkdownInlineDiagnostic] {
+    let html = MarkdownEmbeddedHTMLService.prepare(markdown: markdown, codeRanges: codeRanges)
+    return html.issues.map { issue in
       MarkdownInlineDiagnostic(
         id: issue.id,
         severity: issue.severity,

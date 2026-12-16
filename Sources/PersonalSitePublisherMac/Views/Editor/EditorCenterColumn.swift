@@ -134,7 +134,7 @@ private struct KnowledgeStatusAnnouncementObserver: View {
 
 struct WritingMultiDocumentWorkspaceView: View {
   @Environment(\.workbenchAccentColor) private var workbenchAccentColor
-  @SceneStorage("workspace.focusMode") private var isFocusModeActive = false
+  @Environment(\.workspaceWritingFocus) private var windowFocus
   @AppStorage("workspace.markdownCompactHeader") private var isCompactHeaderEnabled = false
   let store: WorkbenchStore
   let selectedDraftID: UUID?
@@ -171,49 +171,51 @@ struct WritingMultiDocumentWorkspaceView: View {
 
   var body: some View {
     let _ = draftList.presentationRevision
+    let items = tabDisplayItems
+    let focused = windowFocus?.wrappedValue == true
+    let inline = WritingTabPlacement.usesInlineControls(
+      items: items, isSplit: effectiveSecondaryDraftID != nil, compactHeader: isCompactHeaderEnabled
+    )
+    let tabs = WritingWorkspaceTabBarView(
+      items: items,
+      comparisonCandidates: comparisonCandidates,
+      isSplitActive: effectiveSecondaryDraftID != nil,
+      isDualScrollSyncEnabled: $tabsState.isDualScrollSyncEnabled,
+      isCompactHeaderEnabled: $isCompactHeaderEnabled,
+      onSelectTab: { draftID in
+        tabsState.activateTab(draftID)
+        syncWindowSelection()
+      },
+      onTogglePin: { tabsState.togglePin($0) },
+      onCloseTab: { draftID in
+        tabsState.closeTab(draftID)
+        syncWindowSelection()
+      },
+      onCloseUnpinned: {
+        tabsState.closeUnpinnedTabs()
+        syncWindowSelection()
+      },
+      onCloseOthers: { draftID in
+        tabsState.closeOtherTabs(keeping: draftID)
+        syncWindowSelection()
+      },
+      onOpenInSplit: { draftID in
+        tabsState.openInSecondaryPane(draftID)
+        syncWindowSelection()
+      },
+      onSwapSplitPanes: {
+        tabsState.swapPanes()
+        syncWindowSelection()
+      },
+      onCloseSplit: {
+        tabsState.closeSecondaryPane()
+        syncWindowSelection()
+      },
+      onCreateNewDraft: createDraftInCurrentScope, inline: inline
+    )
     VStack(spacing: 0) {
-      if !isFocusModeActive,
-        !tabDisplayItems.isEmpty || effectiveSecondaryDraftID != nil
-      {
-        WritingWorkspaceTabBarView(
-          items: tabDisplayItems,
-          comparisonCandidates: comparisonCandidates,
-          isSplitActive: effectiveSecondaryDraftID != nil,
-          isDualScrollSyncEnabled: $tabsState.isDualScrollSyncEnabled,
-          isCompactHeaderEnabled: $isCompactHeaderEnabled,
-          onSelectTab: { draftID in
-            tabsState.activateTab(draftID)
-            syncWindowSelection()
-          },
-          onTogglePin: { draftID in
-            tabsState.togglePin(draftID)
-          },
-          onCloseTab: { draftID in
-            tabsState.closeTab(draftID)
-            syncWindowSelection()
-          },
-          onCloseUnpinned: {
-            tabsState.closeUnpinnedTabs()
-            syncWindowSelection()
-          },
-          onCloseOthers: { draftID in
-            tabsState.closeOtherTabs(keeping: draftID)
-            syncWindowSelection()
-          },
-          onOpenInSplit: { draftID in
-            tabsState.openInSecondaryPane(draftID)
-            syncWindowSelection()
-          },
-          onSwapSplitPanes: {
-            tabsState.swapPanes()
-            syncWindowSelection()
-          },
-          onCloseSplit: {
-            tabsState.closeSecondaryPane()
-            syncWindowSelection()
-          },
-          onCreateNewDraft: createDraftInCurrentScope
-        )
+      if !focused && !inline && (!items.isEmpty || effectiveSecondaryDraftID != nil) {
+        tabs
         Divider()
       }
 
@@ -221,6 +223,7 @@ struct WritingMultiDocumentWorkspaceView: View {
         let primaryFallback = store.draft(for: primaryID)
       {
         dualOrSingleEditorContent(primaryID: primaryID, primaryFallback: primaryFallback)
+          .environment(\.writingTabAccessory, inline && !focused ? tabs : nil)
       } else {
         emptyWritingState
       }
@@ -306,7 +309,7 @@ struct WritingMultiDocumentWorkspaceView: View {
       get: { store.draft(for: draftID) ?? fallbackDraft },
       set: {
         tabsState.promotePreviewTabIfNeeded($0.id)
-        store.updateDraftFromEditor($0)
+        store.updateDraftMetadataFromEditor($0)
       }
     )
 

@@ -330,18 +330,9 @@ struct ArticleInspectorWritingToolbar: View {
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: WorkbenchSpacing.icon) {
+    HStack(spacing: WorkbenchSpacing.tight) {
       if let markdownPath, !markdownPath.isEmpty {
         HStack(spacing: WorkbenchSpacing.tight) {
-          Text(markdownPath)
-            .font(.workbenchMetadata.monospaced())
-            .foregroundStyle(.workbenchSecondary)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .help(markdownPath)
-
-          Spacer(minLength: WorkbenchSpacing.tight)
-
           Button {
             ClipboardWriter.copy(
               markdownPath,
@@ -357,15 +348,21 @@ struct ArticleInspectorWritingToolbar: View {
               }
             }
           } label: {
-            Image(systemName: didCopyPath ? "checkmark" : "doc.on.doc")
-              .font(.workbenchMetadata)
-              .foregroundStyle(didCopyPath ? WorkbenchTheme.success : WorkbenchTheme.secondaryText)
-              .frame(minWidth: 24, minHeight: 24)
-              .contentShape(Rectangle())
+            Label {
+              Text("复制相对路径")
+                .lineLimit(1)
+            } icon: {
+              Image(systemName: didCopyPath ? "checkmark" : "doc.on.doc")
+            }
+            .font(.workbenchMetadata)
+            .foregroundStyle(didCopyPath ? WorkbenchTheme.success : WorkbenchTheme.secondaryText)
+            .frame(minWidth: 24, minHeight: 24)
+            .contentShape(Rectangle())
           }
           .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
-          .help(didCopyPath ? String(localized: "已复制相对路径") : String(localized: "复制相对路径"))
+          .help(didCopyPath ? String(localized: "已复制相对路径") : markdownPath)
           .accessibilityLabel(String(localized: "复制相对路径"))
+          .accessibilityValue(markdownPath)
           .accessibilityIdentifier("article-inspector-copy-path")
 
           if let existingFileURL {
@@ -386,36 +383,28 @@ struct ArticleInspectorWritingToolbar: View {
         }
       }
 
+      Spacer(minLength: 0)
       HStack(spacing: WorkbenchSpacing.tight) {
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack(spacing: WorkbenchSpacing.tight) {
-            ForEach(availableTabs) { tab in
-              let expanded = isTabExpanded(tab)
-              Button {
-                onJumpToTab(tab)
-              } label: {
-                Text(tab.informationTitle)
-                  .font(.workbenchMetadata.weight(expanded ? .semibold : .regular))
-                  .foregroundStyle(
-                    expanded
-                      ? AnyShapeStyle(workbenchAccentColor) : AnyShapeStyle(.workbenchSecondary)
-                  )
-                  .padding(.horizontal, WorkbenchSpacing.icon)
-                  .padding(.vertical, 2)
-                  .background(
-                    (expanded ? workbenchAccentColor : WorkbenchTheme.secondaryText)
-                      .opacity(expanded ? WorkbenchOpacity.selectionBackground : 0.08),
-                    in: Capsule()
-                  )
-              }
-              .buttonStyle(
-                WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.bubble)
+        ForEach(availableTabs) { tab in
+          let expanded = isTabExpanded(tab)
+          Button {
+            onJumpToTab(tab)
+          } label: {
+            Image(systemName: tab.systemImage)
+              .font(.workbenchBody)
+              .foregroundStyle(
+                expanded
+                  ? AnyShapeStyle(workbenchAccentColor) : AnyShapeStyle(.workbenchSecondary)
               )
-              .help(String(localized: "定位到\(tab.informationTitle)"))
-              .accessibilityLabel(String(localized: "定位到\(tab.informationTitle)"))
-              .accessibilityIdentifier("article-inspector-jump-\(tab.rawValue)")
-            }
+              .frame(width: 26, height: 26)
+              .contentShape(Rectangle())
           }
+          .buttonStyle(
+            WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.bubble)
+          )
+          .help(String(localized: "定位到\(tab.informationTitle)"))
+          .accessibilityLabel(String(localized: "定位到\(tab.informationTitle)"))
+          .accessibilityIdentifier("article-inspector-jump-\(tab.rawValue)")
         }
 
         Button(action: onToggleAllGroups) {
@@ -436,7 +425,7 @@ struct ArticleInspectorWritingToolbar: View {
       }
     }
     .padding(.horizontal, WorkbenchSpacing.content)
-    .padding(.vertical, WorkbenchSpacing.control)
+    .padding(.vertical, WorkbenchSpacing.tight)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("article-inspector-writing-toolbar")
   }

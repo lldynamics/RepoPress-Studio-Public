@@ -117,6 +117,58 @@ enum RepositoryContentChangeEventDecision: Equatable, Sendable {
   }
 }
 
+/// Both the debounce window and a busy importer can accumulate many batches.
+/// Path hints are optional. Beyond the limit, discovery covers every candidate.
+struct RepositoryContentChangeBatch {
+  static let pathLimit = 512
+  private(set) var paths = Set<String>()
+  private(set) var requiresFullScan = false
+  var isEmpty: Bool { !requiresFullScan && paths.isEmpty }
+
+  mutating func merge(_ incoming: [String]?) {
+    guard !requiresFullScan else { return }
+    guard let incoming else {
+      requestFullScan()
+      return
+    }
+    for path in incoming {
+      paths.insert(path)
+      if paths.count > Self.pathLimit {
+        requestFullScan()
+        return
+      }
+    }
+  }
+
+  private mutating func requestFullScan() {
+    paths.removeAll()
+    requiresFullScan = true
+  }
+
+  /// Return whether this callback should reset the debounce timer. Once a
+  /// full scan is pending, only the first meaningful event matters.
+  mutating func collect(
+    count: Int, classify: (Int) -> RepositoryContentChangeEventDecision
+  ) -> Bool {
+    var changed = false
+    for index in 0..<count {
+      switch classify(index) {
+      case .ignore: continue
+      case .fullScan: merge(nil)
+      case .paths(let candidates): merge(candidates)
+      }
+      if requiresFullScan { return true }
+      changed = true
+    }
+    return changed
+  }
+
+  mutating func drain() -> [String]? {
+    defer { self = Self() }
+    return requiresFullScan ? nil : paths.sorted()
+  }
+}
+
 /// Delivers path-level file-system changes for a repository content subtree.
 ///
 /// FSEvents is configured for file events and meaningful events are coalesced
@@ -135,17 +187,46 @@ public final class RepositoryContentChangeMonitor: @unchecked Sendable {
   private var configuredRepositoryRootPath: String?
   private var configuredWatchedPath: String?
   private var configuredAllowedRelativePrefixes: [String] = []
+  struct FSEventStreamDriver: Sendable {
+    var setDispatchQueue: @Sendable (FSEventStreamRef, DispatchQueue) -> Void
+    var start: @Sendable (FSEventStreamRef) -> Bool
+    var stop: @Sendable (FSEventStreamRef) -> Void
+    var invalidate: @Sendable (FSEventStreamRef) -> Void
+    var release: @Sendable (FSEventStreamRef) -> Void
+
+    static let live = Self(
+      setDispatchQueue: { FSEventStreamSetDispatchQueue($0, $1) },
+      start: { FSEventStreamStart($0) },
+      stop: { FSEventStreamStop($0) },
+      invalidate: { FSEventStreamInvalidate($0) },
+      release: { FSEventStreamRelease($0) }
+    )
+  }
+
+  private let streamDriver: FSEventStreamDriver
   private var stream: FSEventStreamRef?
   private var eventContext: UnsafeMutablePointer<FSEventStreamContext>?
   private var debounceWorkItem: DispatchWorkItem?
-  private var pendingPaths = Set<String>()
-  private var pendingFullScan = false
+  private var pending = RepositoryContentChangeBatch()
 
-  public init(
+  public convenience init(
     debounceInterval: TimeInterval = RepositoryContentChangeMonitor.defaultDebounceInterval,
     onChange: @escaping ChangeHandler
   ) {
+    self.init(
+      debounceInterval: debounceInterval,
+      streamDriver: .live,
+      onChange: onChange
+    )
+  }
+
+  init(
+    debounceInterval: TimeInterval = RepositoryContentChangeMonitor.defaultDebounceInterval,
+    streamDriver: FSEventStreamDriver,
+    onChange: @escaping ChangeHandler
+  ) {
     self.debounceInterval = max(0, debounceInterval)
+    self.streamDriver = streamDriver
     self.onChange = onChange
     queue = DispatchQueue(
       label: "com.jinfang.PersonalSitePublisherMac.repository-content-change-monitor",
@@ -202,6 +283,7 @@ public final class RepositoryContentChangeMonitor: @unchecked Sendable {
       self.startStream(
         repositoryRootPath: normalizedRepositoryRoot,
         watchedPath: normalizedWatchedPath,
+        allowedPrefixes: normalizedPrefixes,
         generation: currentGeneration
       )
     }
@@ -220,16 +302,24 @@ public final class RepositoryContentChangeMonitor: @unchecked Sendable {
       guard let self else { return }
       self.stopStream()
       self.cancelDebounce()
-      self.pendingPaths.removeAll()
-      self.pendingFullScan = false
     }
   }
 
   private final class WeakMonitorBox {
     weak var monitor: RepositoryContentChangeMonitor?
 
-    init(_ monitor: RepositoryContentChangeMonitor) {
+    let repositoryRootPath: String
+    let allowedPrefixes: [String]
+    let generation: UInt64
+
+    init(
+      _ monitor: RepositoryContentChangeMonitor, repositoryRootPath: String,
+      allowedPrefixes: [String], generation: UInt64
+    ) {
       self.monitor = monitor
+      self.repositoryRootPath = repositoryRootPath
+      self.allowedPrefixes = allowedPrefixes
+      self.generation = generation
     }
   }
 
@@ -243,12 +333,13 @@ public final class RepositoryContentChangeMonitor: @unchecked Sendable {
     if let currentStream {
       let rawStream = Int(bitPattern: UnsafeRawPointer(currentStream))
       let rawContext = currentContext.map { Int(bitPattern: UnsafeRawPointer($0)) }
+      let driver = streamDriver
       queue.async {
         if let pointer = UnsafeMutableRawPointer(bitPattern: rawStream) {
           let stream = FSEventStreamRef(pointer)
-          FSEventStreamStop(stream)
-          FSEventStreamInvalidate(stream)
-          FSEventStreamRelease(stream)
+          driver.stop(stream)
+          driver.invalidate(stream)
+          driver.release(stream)
         }
         if let rawContext,
           let ctxPtr = UnsafeMutableRawPointer(bitPattern: rawContext)?
@@ -267,9 +358,12 @@ public final class RepositoryContentChangeMonitor: @unchecked Sendable {
   private func startStream(
     repositoryRootPath: String,
     watchedPath: String,
+    allowedPrefixes: [String],
     generation: UInt64
   ) {
-    let box = WeakMonitorBox(self)
+    let box = WeakMonitorBox(
+      self, repositoryRootPath: repositoryRootPath, allowedPrefixes: allowedPrefixes,
+      generation: generation)
     let context = UnsafeMutablePointer<FSEventStreamContext>.allocate(capacity: 1)
     context.initialize(
       to: FSEventStreamContext(
@@ -315,25 +409,38 @@ public final class RepositoryContentChangeMonitor: @unchecked Sendable {
       context.deallocate()
       return
     }
+    attachStreamIfCurrent(stream, context: context, generation: generation)
+  }
+
+  func attachStreamIfCurrent(
+    _ stream: FSEventStreamRef,
+    context: UnsafeMutablePointer<FSEventStreamContext>,
+    generation: UInt64
+  ) {
     guard isCurrent(generation: generation) else {
-      FSEventStreamInvalidate(stream)
-      FSEventStreamRelease(stream)
+      // Unscheduled streams must be released directly without calling FSEventStreamInvalidate.
+      streamDriver.release(stream)
+      context.deinitialize(count: 1)
+      context.deallocate()
+      return
+    }
+    streamDriver.setDispatchQueue(stream, queue)
+    guard streamDriver.start(stream) else {
+      streamDriver.invalidate(stream)
+      streamDriver.release(stream)
       context.deinitialize(count: 1)
       context.deallocate()
       return
     }
     self.eventContext = context
     self.stream = stream
-    FSEventStreamSetDispatchQueue(stream, queue)
-    FSEventStreamStart(stream)
-    _ = repositoryRootPath
   }
 
   private func stopStream() {
     if let stream {
-      FSEventStreamStop(stream)
-      FSEventStreamInvalidate(stream)
-      FSEventStreamRelease(stream)
+      streamDriver.stop(stream)
+      streamDriver.invalidate(stream)
+      streamDriver.release(stream)
       self.stream = nil
     }
     if let eventContext {
@@ -347,20 +454,20 @@ public final class RepositoryContentChangeMonitor: @unchecked Sendable {
     _, clientCallBackInfo, numberOfEvents, eventPaths, eventFlags, _ in
     guard let clientCallBackInfo, numberOfEvents > 0 else { return }
     let box = Unmanaged<WeakMonitorBox>.fromOpaque(clientCallBackInfo).takeUnretainedValue()
-    guard let monitor = box.monitor else { return }
+    guard let monitor = box.monitor, monitor.isCurrent(generation: box.generation) else { return }
     let paths = eventPaths.assumingMemoryBound(to: UnsafePointer<CChar>.self)
-    let flags = eventFlags
-    for index in 0..<numberOfEvents {
-      monitor.handle(
-        eventPath: String(cString: paths[index]),
-        flags: flags[index]
-      )
+    let changed = monitor.pending.collect(count: numberOfEvents) { index in
+      RepositoryContentChangeMonitor.classify(
+        eventPath: String(cString: paths[index]), flags: eventFlags[index],
+        repositoryRootPath: box.repositoryRootPath, allowedPrefixes: box.allowedPrefixes)
     }
+    if changed { monitor.scheduleNotification(generation: box.generation) }
   }
 
-  private func handle(eventPath: String, flags: FSEventStreamEventFlags) {
-    guard isActiveNow() else { return }
-    guard let repositoryRootPath = configuredRepositoryRootPathNow else { return }
+  private static func classify(
+    eventPath: String, flags: FSEventStreamEventFlags,
+    repositoryRootPath: String, allowedPrefixes: [String]
+  ) -> RepositoryContentChangeEventDecision {
     let normalizedPath = Self.normalizedPath(eventPath) ?? eventPath
     let relativePath: String?
     if normalizedPath == repositoryRootPath {
@@ -370,67 +477,23 @@ public final class RepositoryContentChangeMonitor: @unchecked Sendable {
     } else {
       relativePath = nil
     }
-    let decision = RepositoryContentChangeEventDecision.classify(
+    return RepositoryContentChangeEventDecision.classify(
       flags: RepositoryContentChangeEventFlags(rawValue: flags),
       relativePath: relativePath,
-      allowedPrefixes: configuredAllowedRelativePrefixesNow
+      allowedPrefixes: allowedPrefixes
     )
-    switch decision {
-    case .ignore:
-      return
-    case .fullScan:
-      scheduleNotification(paths: nil, requiresFullScan: true)
-    case .paths(let paths):
-      scheduleNotification(paths: paths, requiresFullScan: false)
-    }
   }
 
-  private func scheduleNotification(paths: [String]?, requiresFullScan: Bool) {
-    guard isActiveNow() else { return }
-    if requiresFullScan {
-      pendingFullScan = true
-      pendingPaths.removeAll()
-    } else if !pendingFullScan {
-      pendingPaths.formUnion(paths ?? [])
-    }
+  private func scheduleNotification(generation eventGeneration: UInt64) {
     debounceWorkItem?.cancel()
-    let eventGeneration = currentGeneration
     let workItem = DispatchWorkItem { [weak self] in
       guard let self, self.isCurrent(generation: eventGeneration) else { return }
-      let shouldRunFullScan = self.pendingFullScan
-      let changedPaths = shouldRunFullScan ? nil : Array(self.pendingPaths).sorted()
-      self.pendingPaths.removeAll()
-      self.pendingFullScan = false
       self.debounceWorkItem = nil
-      guard shouldRunFullScan || !(changedPaths ?? []).isEmpty else { return }
-      self.onChange(changedPaths)
+      guard !self.pending.isEmpty else { return }
+      self.onChange(self.pending.drain())
     }
     debounceWorkItem = workItem
     queue.asyncAfter(deadline: .now() + debounceInterval, execute: workItem)
-  }
-
-  private var currentGeneration: UInt64 {
-    stateLock.lock()
-    defer { stateLock.unlock() }
-    return generation
-  }
-
-  private var configuredRepositoryRootPathNow: String? {
-    stateLock.lock()
-    defer { stateLock.unlock() }
-    return configuredRepositoryRootPath
-  }
-
-  private var configuredAllowedRelativePrefixesNow: [String] {
-    stateLock.lock()
-    defer { stateLock.unlock() }
-    return configuredAllowedRelativePrefixes
-  }
-
-  private func isActiveNow() -> Bool {
-    stateLock.lock()
-    defer { stateLock.unlock() }
-    return isActive
   }
 
   private func isCurrent(generation eventGeneration: UInt64) -> Bool {
@@ -442,8 +505,7 @@ public final class RepositoryContentChangeMonitor: @unchecked Sendable {
   private func cancelDebounce() {
     debounceWorkItem?.cancel()
     debounceWorkItem = nil
-    pendingPaths.removeAll()
-    pendingFullScan = false
+    pending = RepositoryContentChangeBatch()
   }
 
   private static func normalizedPath(_ path: String?) -> String? {

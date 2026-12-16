@@ -303,11 +303,25 @@ function isSupportedAudioBytes(bytes) {
   if (bytes.subarray(0, 3).toString('ascii') === 'ID3' || (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0)) return 'mp3';
   if (bytes.subarray(4, 8).toString('ascii') === 'ftyp') {
     const brand = bytes.subarray(8, 12).toString('ascii').toLowerCase();
-    if (['m4a ', 'm4b ', 'mp42', 'isom', 'dash', 'qt  '].includes(brand)) return 'm4a';
+    if (['m4a ', 'm4b ', 'mp41', 'mp42', 'isom', 'iso5', 'iso6', 'dash', 'qt  ', '3gp4'].includes(brand)) return 'm4a';
   }
   if (bytes.subarray(0, 4).toString('ascii') === 'OggS') return 'ogg';
   if (bytes.subarray(0, 4).toString('ascii') === 'fLaC') return 'flac';
+  if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return 'webm';
   return '';
+}
+
+function srtToPlainText(srt) {
+  const lines = String(srt || '').replace(/\r\n?/gu, '\n').split('\n');
+  const out = [];
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (/^\d+$/u.test(line)) continue;
+    if (/^\d{2}:\d{2}:\d{2}[,.]\d{3}\s*-->\s*\d{2}:\d{2}:\d{2}[,.]\d{3}/u.test(line)) continue;
+    out.push(line);
+  }
+  return out.join('\n');
 }
 
 function redactCredentialQueryParams(rawURL) {
@@ -652,7 +666,7 @@ export class ReadingStore {
     return { xml };
   }
 
-  list({ query = '', offset = 0, scope = 'all', author = '', tag = '', dateRange = 'all' } = {}) {
+  list({ query = '', offset = 0, scope = 'all', author = '', tag = '', dateRange = 'all', includeUnreadCount = false } = {}) {
     const db = this.ensureDB();
     const feeds = db.prepare('SELECT id, title, folder, url, refresh_minutes, pinned, muted, last_error, last_error_at FROM reading_feeds ORDER BY pinned DESC, title ASC').all();
     const feedTitleByID = new Map(feeds.map(f => [f.id, f.title]));
@@ -693,8 +707,44 @@ export class ReadingStore {
       ...customSmartRows.map(v => ({ id: v.id, name: v.name, filter: JSON.parse(v.filter_json || '{}'), builtin: false }))
     ];
 
-    const q = String(query || '').trim();
     const listCols = 'id, feed_id, title, author, tags_json, summary, audio_json, published_at, read, starred';
+    const { source, order, conditions, whereParams, authors, tags } = this.#readingQuery(
+      { query, scope, author, tag, dateRange }, feeds, customSmartRows, true);
+    const start = Number.isSafeInteger(Number(offset)) ? Math.max(0, Number(offset)) : 0;
+    const rows = db.prepare(`SELECT ${listCols} FROM ${source}${conditions} ORDER BY ${order} LIMIT ? OFFSET ?`)
+      .all(...whereParams, PAGE_SIZE + 1, start);
+    const page = rows.slice(0, PAGE_SIZE);
+    const unread = includeUnreadCount === true
+      ? db.prepare(`SELECT COUNT(*) AS count FROM ${source}${conditions}${conditions ? ' AND' : ' WHERE'} read = 0`).get(...whereParams).count
+      : undefined;
+    return {
+      ...(unread !== undefined ? { filteredUnreadCount: unread } : {}),
+      items: page.map(e => ({
+        id: e.id,
+        feedID: e.feed_id,
+        feedTitle: feedTitleByID.get(e.feed_id) || '',
+        author: e.author || '',
+        title: e.title,
+        summary: e.summary,
+        read: Boolean(e.read),
+        starred: Boolean(e.starred),
+        date: e.published_at,
+        publishedAt: e.published_at
+      })),
+      pageSize: PAGE_SIZE,
+      more: rows.length > PAGE_SIZE,
+      feeds: serializedFeeds,
+      folders,
+      smartViews,
+      counts,
+      authors,
+      tags
+    };
+  }
+
+  #readingQuery({ query = '', scope = 'all', author = '', tag = '', dateRange = 'all' }, feeds, customSmartRows, facets) {
+    const db = this.ensureDB();
+    const q = String(query || '').trim();
 
     const whereClauses = [];
     const whereParams = [];
@@ -705,10 +755,7 @@ export class ReadingStore {
     } else if (scope.startsWith('folder:')) {
       const folderFeedIDs = feeds.filter(f => f.folder === scope.slice(7)).map(f => f.id);
       if (!folderFeedIDs.length) {
-        return {
-          items: [], pageSize: PAGE_SIZE, more: false,
-          feeds: serializedFeeds, folders, smartViews, counts, authors: [], tags: []
-        };
+        whereClauses.push('0');
       }
       whereClauses.push(`feed_id IN (${folderFeedIDs.map(() => '?').join(',')})`);
       whereParams.push(...folderFeedIDs);
@@ -757,10 +804,10 @@ export class ReadingStore {
     }
 
     const conditions = () => whereClauses.length ? ' WHERE ' + whereClauses.join(' AND ') : '';
-    const authors = db.prepare(`SELECT DISTINCT author FROM ${source}${conditions()} ORDER BY author`)
-      .all(...whereParams).map(row => row.author).filter(Boolean);
-    const tags = db.prepare(`SELECT DISTINCT value FROM ${source}, json_each(tags_json)${conditions()} ORDER BY value`)
-      .all(...whereParams).map(row => row.value);
+    const authors = facets ? db.prepare(`SELECT DISTINCT author FROM ${source}${conditions()} ORDER BY author`)
+      .all(...whereParams).map(row => row.author).filter(Boolean) : [];
+    const tags = facets ? db.prepare(`SELECT DISTINCT value FROM ${source}, json_each(tags_json)${conditions()} ORDER BY value`)
+      .all(...whereParams).map(row => row.value) : [];
 
     if (author) {
       whereClauses.push('author = ?');
@@ -775,61 +822,17 @@ export class ReadingStore {
       whereClauses.push('julianday(published_at) >= julianday(?)');
       whereParams.push(new Date(Date.now() - days * 86400000).toISOString());
     }
-    const start = Number.isSafeInteger(Number(offset)) ? Math.max(0, Number(offset)) : 0;
-    const rows = db.prepare(`SELECT ${listCols} FROM ${source}${conditions()} ORDER BY ${order} LIMIT ? OFFSET ?`)
-      .all(...whereParams, PAGE_SIZE + 1, start);
-    const page = rows.slice(0, PAGE_SIZE);
-    return {
-      items: page.map(e => ({
-        id: e.id,
-        feedID: e.feed_id,
-        feedTitle: feedTitleByID.get(e.feed_id) || '',
-        author: e.author || '',
-        title: e.title,
-        summary: e.summary,
-        read: Boolean(e.read),
-        starred: Boolean(e.starred),
-        date: e.published_at,
-        publishedAt: e.published_at
-      })),
-      pageSize: PAGE_SIZE,
-      more: rows.length > PAGE_SIZE,
-      feeds: serializedFeeds,
-      folders,
-      smartViews,
-      counts,
-      authors,
-      tags
-    };
+    return { source, order, conditions: conditions(), whereParams, authors, tags };
   }
 
-  markAllRead({ scope = 'all' } = {}) {
+  markAllRead(filters = {}) {
     const db = this.ensureDB();
-    const targetScope = String(scope || 'all');
     const feeds = db.prepare('SELECT id, folder FROM reading_feeds').all();
-    const clauses = ['read = 0'];
-    const params = [];
-    if (targetScope === 'starred') {
-      clauses.push('starred = 1');
-    } else if (targetScope.startsWith('folder:')) {
-      const folderName = targetScope.slice(7);
-      const folderFeedIDs = feeds.filter(f => f.folder === folderName).map(f => f.id);
-      if (!folderFeedIDs.length) return { marked: 0 };
-      clauses.push(`feed_id IN (${folderFeedIDs.map(() => '?').join(',')})`);
-      params.push(...folderFeedIDs);
-    } else if (targetScope === 'smart:unread-week') {
-      clauses.push('published_at >= ?');
-      params.push(new Date(Date.now() - 7 * 24 * 60 * 60_000).toISOString());
-    } else if (targetScope === 'smart:with-audio') {
-      clauses.push("audio_json != '[]' AND audio_json != ''");
-    } else if (targetScope !== 'all' && targetScope !== 'unread') {
-      if (!feeds.some(f => f.id === targetScope)) throw new WorkbenchError(400, 'Unknown reading scope.');
-      clauses.push('feed_id = ?');
-      params.push(targetScope);
-    }
+    const smart = db.prepare('SELECT id, filter_json FROM reading_smart_views').all();
+    const { source, conditions, whereParams } = this.#readingQuery(filters, feeds, smart, false);
     const queue = this.externalSyncConfig?.pushStates === true
       ? ", pending_external_read = CASE WHEN external_account <> '' THEN 1 END" : '';
-    const info = db.prepare(`UPDATE reading_entries SET read = 1 ${queue} WHERE ${clauses.join(' AND ')}`).run(...params);
+    const info = db.prepare(`UPDATE reading_entries SET read = 1 ${queue} WHERE read = 0 AND id IN (SELECT id FROM ${source}${conditions})`).run(...whereParams);
     return { marked: Number(info.changes) || 0 };
   }
 
@@ -1062,6 +1065,60 @@ export class ReadingStore {
     return { ok: true, backlink: true };
   }
 
+  async transcribeBuffer(bytes, ext) {
+    const readyWAV = ext === 'wav' && isSpeechWAV(bytes);
+    this.transcribing = true;
+    let dir;
+    try {
+      dir = await mkdtemp(join(tmpdir(), 'repopress-audio-'));
+      const wavFile = join(dir, 'audio.wav');
+      const out = join(dir, 'text');
+      if (readyWAV) {
+        await writeFile(wavFile, bytes, { mode: 0o600 });
+      } else {
+        const srcFile = join(dir, `source.${ext}`);
+        await writeFile(srcFile, bytes, { mode: 0o600 });
+        try {
+          await execFileAsync(this.tools.ffmpeg || 'ffmpeg', [
+            '-y', '-i', srcFile, '-vn', '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wavFile
+          ], { timeout: 120_000, maxBuffer: 1024 * 1024, env: { PATH: process.env.PATH } });
+        } catch {
+          throw new WorkbenchError(422, 'Transcoding non-16kHz WAV audio requires ffmpeg on the server.');
+        }
+      }
+      await execFileAsync(this.tools.whisperCLI || 'whisper-cli', ['-m', this.tools.whisperModel, '-f', wavFile, '-l', 'auto', '-t', '2', '-osrt', '-of', out],
+        { timeout: 240000, maxBuffer: 1024 * 1024, env: { PATH: process.env.PATH } });
+      const markdown = (await readFile(out + '.srt', 'utf8')).trim();
+      if (!markdown) throw Error();
+      return { markdown, plainText: srtToPlainText(markdown) || markdown };
+    } catch (err) {
+      if (err instanceof WorkbenchError) throw err;
+      throw new WorkbenchError(422, 'Check the whisper.cpp model, installation and audio input.');
+    } finally {
+      this.transcribing = false;
+      if (dir) await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  async transcribeVoiceNote({ data, confirmed }) {
+    if (!this.tools.whisperModel) {
+      throw new WorkbenchError(422, 'Configure tools.whisperModel on the host to enable voice transcription.');
+    }
+    if (confirmed !== true) {
+      throw new WorkbenchError(400, 'Confirm local audio transcription first.');
+    }
+    if (this.transcribing) throw new WorkbenchError(409, 'Another transcription is running.');
+    const bytes = Buffer.from(typeof data === 'string' ? data : '', 'base64');
+    if (!bytes.length || bytes.length > 6 * 1024 * 1024) {
+      throw new WorkbenchError(422, 'Record or select an audio clip up to 6 MiB.');
+    }
+    const ext = isSupportedAudioBytes(bytes);
+    if (!ext) {
+      throw new WorkbenchError(422, 'Select a WAV, MP3, M4A, OGG, FLAC, or WebM audio clip up to 6 MiB.');
+    }
+    return this.transcribeBuffer(bytes, ext);
+  }
+
   async transcribe({ id, data, audioURL = '', confirmed }) {
     const entry = requireReadingEntry(this.ensureDB(), id);
     if (!this.tools.whisperModel || confirmed !== true) throw new WorkbenchError(422, 'Configure and confirm local transcription first.');
@@ -1090,41 +1147,11 @@ export class ReadingStore {
         throw new WorkbenchError(422, 'Select an audio file up to 6 MiB.');
       }
       ext = isSupportedAudioBytes(bytes);
-      if (!ext) throw new WorkbenchError(422, 'Select a WAV, MP3, M4A, OGG, or FLAC audio file up to 6 MiB.');
+      if (!ext) throw new WorkbenchError(422, 'Select a WAV, MP3, M4A, OGG, FLAC, or WebM audio file up to 6 MiB.');
     }
 
-    const readyWAV = ext === 'wav' && isSpeechWAV(bytes);
-    this.transcribing = true;
-    let dir;
-    try {
-      dir = await mkdtemp(join(tmpdir(), 'repopress-audio-'));
-      const wavFile = join(dir, 'audio.wav');
-      const out = join(dir, 'text');
-      if (readyWAV) {
-        await writeFile(wavFile, bytes, { mode: 0o600 });
-      } else {
-        const srcFile = join(dir, `source.${ext}`);
-        await writeFile(srcFile, bytes, { mode: 0o600 });
-        try {
-          await execFileAsync(this.tools.ffmpeg || 'ffmpeg', [
-            '-y', '-i', srcFile, '-vn', '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wavFile
-          ], { timeout: 120_000, maxBuffer: 1024 * 1024, env: { PATH: process.env.PATH } });
-        } catch {
-          throw new WorkbenchError(422, 'Transcoding non-16kHz WAV audio requires ffmpeg on the server.');
-        }
-      }
-      await execFileAsync(this.tools.whisperCLI || 'whisper-cli', ['-m', this.tools.whisperModel, '-f', wavFile, '-l', 'auto', '-t', '2', '-osrt', '-of', out],
-        { timeout: 240000, maxBuffer: 1024 * 1024, env: { PATH: process.env.PATH } });
-      const markdown = (await readFile(out + '.srt', 'utf8')).trim();
-      if (!markdown) throw Error();
-      return { markdown };
-    } catch (err) {
-      if (err instanceof WorkbenchError) throw err;
-      throw new WorkbenchError(422, 'Check the whisper.cpp model, installation and audio input.');
-    } finally {
-      this.transcribing = false;
-      if (dir) await rm(dir, { recursive: true, force: true });
-    }
+    const { markdown } = await this.transcribeBuffer(bytes, ext);
+    return { markdown };
   }
 
   async summarizeEntry({ id, confirmed = false }) {

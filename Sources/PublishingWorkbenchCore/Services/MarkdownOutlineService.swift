@@ -56,10 +56,56 @@ public struct MarkdownOutlineService {
   }
 
   public func outline(in markdown: String, scansPublicRisk: Bool = true) -> [MarkdownOutlineItem] {
+    var items = outline(
+      in: markdown,
+      codeBlockRanges: MarkdownCodeRangeScanner.blockRanges(in: markdown as NSString))
+    if scansPublicRisk {
+      _ = scanSectionRisks(in: markdown, items: &items)
+    }
+    return items
+  }
+
+  /// Section drafts only contain a title and the full section text. Reuse
+  /// clear results only when both inputs match literally, including nested
+  /// sections. Previously flagged sections always get fresh localized issues.
+  func scanSectionRisks(
+    in markdown: String,
+    items: inout [MarkdownOutlineItem],
+    previous: (markdown: String, items: [MarkdownOutlineItem])? = nil,
+    isCancelled: () -> Bool = { false }
+  ) -> Int {
+    let source = markdown as NSString
+    // The HTML fallback has never requested section-level risk scans.
+    guard let first = items.first, source.character(at: first.headingLocation) == 0x23 else {
+      return 0
+    }
+    let previousSource = previous.map { $0.markdown as NSString }
+    var scans = 0
+    for index in items.indices {
+      if isCancelled() { break }
+      let item = items[index]
+      let body = source.substring(with: item.sectionRange)
+      if let previous, let previousSource, previous.items.indices.contains(index) {
+        let old = previous.items[index]
+        if old.publicRiskSummary.isClear, old.sectionLength == item.sectionLength,
+          DraftMarkdownSnapshot.sameSource(old.title, item.title),
+          previousSource.compare(body, options: .literal, range: old.sectionRange) == .orderedSame
+        {
+          continue
+        }
+      }
+      let draft = ArticleDraft(siteProfileID: UUID(), title: item.title, bodyMarkdown: body)
+      items[index].publicRiskSummary = PublicRiskSummary(
+        issues: publicRiskScanner.scan(draft: draft))
+      scans += 1
+    }
+    return scans
+  }
+
+  func outline(in markdown: String, codeBlockRanges: [NSRange]) -> [MarkdownOutlineItem] {
     let source = markdown as NSString
     guard source.length > 0 else { return [] }
 
-    let codeBlockRanges = MarkdownCodeRangeScanner.blockRanges(in: source)
     func headings(matching expression: NSRegularExpression?) -> [NSTextCheckingResult] {
       let range = NSRange(location: 0, length: source.length)
       var blocks = codeBlockRanges[...]
@@ -90,17 +136,6 @@ public struct MarkdownOutlineService {
           location: headingRange.location,
           length: max(0, nextLocation - headingRange.location)
         )
-        let riskSummary: PublicRiskSummary
-        if scansPublicRisk {
-          let sectionDraft = ArticleDraft(
-            siteProfileID: UUID(),
-            title: rawTitle.isEmpty ? CoreL10n.text("untitled") : rawTitle,
-            bodyMarkdown: source.substring(with: sectionRange))
-          riskSummary = PublicRiskSummary(issues: publicRiskScanner.scan(draft: sectionDraft))
-        } else {
-          riskSummary = PublicRiskSummary(issues: [])
-        }
-
         return MarkdownOutlineItem(
           level: level,
           title: rawTitle.isEmpty ? CoreL10n.text("untitled") : rawTitle,
@@ -108,7 +143,7 @@ public struct MarkdownOutlineService {
           headingLength: headingRange.length,
           sectionLocation: sectionRange.location,
           sectionLength: sectionRange.length,
-          publicRiskSummary: riskSummary
+          publicRiskSummary: PublicRiskSummary(issues: [])
         )
       }
     }

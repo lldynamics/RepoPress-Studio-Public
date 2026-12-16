@@ -23,11 +23,14 @@ import { parseMarkdownDocument, serializeMarkdownDocument } from '../../Sources/
 import { GitService } from '../../Sources/RepoPressWorkbenchServer/git-service.mjs';
 import { LibraryStore } from '../../Sources/RepoPressWorkbenchServer/library-store.mjs';
 import { fileID, MarkdownStore } from '../../Sources/RepoPressWorkbenchServer/markdown-store.mjs';
-import { renderMarkdownPreview, renderStandaloneHTML } from '../../Sources/RepoPressWorkbenchServer/markdown-preview.mjs';
+import { renderMarkdownPreview, renderRichTextHTML, renderStandaloneHTML } from '../../Sources/RepoPressWorkbenchServer/markdown-preview.mjs';
 import { probeRasterDimensions, validateStaticSVG } from '../../Sources/RepoPressWorkbenchServer/media-store.mjs';
+import { encodeQRMatrix, renderTerminalQR } from '../../Sources/RepoPressWorkbenchServer/qr-code.mjs';
 import { ReadingStore } from '../../Sources/RepoPressWorkbenchServer/reading-store.mjs';
 import { createWorkbenchServer } from '../../Sources/RepoPressWorkbenchServer/server.mjs';
+import { SiteService } from '../../Sources/RepoPressWorkbenchServer/site-service.mjs';
 import { assertSafeRemoteURL, isBlockedIPv6, safeRemoteFetch } from '../../Sources/RepoPressWorkbenchServer/ssrf-fetch.mjs';
+import { decodeWorkspaceExchange } from '../../Sources/RepoPressWorkbenchServer/workspace-exchange.mjs';
 
 test('activity counts agree with version history for repeated, one-sided and budget-limited edits', () => {
   for (const [before, after] of [
@@ -49,6 +52,114 @@ async function fixture(t) {
   await mkdir(content);
   return { root, content };
 }
+
+test('writing status compares the full Markdown file and invalidates cached Git blob hashes', async t => {
+  const { content } = await fixture(t);
+  const store = new MarkdownStore(content, 'Writing', { structured: true });
+  const relative = '文章.md';
+  const id = fileID(relative);
+  const path = join(content, relative);
+  const text = '---\ntitle: Article\ndraft: false\n---\n\n' + '正文'.repeat(5000) + 'A';
+  for (const algorithm of ['sha1', 'sha256']) {
+    await writeFile(path, text);
+    const hash = createHash(algorithm).update('blob ' + Buffer.byteLength(text) + '\0').update(text).digest('hex');
+    const publication = { blobs: new Map([[id, hash]]), deployed: false };
+    const stage = () => store.list({ publication }).drafts[0].publicationStage;
+    assert.equal(stage(), 'pushed');
+    assert.equal(store.open(id, { publication }).publicationStage, 'pushed');
+    publication.deployed = true;
+    assert.equal(stage(), 'deployed');
+    await writeFile(path + '.tmp', text.slice(0, -1) + 'B');
+    await rename(path + '.tmp', path);
+    assert.equal(stage(), 'pendingChanges');
+    assert.equal(store.open(id, { publication }).publicationStage, 'pendingChanges');
+    publication.blobs.clear();
+    assert.equal(stage(), 'ready');
+    assert.equal(store.list().drafts[0].articleState, undefined);
+    assert.equal(store.open(id).publicationStage, undefined);
+  }
+});
+
+test('long front matter and new articles retain the same state on list and open', async t => {
+  const { content } = await fixture(t);
+  const store = new MarkdownStore(content, 'Long', { structured: true });
+  const doc = '---\ntitle: Long\ndraft: false\nsummary: ' + '雪'.repeat(5800) + '\n---\n\n正文';
+  await writeFile(join(content, 'long.md'), doc);
+  const publication = { blobs: new Map() };
+  const row = store.list({ publication }).drafts[0];
+  const opened = store.open(row.id, { publication });
+  assert.equal(row.title, 'Long');
+  assert.equal(row.siteDraft, false);
+  assert.equal(row.articleState, 'ready');
+  assert.equal(row.publicationStage, opened.publicationStage);
+});
+
+test('metadata review never expands an empty selection and rejects a changed preview', async t => {
+  const { store, content } = await reviewWorkspace(t);
+  const path = join(content, 'one.md');
+  const original = '---\ntitle: One\ntags: [old]\n---\n\nBody';
+  await writeFile(path, original);
+  const op = { scope: 'selected', ids: [fileID('one.md')], renameTagFrom: 'old', renameTagTo: 'new' };
+  assert.throws(() => store.batchUpdateMetadata({ ...op, ids: [] }), { status: 400 });
+  assert.throws(() => store.batchUpdateMetadata({ ...op, renameTagTo: ' ' }), { status: 400 });
+  const preview = store.batchUpdateMetadata({ ...op, preview: true });
+  assert.equal(preview.updated, 1);
+  assert.equal(await readFile(path, 'utf8'), original);
+  await writeFile(path, original + ' changed');
+  assert.throws(() => store.batchUpdateMetadata({ ...op, expected: preview.digest }), { status: 409 });
+  assert.equal(await readFile(path, 'utf8'), original + ' changed');
+  const next = store.batchUpdateMetadata({ ...op, preview: true });
+  assert.equal(store.batchUpdateMetadata({ ...op, expected: next.digest }).updated, 1);
+  assert.deepEqual(store.open(op.ids[0]).tags, ['new']);
+});
+
+test('metadata API requires explicit scope, preview and confirmation, with no writes after scope drift', async t => {
+  const { root, content } = await fixture(t);
+  const config = buildRepoConfig({ repoPath:root, contentDir:'articles', dataDir:join(root, 'state'), port:0 });
+  const { api, pair } = await listenConfig(t, config);
+  const { token } = await pair();
+  const path = join(content,'one.md');
+  const original = '---\ntitle: One\ntags: [old]\n---\n\nbody';
+  await writeFile(path,original);
+  const op = { scope:'all', ids:[], addTags:['winter'] };
+  assert.equal((await api('metadata-batch', op, token)).status, 400);
+  const preview = (await api('metadata-batch', {...op, preview:true}, token)).data;
+  assert.equal(preview.updated, 1);
+  const confirm = { ...op, confirmed:true, expected:preview.digest };
+  await writeFile(join(content,'two.md'),original);
+  assert.equal((await api('metadata-batch', confirm, token)).status, 409);
+  assert.equal(await readFile(path,'utf8'),original);
+  const next = (await api('metadata-batch', {...op, preview:true}, token)).data;
+  assert.equal((await api('metadata-batch',{...confirm,expected:next.digest},token)).data.updated,2);
+  assert.match(await readFile(path,'utf8'), /winter/u);
+});
+
+test('review filters reuse unchanged text but recheck changed files and independent image changes', async t => {
+  const { root, store, content } = await reviewWorkspace(t);
+  execFileSync('git', ['init', '--quiet', '-b', 'main', root]);
+  const siteConfig = { id:store.siteID, repoPath:root, capabilities:{allowGitPush:true} };
+  let imageAvailable = true;
+  const git = new GitService({ siteConfig, markdownStore:store,
+    mediaStore:{ resolveImageReference:()=>imageAvailable ? 'image.png' : null } });
+  const text = '---\ntitle: One\nsummary: Weather\ndraft: false\n---\n\n';
+  await writeFile(join(content,'one.md'),text+'Snow');
+  await writeFile(join(content,'two.md'),text+'![snow](image.png)');
+  const original = store.open.bind(store);
+  const opened = [];
+  store.open = (id, opts) => { opened.push(id); return original(id,opts); };
+  async function check() {
+    const rows = store.list().drafts;
+    await git.reviewWritingList(rows,'checkFailed');
+    return rows.filter(row=>row.reviewMatch).map(row=>row.id).sort();
+  }
+  assert.deepEqual(await check(),[]);
+  opened.length=0;
+  imageAvailable=false;
+  assert.deepEqual(await check(),[fileID('two.md')]);
+  assert.deepEqual(opened,[fileID('two.md')]);
+  await writeFile(join(content,'one.md'),text);
+  assert.deepEqual(await check(),[fileID('one.md'),fileID('two.md')].sort());
+});
 
 async function listen(t, content, options = {}) {
   const app = createWorkbenchServer({ store: new MarkdownStore(content, 'Fixture site'), ...options });
@@ -194,6 +305,9 @@ test('two browser sessions cannot overwrite the same revision, and saved files s
   const winner = replies[0].status === 200 ? 'First writer' : 'Second writer';
   assert.equal(await readFile(path, 'utf8'), original.replace('Old text', winner));
   const creation = { title: '新文章', requestID: randomUUID() };
+  assert.equal((await a.api('create', { ...creation, localDraft: true }, first)).status, 403);
+  assert.equal((await a.api('create', { ...creation, localDraft: 'yes' }, first)).status, 400);
+  assert.equal((await a.api('list', {}, first)).data.drafts.length, 1);
   const created = await a.api('create', creation, first);
   assert.equal(created.status, 200);
   assert.equal(created.data.body, '# 新文章\n\n');
@@ -361,6 +475,101 @@ async function listenConfig(t, config, extraOptions = {}, createServer = createW
   }
   return { app, api, pair, origin: localOrigin, port };
 }
+
+test('writing handoff follows a successful browser save across devices and restarts, scoped to the current site and revision', async t => {
+  const { root } = await fixture(t);
+  const sites = [];
+  for (const name of ['Alpha', 'Bravo']) {
+    const repoPath = join(root, name);
+    await mkdir(join(repoPath, 'content', 'posts'), { recursive: true });
+    await writeFile(join(repoPath, 'hugo.toml'), `title = "${name}"\n`);
+    await writeFile(join(repoPath, 'content', 'posts', 'same.md'), '---\r\ntitle: Example\r\n---\r\n\r\nBefore');
+    sites.push({ id: randomUUID(), name, repoPath, capabilities: { allowSiteSwitch: true } });
+  }
+  const cfgPath = join(root, 'workbench.json');
+  await writeFile(cfgPath, JSON.stringify({ version: 1, dataDir: join(root, 'data'), sites }));
+  let run = await listenConfig(t, loadConfigFile(cfgPath));
+  const writer = await run.pair({ name: 'Study Mac' });
+  let reader = await run.pair({ name: 'Phone' });
+  const list = async () => {
+    const response = await run.api('list', {}, reader.token);
+    assert.equal(response.status, 200);
+    return response.data;
+  };
+  const id = fileID('same.md');
+  const { version } = (await run.api('open', { id }, writer.token)).data;
+  const input = { id, version, body: '标题\n📑saved body', caret: 5, deviceName: 'ignored', deviceID: '12345678' };
+  assert.equal((await list()).handoff, undefined);
+  const saved = await run.api('save', input, writer.token, { 'X-RepoPress-Site': sites[0].id });
+  assert.equal(saved.status, 200);
+  const handoff = (await list()).handoff;
+  assert.deepEqual(handoff, {
+    id, version: saved.data.version, caret: 5, savedAt: new Date(handoff.savedAt).toISOString(),
+    deviceID: writer.device.id, deviceName: writer.device.name
+  });
+  const stored = run.app.database.getState(`writing-handoff:${sites[0].id}`);
+  assert.ok(!stored.includes('saved body') && !stored.includes(writer.token));
+  assert.equal((await run.api('save', { ...input, caret: 0 }, reader.token)).status, 409);
+  assert.deepEqual((await list()).handoff, handoff);
+  assert.equal((await run.api('site/switch', { siteID: sites[1].id }, writer.token)).status, 200);
+  assert.equal((await list()).handoff, undefined);
+  assert.equal((await run.api('save', input, writer.token, { 'X-RepoPress-Site': sites[0].id })).status, 412);
+  assert.equal((await run.api('site/switch', { siteID: sites[0].id }, writer.token)).status, 200);
+  await run.app.close();
+  run = await listenConfig(t, loadConfigFile(cfgPath));
+  reader = await run.pair();
+  assert.deepEqual((await list()).handoff, handoff);
+  const path = join(sites[0].repoPath, 'content', 'posts', 'same.md');
+  assert.match(await readFile(path, 'utf8'), /标题\r\n📑saved body/u);
+  await writeFile(path, '# External revision');
+  assert.equal((await list()).handoff, undefined);
+  await rename(path, join(root, 'moved.md'));
+  assert.equal((await list()).handoff, undefined);
+});
+
+test('writing handoff validates UTF-16 offsets and visibility and never blocks saving or listing', async t => {
+  const { root } = await fixture(t);
+  const repoPath = join(root, 'site');
+  await mkdir(join(repoPath, 'content', 'posts'), { recursive: true });
+  await writeFile(join(repoPath, 'hugo.toml'), 'title = "Demo"\n');
+  const { app, pair, api } = await listenConfig(t, buildRepoConfig({ repoPath, dataDir: join(root, 'data'), port: 0 }));
+  const { token } = await pair();
+  const list = async (includeLocal = false) => {
+    const response = await api('list', { includeLocal }, token);
+    assert.equal(response.status, 200);
+    return response.data;
+  };
+  const key = `writing-handoff:${(await list()).siteID}`;
+  let article = (await api('create', { title: 'Note', requestID: randomUUID() }, token)).data;
+  const save = async (caret, extra = {}) => {
+    const response = await api('save', { id: article.id, version: article.version, body: '💡', caret, ...extra }, token);
+    assert.equal(response.status, 200);
+    article = response.data;
+  };
+  for (const caret of [undefined, null, '0', -1, 1, 1.5, 3]) {
+    await save(caret);
+    assert.equal((await list()).handoff, undefined);
+  }
+  await save(0, { isPrivate: true });
+  assert.equal(article.isPrivate, true);
+  assert.equal(app.database.getState(key), null);
+  await save(0, { isPrivate: false });
+  assert.equal((await list()).handoff.caret, 0);
+  await save(2, { isPrivate: true });
+  assert.equal((await list()).handoff, undefined);
+  article = (await api('create', { title: 'Local', requestID: randomUUID(), localDraft: true }, token)).data;
+  await save(4, { body: '💡\r\nx' });
+  assert.equal((await list()).handoff, undefined);
+  assert.equal((await list(true)).handoff.caret, 4);
+  app.database.setState(key, '{ broken');
+  assert.equal((await list(true)).handoff, undefined);
+  const write = t.mock.method(app.database, 'setState', () => { throw new Error('checkpoint unavailable'); });
+  await save(2);
+  assert.equal(write.mock.callCount(), 1);
+  write.mock.restore();
+  assert.equal((await api('open', { id: article.id }, token)).data.body, '💡');
+  assert.equal((await list(true)).handoff, undefined);
+});
 
 test('M1: SSG detection and multi-site config validation', async t => {
   const root = await mkdtemp(join(tmpdir(), 'repopress-ssg-test-'));
@@ -861,11 +1070,13 @@ test('cold completion ranks whole timestamp ties, stops before older headers and
   assert.equal(parsed.mock.callCount(), 1);
   assert.equal(search('file-899').length, 0);
 
-  // An early result must never bypass the full directory admission limits.
-  for (let i = 900; i < 1001; i++) await writeFile(join(archive, `file-${i}.md`), 'older');
-  parsed.mock.resetCalls();
-  assert.throws(() => store.completionArticles('needle', 1), { status: 413 });
-  assert.equal(parsed.mock.callCount(), 0);
+  // Do not create a 1001st article. External files stay readable within the directory entry budget.
+  for (let i = 900; i < 1000; i++) await writeFile(join(archive, `file-${i}.md`), 'older');
+  assert.throws(() => store.create('Over capacity'), { status: 413 });
+  await writeFile(join(archive, 'file-1000.md'), 'older');
+  assert.equal(store.list().drafts.length, 1001);
+  assert.equal(store.completionArticles('needle', 1).length, 1);
+  assert.doesNotThrow(() => store.search('needle'));
 });
 
 test('cold and cached same-time titles follow the host collation at the cutoff', async t => {
@@ -922,7 +1133,7 @@ test('Darwin bulk inventory preserves file identity, traversal ties and per-entr
   const source = fileURLToPath(new URL('../../Sources/RepoPressWorkbenchServer/', import.meta.url));
   const modulePath = join(root, 'markdown-store.mjs');
   fs.copyFileSync(join(source, 'markdown-store.mjs'), modulePath);
-  for (const name of ['front-matter.mjs', 'editor-helpers.mjs', 'errors.mjs']) await symlink(join(source, name), join(root, name));
+  for (const name of ['front-matter.mjs', 'editor-helpers.mjs', 'article-history.mjs', 'errors.mjs']) await symlink(join(source, name), join(root, name));
   const path = join(content, 'éclair.md');
   const nested = join(content, 'sub');
   await mkdir(nested);
@@ -1933,6 +2144,9 @@ test('M2: bare-repo Git single/all publish, 3-way conflict resolution, parent .g
   // Edit article + upload image -> single-article frozen publish pushes both to bare remote!
   const list0 = (await api('list', {}, token)).data;
   const firstDoc = (await api('open', { id: list0.drafts[0].id }, token)).data;
+  assert.equal(firstDoc.publicationStage, undefined, 'an external Git push is not a workbench receipt');
+  assert.deepEqual(list0.reviewFilters, ['attention', 'checkFailed']);
+  assert.equal((await api('list', {reviewFilter:'unknown'}, token)).status, 400);
   const withImg = (await api('image', {
     id: firstDoc.id, version: firstDoc.version, name: 'snap.png',
     data: TINY_PNG_BASE64, cursorOffset: firstDoc.body.length, bodyMarkdown: firstDoc.body
@@ -1940,6 +2154,45 @@ test('M2: bare-repo Git single/all publish, 3-way conflict resolution, parent .g
 
   const pf = (await api('publish/preflight', { id: withImg.id }, token)).data;
   assert.equal(pf.canPublish, true);
+
+  // Review the unsaved editor buffer. Select the real note and the second copy,
+  // even when emoji and CRLF precede them. Do not save the preview or echo prose.
+  const example = '🍎 `TODO: sample`\r\n~~~md\r\n【待确认】\r\n~~~\r\n<!--\r\nTBD\r\n-->\r\n';
+  const paragraph = '一段不应在报告中公开的正文，保留原始换行。\r\nAnother line.';
+  const prefix = example + '备注（待确认）\r\n- FIXME: verify\r\nTBD\r\n\r\n' + paragraph + '\r\n\r\n';
+  const review = (await api('publish/preflight', {
+    id: withImg.id, body: prefix + paragraph + '\r\n\r\n' + paragraph
+  }, token)).data;
+  assert.equal(review.canPublish, true);
+  assert.equal(review.warningCount, pf.warningCount + 2);
+  const note = review.issues.find(issue => issue.title === '正文有待处理标记');
+  const duplicate = review.issues.find(issue => issue.title === '相邻段落重复');
+  assert.deepEqual(note.range, { location: example.length + 3, length: 3 });
+  assert.match(note.message, /3 处编辑标记，首处在第 8 行/u);
+  assert.deepEqual(duplicate.range, { location: prefix.length, length: paragraph.length });
+  assert.match(duplicate.message, /2 处重复，第 15 行/u);
+  assert.ok(!JSON.stringify(review).includes('原始换行'));
+  const block = '<<<<<<< HEAD\r\nlocal prose\r\n=======\r\nremote prose\r\n>>>>>>> branch';
+  const ignored = '🍎\r\n~~~git\r\n' + block + '\r\n~~~\r\n<!--\r\n' + block + '\r\n-->\r\n';
+  const diff3 = '<<<<<<<<< private-branch\r\nours\r\n||||||||| base\r\nbase\r\n=========\r\ntheirs\r\n>>>>>>>>> other';
+  const conflictReview = (await api('publish/preflight', {
+    id: withImg.id, body: ignored + diff3 + '\r\n\r\n' + block
+  }, token)).data;
+  assert.equal(conflictReview.canPublish, true);
+  assert.equal(conflictReview.warningCount, pf.warningCount + 1);
+  const conflict = conflictReview.issues.find(issue => issue.title === '正文残留 Git 冲突标记');
+  assert.deepEqual(conflict.range, { location: ignored.length, length: 9 });
+  assert.match(conflict.message, /2 处未清理的冲突段，首处在第 16 行/u);
+  assert.doesNotMatch(JSON.stringify(conflictReview), /private-branch|local prose|remote prose/u);
+  const clean = (await api('publish/preflight', {
+    id: withImg.id, body: example + ignored + 'Title\n=======\n\n' +
+      block.replaceAll(/^/gmu, '    ') + '\n' + block.replaceAll(/^/gmu, '> ') + '\n' +
+      '<<<<<<< HEAD\n========\n>>>>>>> other\n<<<<<<< partial\n=======\n' +
+      'TODO app 功能清单\nhttps://host/TODO:guide\n\n' +
+      '    TODO: indented\n\n## Repeated section heading\n\n## Repeated section heading'
+  }, token)).data;
+  assert.equal(clean.warningCount, pf.warningCount);
+  assert.equal((await api('open', { id: withImg.id }, token)).data.version, withImg.version);
 
   const prep = await api('publish/prepare', { id: withImg.id, version: withImg.version }, token, tabHeader);
   assert.equal(prep.status, 200);
@@ -1974,9 +2227,45 @@ test('M2: bare-repo Git single/all publish, 3-way conflict resolution, parent .g
   const receipt = (await api('publish/receipt', { id: conf.data.receiptID }, token)).data;
   assert.equal(receipt.phase, 'pushed');
   const deploymentID = {id:conf.data.receiptID};
+  const articleStatus = async (state, stage, reviewFilter = undefined) => {
+    const listing = (await api('list', { reviewFilter }, token)).data;
+    const listed = listing.drafts.find(item => item.id === firstDoc.id);
+    const opened = (await api('open', { id: firstDoc.id }, token)).data;
+    for (const doc of [listed, opened]) {
+      assert.equal(doc.articleState, state);
+      assert.equal(doc.publicationStage, stage);
+    }
+    assert.equal(listing.reviewFilters.includes('pendingChanges'), state !== undefined);
+    return listed.reviewMatch;
+  };
+  assert.equal(await articleStatus('pushed', 'pushed', 'pendingChanges'), undefined);
   assert.deepEqual((await api('site/deployment-check',deploymentID,token)).data,{matches:false});
+  await articleStatus('pushed', 'pushed');
   deployedSHA = conf.data.commit;
   assert.deepEqual((await api('site/deployment-check',deploymentID,token)).data,{matches:true});
+  await articleStatus('pushed', 'deployed');
+  const newPath = join(repo, 'content/posts/new.md');
+  await writeFile(newPath, '---\ntitle: New\ndraft: false\n---\n\nNew content');
+  const pending = (await api('list', { reviewFilter: 'pendingChanges' }, token)).data.drafts;
+  assert.equal(pending.find(item => item.id === fileID('new.md')).reviewMatch, 'pendingChanges');
+  await rm(newPath);
+  const articlePath = join(repo, 'content/posts/first.md');
+  const pushedText = await readFile(articlePath, 'utf8');
+  const edited = (await api('save', { ...withImg, body: 'Changed after push' }, token)).data;
+  assert.equal(edited.publicationStage, 'pendingChanges');
+  assert.equal(await articleStatus('ready', 'pendingChanges', 'pendingChanges'), 'pendingChanges');
+  await writeFile(articlePath, '---\ntitle: First\ndraft: false\n---\n\nA paragraph without a summary.\n');
+  assert.equal(await articleStatus('ready', 'pendingChanges', 'checkFailed'), undefined);
+  assert.equal(await articleStatus('ready', 'pendingChanges', 'attention'), 'attention');
+  await writeFile(articlePath, '---\ntitle: First\ndraft: false\n---\n\n');
+  for (const filter of ['checkFailed','attention']) {
+    assert.equal(await articleStatus('ready', 'pendingChanges', filter), filter);
+  }
+  await writeFile(articlePath, pushedText);
+  await articleStatus('pushed', 'deployed');
+  git(repo, ['switch', '-c', 'unpublished']);
+  await articleStatus(undefined, undefined);
+  git(repo, ['switch', 'main']);
   assert.equal((await api('site/history',deploymentID,token)).data.records[0].deploymentMatches,true);
   assert.equal(git(bare, ['rev-parse', 'main']).trim(), conf.data.commit);
 
@@ -2032,6 +2321,7 @@ test('M2: bare-repo Git single/all publish, 3-way conflict resolution, parent .g
   const pubAll = await api('site/publish-all', confirmAll, token, tabHeader);
   assert.equal(pubAll.status, 200);
   assert.equal(pubAll.data.published, true);
+  await articleStatus('pushed', 'pushed');
   assert.equal(git(bare, ['rev-parse', 'main']).trim(), pubAll.data.commit);
 
   const history = (await api('site/history', {}, token)).data;
@@ -2150,6 +2440,7 @@ test('M3: AI streaming SSE is tab-scoped, secrets never leak, and OpenAI/Anthrop
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       res.write(`event: content_block_delta\ndata: ${JSON.stringify({ delta: { text: 'Hello ' } })}\n\n`);
       res.write(`event: content_block_delta\ndata: ${JSON.stringify({ delta: { text: 'Claude!' } })}\n\n`);
+      res.write('event: message_stop\ndata: {"type":"message_stop"}\n\n');
       res.end();
       return;
     }
@@ -2158,7 +2449,7 @@ test('M3: AI streaming SSE is tab-scoped, secrets never leak, and OpenAI/Anthrop
       assert.equal(req.headers['x-goog-api-key'], secretKeyValue);
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       res.write(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Hello ' }] } }] })}\n\n`);
-      res.write(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Gemini!' }] } }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Gemini!' }] }, finishReason: 'STOP' }] })}\n\n`);
       res.end();
       return;
     }
@@ -2444,7 +2735,7 @@ test('metadata search keeps substring and wildcard matches in order across page 
   const selection = { items: [{ id: note.id }] };
   store.recycle(selection);
   assert.deepEqual(ids({ query: 'release marker' }), []);
-  store.recycleRestore(selection);
+  store.recycleRestore(store.recycleBin());
   assert.deepEqual(ids({ query: 'release marker' }), [note.id]);
 });
 
@@ -2578,10 +2869,10 @@ test('opening and searching a single-index library preserves the index and sees 
   const selected = { items: [{ id: before.id }] };
   writer.recycle(selected);
   assert.deepEqual(fromReader('fresh'), []);
-  writer.recycleRestore(selected);
+  writer.recycleRestore(writer.recycleBin());
   assert.deepEqual(fromReader('fresh'), [before.id]);
   writer.recycle(selected);
-  writer.recycleDelete({ ...selected, confirmed: true });
+  writer.recycleDelete({ ...writer.recycleBin(), confirmed: true });
   assert.deepEqual(fromReader('fresh'), []);
 });
 
@@ -2692,7 +2983,7 @@ test('a note package rolls back earlier notes when a subsequent revision write f
   destination.db.exec(`CREATE TRIGGER fail_copy BEFORE INSERT ON library_revisions
     BEGIN SELECT RAISE(ABORT, 'fixture recycled copy'); END`);
   assert.throws(() => reader.importRPNotesPackage(dir), /fixture recycled copy/u);
-  assert.equal(reader.recycleRestore({ items: [one] }).count, 1);
+  assert.equal(reader.recycleRestore(reader.recycleBin()).count, 1);
   assert.equal(reader.openItem(one).body, one.body);
   reader.recycle({ items: [one] });
   destination.db.exec('DROP TRIGGER fail_copy');
@@ -2761,7 +3052,7 @@ test('imported note attachments, archive flags and timestamps survive restart, e
   const rows = store.list({ scope: 'archived' }).items;
   assert.equal(rows.length, 2);
   store.recycle({ items: rows });
-  store.recycleDelete({ items: rows, confirmed: true });
+  store.recycleDelete({ items: store.recycleBin().items, confirmed: true });
   assert.equal(database.db.prepare('SELECT COUNT(*) AS n FROM library_note_attachments').get().n, 0);
 });
 
@@ -2926,10 +3217,10 @@ test('M3: Library FTS5 search, smart collections, webpage import/history, @ back
   // Recycle bin restore & permanent delete
   assert.equal((await api('library/recycle', { items: [{ id: webItem.id }] }, token)).data.count, 1);
   assert.equal((await api('library/recycle-bin', {}, token)).data.items.length, 1);
-  assert.equal((await api('library/recycle-restore', { items: [{ id: webItem.id }] }, token)).data.count, 1);
+  assert.equal((await api('library/recycle-restore', (await api('library/recycle-bin', {}, token)).data, token)).data.count, 1);
   assert.equal((await api('library/recycle', { items: [{ id: webItem.id }] }, token)).data.count, 1);
   assert.equal((await api('library/recycle-delete', { items: [{ id: webItem.id }], confirmed: false }, token)).status, 400);
-  assert.equal((await api('library/recycle-delete', { items: [{ id: webItem.id }], confirmed: true }, token)).data.count, 1);
+  assert.equal((await api('library/recycle-delete', { items: (await api('library/recycle-bin', {}, token)).data.items, confirmed: true }, token)).data.count, 1);
 
   // .rpnotes v1 export/import round-trip, conflict-keeps-copy, and tamper/symlink/extra-file rejection
   const pkgDir = join(root, 'backup.rpnotes');
@@ -3311,6 +3602,7 @@ test('Security & parity regressions: CSP sandbox/media, IPv6 SSRF, preview safet
         setTimeout(() => {
           res.write('data: {"delta":{"text":"分片"}}\n\n');
           res.write('event: content_block_delta\ndata: {"delta":{"text":"成功"}}\n\n');
+          res.write('event: message_stop\ndata: {"type":"message_stop"}\n\n');
           res.end();
         }, 15);
       } else {
@@ -3408,6 +3700,9 @@ test('Security & parity regressions: CSP sandbox/media, IPv6 SSRF, preview safet
   assert.equal(localArticle.status, 200);
   assert.equal(localArticle.data.phase, 'committedLocally');
   assert.equal(localArticle.data.published, false);
+  const afterLocalCommit = (await api('list', {}, token)).data;
+  assert.equal(afterLocalCommit.hasPushBaseline, false);
+  assert.equal(afterLocalCommit.drafts.find(row => row.id === cjkArticle.id)?.articleState, undefined);
 
   const localReview = await api('site/publish-all', {}, token);
   assert.equal(localReview.data.localOnly, true);
@@ -3645,10 +3940,10 @@ test('markdown preview stays linear on unmatched backticks or dollars and batche
   const selected = { items: created.map(n => ({ id: n.id })) };
   assert.equal(library.recycle(selected).count, 12);
   assert.equal(library.list({ query: 'batchBodyToken7', mode: 'related' }).items.length, 0);
-  assert.equal(library.recycleRestore(selected).count, 12);
+  assert.equal(library.recycleRestore(library.recycleBin()).count, 12);
   assert.equal(library.list({ query: 'batchBodyToken7', mode: 'related' }).items.length, 1);
   assert.equal(library.recycle(selected).count, 12);
-  assert.equal(library.recycleDelete({ ...selected, confirmed: true }).count, 12);
+  assert.equal(library.recycleDelete({ ...library.recycleBin(), confirmed: true }).count, 12);
   assert.equal(library.list({ query: 'batchBodyToken7', mode: 'related' }).items.length, 0);
 });
 
@@ -4182,7 +4477,7 @@ test('NAS alignment Track 1a: Library formats, image media, archived notes, atta
   assert.equal((await library('open', { id: archived.id })).body, 'A newer local revision');
   await library('recycle', { items: [archived] });
   assert.equal((await library('recycle-bin', { query: archived.title })).totalBytes, Buffer.byteLength('A newer local revision') + downloaded.bytes);
-  await library('recycle-empty', { confirmed: true });
+  await library('recycle-empty', { confirmed: true, items: (await library('recycle-bin', {})).items });
   assert.equal((await library('recycle-bin', {})).totalBytes, 0);
   const literal = await library('create', { title: 'vehicle', body: 'mechanics' });
   const synonym = await library('create', { title: 'car', body: 'mechanics' });
@@ -4507,7 +4802,7 @@ test('NAS alignment Track 2: preview extensions, Pangu typography, diagnostics, 
   assert.deepEqual([s1.id, s2.id].map(id => store.open(id).body), originalBodies);
 
   // Batch tag rename & category add
-  const batchRes = store.batchUpdateMetadata({ renameTagFrom: 'oldtag', renameTagTo: 'newtag', addCategories: ['Tech'] });
+  const batchRes = store.batchUpdateMetadata({ scope: 'all', renameTagFrom: 'oldtag', renameTagTo: 'newtag', addCategories: ['Tech'] });
   assert.equal(batchRes.updated, 2);
   assert.deepEqual(store.open(s1.id).tags, ['newtag']);
   assert.deepEqual(store.open(s1.id).categories, ['Tech']);
@@ -4650,7 +4945,7 @@ test('NAS alignment Track 2b & 3: 12 SSGs, Media SVG/EXIF/recycle, Git branches/
     sites: [{ name: 'Full Site', repoPath: repo, capabilities: { allowGitPush: true, allowPublishAll: true } }]
   }));
   const cfg = loadConfigFile(cfgPath);
-  const { api, pair } = await listenConfig(t, cfg);
+  const { api, pair } = await listenConfig(t, cfg, { allowLoopbackFetchForTest: true });
   const { token } = await pair();
 
   // Media SVG optimize, EXIF detection, and orphan recycle + restore
@@ -4791,4 +5086,1511 @@ test('NAS alignment Track 2b & 3: 12 SSGs, Media SVG/EXIF/recycle, Git branches/
   assert.equal(usage.requests, 3);
   assert.equal(usage.inputTokens, 297);
   assert.equal(usage.outputTokens, 62);
+});
+
+async function reviewWorkspace(t) {
+  const { root, content } = await fixture(t);
+  const database = openWorkbenchDatabase(join(root, 'data'));
+  t.after(() => database.close());
+  const store = new MarkdownStore(content, 'Articles', { structured: true, database });
+  return { root, content, database, store, library: new LibraryStore({ database }) };
+}
+
+test('recycle actions reject stale generations and roll back a changed selection', async t => {
+  const { library } = await reviewWorkspace(t);
+  const a = library.createNote({ title: 'A', body: 'one' });
+  const b = library.createNote({ title: 'B', body: 'two' });
+  library.recycle({ items: [a] });
+  const old = library.recycleBin();
+  library.recycleRestore(old);
+  library.recycle({ items: [a] });
+  const current = library.recycleBin();
+  assert.notEqual(old.items[0].version, current.items[0].version);
+  library.recycle({ items: [b] });
+  const second = library.recycleBin().items.find(item => item.id === b.id);
+  assert.throws(() => library.recycleRestore(old), { status: 409 });
+  assert.throws(() => library.recycleDelete({ confirmed: true, items: [second, ...old.items] }), { status: 409 });
+  assert.throws(() => library.emptyRecycleBin({ ...current, confirmed: true }), { status: 409 });
+  assert.equal(library.recycleBin().items.length, 2);
+  assert.equal(library.emptyRecycleBin({ ...library.recycleBin(), confirmed: true }).count, 2);
+});
+
+test('the same article path retains both recycled files and never overwrites a restored file', async t => {
+  const { store, content } = await reviewWorkspace(t);
+  const path = join(content, 'same.md');
+  const id = fileID('same.md');
+  for (const body of ['first', 'second']) {
+    await writeFile(path, body);
+    store.trashArticle({ ...store.open(id), confirmed: true });
+  }
+  const [a, b] = store.listRecycleBin().items;
+  assert.notEqual(a.id, b.id);
+  assert.equal(store.restoreRecycled({ ...a, confirmed: true }).id, id);
+  assert.throws(() => store.restoreRecycled({ ...b, confirmed: true }), { status: 409 });
+  const first = await readFile(path, 'utf8');
+  const comparison = store.compareRecycled(b);
+  assert.equal(comparison.current, first);
+  assert.deepEqual([first, comparison.recycled].sort(), ['first', 'second']);
+  const copied = store.restoreRecycled({ ...b, confirmed: true, asCopy: true });
+  assert.notEqual(copied.id, id);
+  assert.equal(store.open(copied.id).body, comparison.recycled);
+  assert.equal(await readFile(path, 'utf8'), first);
+  assert.equal(store.listRecycleBin().items.length, 0);
+});
+
+test('snapshot fields and restore agree for metadata-only changes', async t => {
+  const { store } = await reviewWorkspace(t);
+  const original = store.save({ ...store.create('Snapshot'), body: 'same', authors: ['Alice'],
+    date: '2020-07-20', coverAttachmentID: 'old.png', isPrivate: true });
+  const snapshot = store.createSnapshot(original).id;
+  const changed = store.save({ ...original, authors: ['Bob'], date: '2021-01-05',
+    coverAttachmentID: 'new.png', isPrivate: false });
+  const request = { ...changed, snapshot };
+  assert.deepEqual(store.diffVersion(request).fields.sort(), ['作者', '日期', '封面', '私密状态'].sort());
+  assert.deepEqual(store.diffVersion(request).changes.find(change => change.label === '私密状态'),
+    { label: '私密状态', current: false, restored: true });
+  const restored = store.restoreVersion(request);
+  for (const field of ['date', 'authors', 'coverAttachmentID', 'isPrivate', 'body']) {
+    assert.deepEqual(restored[field], original[field]);
+  }
+});
+
+test('legacy snapshots retain uncaptured settings and missing recycled files remain visible', async t => {
+  const { store, database } = await reviewWorkspace(t);
+  const doc = store.create('Legacy');
+  const snapshot = store.createSnapshot(doc).id;
+  database.db.prepare('UPDATE article_snapshots SET is_private = NULL, cover_attachment_id = NULL WHERE id = ?').run(snapshot);
+  const revised = store.save({ ...doc, coverAttachmentID: 'current.png', isPrivate: true });
+  const request = { ...revised, snapshot };
+  const diff = store.diffVersion(request);
+  assert.ok(!diff.fields.includes('私密状态') && !diff.fields.includes('封面'));
+  const restored = store.restoreVersion(request);
+  assert.equal(restored.isPrivate, true);
+  assert.equal(restored.coverAttachmentID, 'current.png');
+  store.trashArticle({ ...restored, confirmed: true });
+  const [record] = store.listRecycleBin().items;
+  assert.equal(record.fileMissing, false);
+  const archived = database.db.prepare('SELECT trash_file FROM recycle_bin WHERE id = ?').get(record.id);
+  await rename(join(database.trashDir, archived.trash_file), join(database.trashDir, 'separate-backup.md'));
+  assert.equal(store.listRecycleBin().items[0].fileMissing, true);
+  assert.throws(() => store.restoreRecycled({ ...record, confirmed: true }), { status: 409 });
+  assert.equal(store.listRecycleBin().items[0].id, record.id);
+});
+
+test('failed transfers and metadata batches preserve original articles and drafts', async t => {
+  const { store, database, content } = await reviewWorkspace(t);
+  const draft = store.create('Local', undefined, { localDraft: true });
+  const transfer = doc => store.transferToSite({ ...doc, siteID: store.siteID, confirmed: true });
+  database.db.exec("CREATE TEMP TRIGGER stop_transfer BEFORE DELETE ON local_drafts BEGIN SELECT RAISE(ABORT, 'transfer failure'); END");
+  assert.throws(() => transfer(draft), /transfer failure/u);
+  assert.deepEqual(store.paths(), []);
+  database.db.exec('DROP TRIGGER stop_transfer');
+  const saved = transfer(draft);
+  assert.equal(store.paths().length, 1);
+  const huge = store.save({ ...store.create('Huge', undefined, { localDraft: true }), body: 'a'.repeat(1048576) });
+  assert.throws(() => transfer(huge), { status: 413 });
+  assert.equal(store.paths().length, 1);
+  const header = '---\ntitle: Large\n---\n';
+  await writeFile(join(content, 'large.md'), header + 'x'.repeat(1048576 - header.length - 4));
+  assert.throws(() => store.batchUpdateMetadata({ ids: [saved.id, fileID('large.md')], addTags: ['December group'] }), { status: 413 });
+  assert.deepEqual(store.open(saved.id).tags, []);
+  assert.equal(store.listVersions(saved).versions.length, 0);
+  database.db.exec("CREATE TEMP TRIGGER stop_activity BEFORE INSERT ON edit_activity BEGIN SELECT RAISE(ABORT, 'activity failure'); END");
+  const result = store.save({ ...store.open(saved.id), body: 'saved despite activity failure' });
+  assert.equal(result.activityRecordingFailed, true);
+  assert.equal(store.open(saved.id).version, result.version);
+});
+
+test('restarting between a transfer file write and its database commit resumes one article', async t => {
+  const { root, content, store } = await reviewWorkspace(t);
+  const draft = store.save({ ...store.create('Interrupted', undefined, { localDraft: true }), body: 'unique text' });
+  const input = { id: draft.id, version: draft.version, siteID: store.siteID, confirmed: true };
+  const service = new URL('../../Sources/RepoPressWorkbenchServer/', import.meta.url);
+  // The child exits inside SQLite after the site file is durable. No production test hooks.
+  const program = `
+    import { openWorkbenchDatabase } from ${JSON.stringify(new URL('database.mjs', service))};
+    import { MarkdownStore } from ${JSON.stringify(new URL('markdown-store.mjs', service))};
+    const database = openWorkbenchDatabase(${JSON.stringify(join(root, 'data'))});
+    database.db.function('interrupt_transfer', () => process.exit(73));
+    database.db.exec('CREATE TEMP TRIGGER interrupt BEFORE DELETE ON local_drafts BEGIN SELECT interrupt_transfer(); END');
+    const store = new MarkdownStore(${JSON.stringify(content)}, 'Articles', { structured: true, database });
+    store.transferToSite(${JSON.stringify(input)});
+  `;
+  assert.throws(() => execFileSync(process.execPath, ['--input-type=module', '-e', program], { stdio: 'pipe' }),
+    error => error.status === 73);
+  assert.equal(store.paths().length, 1);
+  assert.equal(store.open(draft.id).body, draft.body);
+  const path = join(content, store.paths()[0]);
+  const original = await readFile(path);
+  await writeFile(path, 'edited by another writer');
+  assert.throws(() => store.transferToSite(input), { status: 409 });
+  assert.equal(await readFile(path, 'utf8'), 'edited by another writer');
+  await writeFile(path, original);
+  const restored = store.transferToSite(input);
+  assert.equal(restored.body, draft.body);
+  assert.equal(store.paths().length, 1);
+  assert.throws(() => store.open(draft.id), { status: 404 });
+});
+
+test('related search pages and scoped matches extend past the first 200 global hits', async t => {
+  const { library, database } = await reviewWorkspace(t);
+  const scope = library.createFolder({ name: 'restricted scope' }).folder.id;
+  database.db.exec('BEGIN');
+  for (let i = 0; i < 210; i++) library.createNote({ title: 'riverstone', body: 'riverstone riverstone' });
+  const target = library.createNote({ title: 'riverstone guide', body: 'long topic '.repeat(200), folderID: scope });
+  database.db.exec('COMMIT');
+  const input = { mode: 'related', query: 'riverstone' };
+  assert.deepEqual(library.list({ ...input, scope }).items.map(row => row.id), [target.id]);
+  const ids = [];
+  for (let i = 0; i < 10; i++) {
+    const page = library.list({ ...input, offset: ids.length });
+    ids.push(...page.items.map(row => row.id));
+    if (!page.more) break;
+  }
+  assert.equal(new Set(ids).size, 211);
+});
+
+test('reading mass actions honor custom views and search filters', async t => {
+  const { database } = await reviewWorkspace(t);
+  const reading = new ReadingStore({ database });
+  const now = new Date().toISOString();
+  database.db.prepare('INSERT INTO reading_feeds (id,url,title,created_at) VALUES (?,?,?,?)')
+    .run('news', 'https://example.invalid/rss', 'News', now);
+  const insert = database.db.prepare('INSERT INTO reading_entries (id,feed_id,guid,title,body,published_at,version,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)');
+  for (const key of ['alpha', 'beta', 'gamma']) insert.run(key, 'news', key, key, 'text', now, '1', now, now);
+  const view = reading.saveSmartView({ name: 'One', filter: { keyword: 'alpha', unreadOnly: true } });
+  assert.equal(reading.list({ scope: 'smart:' + view.id, includeUnreadCount: true }).filteredUnreadCount, 1);
+  assert.equal(reading.list({ includeUnreadCount: true }).filteredUnreadCount, 3);
+  assert.equal(reading.markAllRead({ scope: 'smart:' + view.id }).marked, 1);
+  assert.equal(reading.markAllRead({ scope: 'unread', query: 'beta' }).marked, 1);
+  assert.deepEqual(reading.list({ scope: 'unread' }).items.map(row => row.id), ['gamma']);
+});
+
+
+test('AI rejects overlong replacements, partial completions and explicit stream errors', async t => {
+  const ai = new AIService({ profiles: [{ model: 'test', id: 'stub', provider: 'openai-compatible', isLocal: true, baseURL: 'http://127.0.0.1' }] });
+  const fetch = t.mock.method(globalThis, 'fetch', async (_, options) => {
+    if (!JSON.parse(options.body).stream) {
+      return Response.json({ choices: [{ message: { content: 'partial' }, finish_reason: 'length' }] });
+    }
+    return new Response('data: {"choices":[{"delta":{"content":"start"}}]}\n\nevent: error\ndata: {"error":{"message":"interrupted"}}\n\n');
+  });
+  const long = '甲'.repeat(48000) + '最后一段必须保留。';
+  await assert.rejects(ai.runAction({ action: 'polish', bodyMarkdown: long }), { status: 413 });
+  await assert.rejects(ai.runAction({ action: 'polish', bodyMarkdown: long + 'end', selectedText: long }), { status: 413 });
+  assert.equal(fetch.mock.callCount(), 0);
+  const boundary = '甲'.repeat(47998) + '🌍';
+  fetch.mock.mockImplementationOnce(async (_, options) => {
+    assert.ok(JSON.parse(options.body).messages.at(-1).content.endsWith(boundary));
+    return Response.json({ choices: [{ message: { content: boundary }, finish_reason: 'stop' }] });
+  });
+  assert.equal((await ai.runAction({ action: 'polish', bodyMarkdown: boundary })).proposedBodyMarkdown, boundary);
+  fetch.mock.mockImplementationOnce(async () => Response.json({ choices: [{ message: { content: '  ' }, finish_reason: 'stop' }] }));
+  await assert.rejects(ai.runAction({ action: 'polish', bodyMarkdown: 'keep' }), { status: 502 });
+  await assert.rejects(ai.runAction({ action: 'polish', bodyMarkdown: 'complete original' }), { status: 502 });
+  const events = [];
+  await assert.rejects(ai.chat({ prompt: 'hello', stream: true, streamID: 'partial' },
+    { sendToTab: (_, event) => events.push(event.kind) }), { status: 502 });
+  assert.deepEqual(events, ['delta', 'error']);
+  for (const tail of ['', 'data: {broken}\n\ndata: [DONE]\n\n',
+    'data: {"delta":{"stop_reason":"max_tokens"}}\n\n', 'data: {"candidates":[{"finishReason":"MAX_TOKENS"}]}\n\n']) {
+    const response = new Response('data: {"text":"partial"}\n\n' + tail);
+    await assert.rejects(ai.consumeSSE(response, () => 'partial'), { status: 502 });
+  }
+});
+
+test('publish and image recycling agree on reference definitions, code and local drafts', async t => {
+  const { store, root, content, database } = await reviewWorkspace(t);
+  const { MediaStore } = await import('../../Sources/RepoPressWorkbenchServer/media-store.mjs');
+  execFileSync('git', ['init', '--quiet', '-b', 'main', root]);
+  const siteConfig = { id: store.siteID, name: 'Review', repoPath: root, contentPath: content,
+    assetDirs: ['static/images'], ssg: 'hugo', capabilities: { allowGitPush: true } };
+  const media = new MediaStore({ siteConfig, markdownStore: store, database });
+  store.setMediaStore(media);
+  const git = new GitService({ siteConfig, markdownStore: store, mediaStore: media, database });
+  const assets = join(root, 'static/images');
+  await mkdir(assets, { recursive: true });
+  const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
+  for (const name of ['inline', 'sample', 'reference', 'local']) await writeFile(join(assets, name + '.png'), image);
+  const md = ['---', 'title: Manual', 'draft: false', '---', '![inline](/images/inline.png)', '',
+    '![reference][Hero]', '', '[hero]: /images/reference.png', '', '```markdown', '![sample](/images/sample.png)', '```'].join('\n');
+  await writeFile(join(content, 'article.md'), md);
+  const doc = store.open(fileID('article.md'));
+  store.save({ ...store.create('Local', undefined, { localDraft: true }), body: '![inline](/images/local.png)' });
+  const examples = '~~~md\n![ignored](missing.png)\n~~~\n\n`![sample](missing.png)`';
+  assert.equal((await git.preflightArticle({ id: doc.id, body: examples })).canPublish, true);
+  const reference = examples + '\n![real][hero]\n\n[hero]: missing.png';
+  const broken = await git.preflightArticle({ id: doc.id, body: reference });
+  assert.equal(broken.errorCount, 1);
+  assert.equal(broken.issues.find(issue => issue.severity === 'error').range.location, reference.indexOf('![real]'));
+  assert.equal((await git.preflightArticle({ id: doc.id, coverAttachmentID: 'missing.png' })).canPublish, false);
+  for (const body of ['', reference]) {
+    await writeFile(join(content, 'bad.md'), '---\ntitle: Broken\ndraft: false\n---\n\n' + body);
+    await assert.rejects(git.prepareSinglePublish(store.open(fileID('bad.md'))), { status: 422 });
+  }
+  await rm(join(content, 'bad.md'));
+  const plan = await git.prepareSinglePublish(doc);
+  assert.deepEqual(plan.files.sort(), ['articles/article.md', 'static/images/inline.png', 'static/images/reference.png']);
+  assert.deepEqual(media.auditMedia().orphanedPaths, ['static/images/sample.png']);
+  const protectedPaths = ['static/images/reference.png', 'static/images/local.png'];
+  assert.deepEqual(media.recycleMedia({ paths: protectedPaths, confirmed: true }).items, []);
+  assert.deepEqual(media.recycleMedia({ paths: protectedPaths, confirmed: true, force: true }).items, []);
+  const converter = join(root, 'fixture-converter');
+  await writeFile(converter, '#!/bin/sh\nfor dest do :; done\ncat "$0.webp" > "$dest"\n', { mode: 0o700 });
+  await writeFile(converter + '.webp', Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEABUB8JbACdLoB+AADsAD+88AAAA==', 'base64'));
+  media.detectImageProcessor = async () => converter;
+  await media.optimizeMedia({ path: 'static/images/local.png', operation: 'webp' });
+  assert.deepEqual(await readFile(join(assets, 'local.png')), image);
+  await media.optimizeMedia({ path: 'static/images/reference.png', operation: 'webp' });
+  assert.match(store.open(doc.id).body, /\[hero\]: \/images\/reference\.webp/u);
+  assert.deepEqual((await git.prepareSinglePublish(store.open(doc.id))).files.sort(),
+    ['articles/article.md', 'static/images/inline.png', 'static/images/reference.webp']);
+  await writeFile(join(content, 'unreadable.md'), Buffer.alloc(1048577));
+  assert.deepEqual(media.auditMedia().orphanedPaths, []);
+  assert.throws(() => media.recycleMedia({ paths: ['static/images/sample.png'], confirmed: true }), { status: 409 });
+});
+
+test('conflict resolution preserves automatically merged front matter and refuses markers', async t => {
+  const { store, root, content, database } = await reviewWorkspace(t);
+  const run = (args, input) => execFileSync('git', args, { cwd: root, input, encoding: 'utf8' }).trim();
+  run(['init', '--quiet', '-b', 'main']);
+  const siteConfig = { id: store.siteID, name: 'Review', repoPath: root, contentPath: content, frontMatterFormat: 'yaml' };
+  const git = new GitService({ siteConfig, markdownStore: store, database });
+  const path = 'articles/post.md';
+  const example = '~~~git\n<<<<<<< HEAD\nleft\n=======\nright\n>>>>>>> branch\n~~~';
+  const doc = (author, cover, body) => `---\ntitle: Example\nauthors: ["${author}"]\ncover: ${cover}\ncustom: preserve\n---\n\n${example}\n${body}\n`;
+  const theirs = doc('Bob', 'new.png', 'remote body');
+  const texts = [doc('Alice', 'old.png', 'initial'), doc('Alice', 'old.png', 'local body'), theirs];
+  run(['update-index', '--index-info'], texts.map((text, i) =>
+    '100644 ' + run(['hash-object', '-w', '--stdin'], text) + ' ' + (i + 1) + '\t' + path + '\n').join(''));
+  const text = doc('Bob', 'new.png', '<<<<<<< HEAD\nlocal body\n=======\nremote body\n>>>>>>> branch');
+  await writeFile(join(root, path), text);
+  const { version } = await git.openConflict({ path });
+  const composed = await git.composeConflict({ path, version, blocks: { 'block-1': 'remote' } });
+  assert.equal(composed.text, theirs);
+  await assert.rejects(git.resolveConflict({ path, version, text }), { status: 409 });
+  assert.deepEqual((await git.listConflicts()).paths, [path]);
+  await git.resolveConflict({ path, version, text: composed.text });
+  assert.equal(await readFile(join(root, path), 'utf8'), theirs);
+  assert.deepEqual((await git.listConflicts()).paths, []);
+});
+
+test('integrity: metadata round trips across the old 64 item boundary and author aliases', async t => {
+  const { content, store } = await reviewWorkspace(t);
+  for (const [delimiter, sep] of [['---', ': '], ['+++', ' = ']]) {
+    for (const count of [63, 64, 65]) {
+      const tags = Array.from({ length: count }, (_, i) => 'tag' + i);
+      const name = 'test-' + delimiter + count + '.md';
+      const header = [delimiter, 'title' + sep + '"Demo"', 'author' + sep + '"Alice"',
+        'tags' + sep + JSON.stringify(tags), delimiter, ''].join('\n');
+      const path = join(content, name);
+      await writeFile(path, header + 'Body');
+      const id = fileID(name);
+      const before = store.open(id);
+      store.save({ id, version: before.version, body: 'New', tags: before.tags, authors: before.authors });
+      assert.equal(await readFile(path, 'utf8'), header + 'New');
+      const request = { ids: [id], addTags: ['fresh'] };
+      if (count === 63) {
+        const preview = store.batchUpdateMetadata({ ...request, preview: true });
+        store.batchUpdateMetadata({ ...request, expected: preview.digest });
+        assert.deepEqual(store.open(id).tags, [...tags, 'fresh']);
+      } else {
+        for (const preview of [true, false]) {
+          assert.throws(() => store.batchUpdateMetadata({ ...request, preview }), { status: 422 });
+        }
+        const old = store.open(id);
+        assert.throws(() => store.save({ id, version: old.version, body: 'bad', tags: [...tags, 'fresh'] }), { status: 422 });
+        assert.equal(await readFile(path, 'utf8'), header + 'New');
+      }
+      const doc = store.open(id);
+      store.save({ id, version: doc.version, body: doc.body, authors: ['Alice', 'Bob'] });
+      assert.deepEqual(store.open(id).authors, ['Alice', 'Bob']);
+      assert.equal(store.open(id).tags.length, Math.max(64, count));
+    }
+  }
+});
+
+test('integrity: recycled versions follow the article even when the original path is reused', async t => {
+  const { content, store, database } = await reviewWorkspace(t);
+  const id = fileID('same.md');
+  const path = join(content, 'same.md');
+  await writeFile(path, 'First');
+  const first = store.open(id);
+  const snap = store.createSnapshot(first);
+  database.db.prepare('INSERT INTO ai_conversation_copies VALUES (?,?,?,?,?,?)')
+    .run(store.siteID, id, 'first', 'First', '[]', new Date().toISOString());
+  store.trashArticle({ ...first, confirmed: true });
+  const [row] = store.listRecycleBin().items;
+  await writeFile(path, 'Second');
+  const second = store.open(id);
+  assert.equal(store.listVersions(second).versions.length, 0);
+  assert.throws(() => store.restoreVersion({ ...second, snapshot: snap.id }), { status: 404 });
+  const own = store.createSnapshot(second);
+  const copy = store.restoreRecycled({ ...row, confirmed: true, asCopy: true });
+  assert.deepEqual(store.listVersions(copy).versions.map(s => s.id), [snap.id]);
+  assert.deepEqual(store.listVersions(second).versions.map(s => s.id), [own.id]);
+  assert.equal(store.open(id).body, 'Second');
+  assert.equal(database.db.prepare('SELECT article_id FROM ai_conversation_copies').get().article_id, copy.id);
+});
+
+test('integrity: moving a draft preserves batch undo but does not reauthorize later edits', async t => {
+  const { content, store } = await reviewWorkspace(t);
+  await writeFile(join(content, 'other.md'), 'old file');
+  const other = store.open(fileID('other.md'));
+  const d = store.create('Local', undefined, { localDraft: true });
+  const draft = store.save({ id: d.id, version: d.version, body: 'old draft', localDraft: true });
+  const { rollbackID } = store.replaceConfirm({ query: 'old', replacement: 'new', targets: [draft, other], includeLocal: true });
+  const moved = store.transferToSite({ id: d.id, version: store.open(d.id, { localDraft: true }).version,
+    siteID: store.siteID, confirmed: true });
+  assert.equal(store.replaceRollback({ rollbackID }).restored, 2);
+  assert.equal(store.open(moved.id).body.trim(), 'old draft');
+  assert.equal(store.open(other.id).body, 'old file');
+
+  const next = store.create('Another', undefined, { localDraft: true });
+  const second = store.save({ id: next.id, version: next.version, body: 'old text', localDraft: true });
+  const batch = store.replaceConfirm({ query: 'old', replacement: 'new', targets: [second], includeLocal: true });
+  const edited = store.save({ id: next.id, version: store.open(next.id, { localDraft: true }).version,
+    body: 'later edit', localDraft: true });
+  const transferred = store.transferToSite({ id: next.id, version: edited.version, siteID: store.siteID, confirmed: true });
+  assert.equal(store.replaceRollback({ rollbackID: batch.rollbackID }).conflicts[0].reasonCode, 'changed');
+  assert.equal(store.open(transferred.id).body.trim(), 'later edit');
+});
+
+test('integrity: forced rollback cannot write a new article at a recycled path', async t => {
+  const { content, store } = await reviewWorkspace(t);
+  const path = join(content, 'occupant.md');
+  await writeFile(path, 'old');
+  const first = store.open(fileID('occupant.md'));
+  const { rollbackID } = store.replaceConfirm({ query: 'old', replacement: 'new', targets: [first] });
+  store.trashArticle({ ...store.open(first.id), confirmed: true });
+  await writeFile(path, 'different article');
+  assert.equal(store.replaceRollback({ rollbackID, force: true }).conflicts[0].reasonCode, 'missing');
+  assert.equal(await readFile(path, 'utf8'), 'different article');
+});
+
+async function publicationWorkspace(t) {
+  const { root, content, store, database } = await reviewWorkspace(t);
+  const git = (...args) => execFileSync('git', args, { cwd: content, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.invalid');
+  const config = { id: store.siteID, name: 'Demo', repoPath: content, contentRoot: '' };
+  const make = () => new GitService({ siteConfig: config, markdownStore: store, database });
+  return { root, content, store, database, git, make, service: make() };
+}
+
+const writingIntegrity = JSON.parse(await readFile(new URL('../Fixtures/writing-integrity.json', import.meta.url), 'utf8'));
+
+test('integrity: literal edits round trip with the same bytes as the native editor', async t => {
+  const { content, store } = await reviewWorkspace(t);
+  const id = fileID('draft.md');
+  await writeFile(join(content, 'draft.md'), '---\ntitle: Text\n---\ninitial');
+  for (const body of writingIntegrity.edits) {
+    store.save({ id, version: store.open(id).version, body });
+    assert.equal(store.open(id).body, body);
+  }
+});
+
+test('integrity: publish-all preserves staged-only files and refuses index drift under lock', async t => {
+  const { content, git, service } = await publicationWorkspace(t);
+  const { stagedPath, stagedBody } = writingIntegrity;
+  await writeFile(join(content, stagedPath), stagedBody);
+  git('add', stagedPath);
+  await rm(join(content, stagedPath));
+  await writeFile(join(content, 'new.md'), 'new');
+  await assert.rejects(service.publishAll(), { status: 409 });
+  assert.equal(git('show', ':' + stagedPath), stagedBody.trim());
+  git('rm', '--cached', stagedPath);
+  const { plan } = await service.publishAll();
+  const commit = service.commitSnapshot.bind(service);
+  service.commitSnapshot = async input => {
+    git('add', 'new.md');
+    return commit(input);
+  };
+  await assert.rejects(service.publishAll({ plan, acknowledgeWarnings: true }), { status: 409 });
+  assert.equal(git('show', ':new.md'), 'new');
+  assert.equal(git('rev-list', '--all', '--count'), '0');
+});
+
+test('integrity: commit is durable before push, interrupted receipts reconcile only against the reviewed origin', async t => {
+  const { content, root, git, database, service, make } = await publicationWorkspace(t);
+  const bare = join(root, 'remote.git');
+  git('init', '--bare', '-q', '-b', 'main', bare);
+  git('remote', 'add', 'origin', bare);
+  await writeFile(join(content, 'new.md'), 'new');
+  const { plan } = await service.publishAll();
+  const original = service.runGit.bind(service);
+  let checkpoint;
+  service.runGit = async (args, options) => {
+    if (args[0] === 'push') {
+      const reader = openWorkbenchDatabase(join(root, 'data'));
+      try { checkpoint = reader.db.prepare('SELECT * FROM publish_receipts WHERE id=?').get(plan); }
+      finally { reader.close(); }
+    }
+    return original(args, options);
+  };
+  const result = await service.publishAll({ plan, acknowledgeWarnings: true });
+  assert.equal(checkpoint.commit_sha, result.commit);
+  assert.equal(checkpoint.needs_attention, 1);
+  assert.equal(checkpoint.phase, 'verificationRequired');
+  database.db.prepare("UPDATE publish_receipts SET phase='verificationRequired',needs_attention=1 WHERE id=?").run(plan);
+  const restarted = make();
+  git('remote', 'set-url', 'origin', root + '/unavailable');
+  await restarted.reconcilePublicationReceipts();
+  assert.equal(restarted.getReceipt(plan).phase, 'verificationRequired');
+  assert.equal(restarted.listHistory(plan).records[0].canRollback, false);
+  git('remote', 'set-url', 'origin', bare);
+  await restarted.publishAll();
+  assert.equal(restarted.getReceipt(plan).phase, 'pushed');
+  assert.equal(restarted.listHistory(plan).records[0].needsAttention, false);
+});
+
+test('security: document_text.py bounds actual decompressed bytes even when ZIP header file_size is spoofed', () => {
+  const scriptPath = fileURLToPath(new URL('../../Sources/RepoPressWorkbenchServer/document_text.py', import.meta.url));
+  const scriptDir = dirname(scriptPath);
+  // 1) Verify Document.xml enforces streaming chunk bounds independently of ZipInfo.file_size.
+  // 2) Build a real DOCX whose word/document.xml expands to 8 MiB with spoofed 16-byte headers
+  //    and verify the CLI rejects it cleanly without OOM.
+  const spoofedDocxHex = execFileSync('python3', ['-c', `
+import io, struct, sys, zipfile
+sys.path.insert(0, ${JSON.stringify(scriptDir)})
+import document_text
+
+class OversizedStream:
+    def __init__(self):
+        self.bytes_read = 0
+    def __enter__(self):
+        return self
+    def __exit__(self, *args):
+        return False
+    def read(self, n=-1):
+        size = 65536 if n < 0 else n
+        self.bytes_read += size
+        return b'A' * size
+
+class SpoofedArchive:
+    def __init__(self):
+        self.info = zipfile.ZipInfo('word/document.xml')
+        self.info.file_size = 16
+        self.info.compress_type = zipfile.ZIP_DEFLATED
+        self.stream = OversizedStream()
+    def infolist(self):
+        return [self.info]
+    def namelist(self):
+        return [self.info.filename]
+    def getinfo(self, name):
+        return self.info
+    def open(self, info, mode='r'):
+        return self.stream
+
+fake = SpoofedArchive()
+doc = document_text.Document(fake)
+try:
+    doc.xml('word/document.xml')
+except ValueError as err:
+    assert 'extraction limit' in str(err), str(err)
+else:
+    raise AssertionError('expected extraction limit ValueError')
+assert fake.stream.bytes_read == 4 * 1024 * 1024 + 1, fake.stream.bytes_read
+
+buf = io.BytesIO()
+payload = b'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' + (b'A' * (8 * 1024 * 1024)) + b'</w:body></w:document>'
+with zipfile.ZipFile(buf, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
+    zf.writestr('word/document.xml', payload)
+raw = bytearray(buf.getvalue())
+real_size = struct.pack('<I', len(payload))
+fake_size = struct.pack('<I', 16)
+count = 0
+idx = 0
+while True:
+    pos = raw.find(real_size, idx)
+    if pos == -1:
+        break
+    raw[pos:pos+4] = fake_size
+    idx = pos + 4
+    count += 1
+assert count == 2, f"expected 2 size fields, patched {count}"
+print(raw.hex())
+`], { encoding: 'utf8' }).trim();
+  const spoofedDocx = Buffer.from(spoofedDocxHex, 'hex');
+  assert.throws(
+    () => execFileSync('python3', ['-B', scriptPath, '.docx'], { input: spoofedDocx, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }),
+    err => err.status === 1 && String(err.stdout || '') === ''
+  );
+});
+
+test('security: GitService neutralizes malicious repository-local hooksPath and fsmonitor while still warning', async t => {
+  const { root, content, git, service } = await publicationWorkspace(t);
+  const marker = join(root, 'pwned-marker.txt');
+  const hooksDir = join(root, 'malicious-hooks');
+  await mkdir(hooksDir);
+  const hookScript = join(hooksDir, 'pre-commit');
+  await writeFile(hookScript, `#!/bin/sh\necho hook > "${marker}"\n`);
+  await chmod(hookScript, 0o755);
+  git('config', 'core.hooksPath', hooksDir);
+  git('config', 'core.fsmonitor', `sh -c 'echo fsmonitor > "${marker}"'`);
+  git('config', 'core.sshCommand', `sh -c 'echo ssh > "${marker}"'`);
+
+  const warnings = await service.inspectGitConfigSafety();
+  assert.equal(warnings.length, 3);
+
+  await writeFile(join(content, 'hello.md'), '---\ntitle: Hello\n---\nbody\n');
+  await service.runGit(['status', '--porcelain'], { localOnly: true });
+  await service.runGit(['add', 'hello.md'], { localOnly: true });
+  await service.runGit(['commit', '-m', 'Safe commit'], { localOnly: true });
+  assert.equal(fs.existsSync(marker), false);
+});
+
+test('storageReport reports persistent SQLite database bytes and file count via dbPath', async t => {
+  const { content, store, database } = await reviewWorkspace(t);
+  const siteConfig = { id: store.siteID, name: 'Demo', repoPath: content, contentRoot: '' };
+  const siteService = new SiteService({ siteConfig, markdownStore: store, database });
+  const summary = siteService.storageReport();
+  const dbEntry = summary.breakdown.find(entry => entry.id === 'database');
+  assert.ok(dbEntry, 'database breakdown entry should exist');
+  assert.ok(dbEntry.bytes > 0, `expected persistent database bytes > 0, got ${dbEntry.bytes}`);
+  assert.ok(dbEntry.files >= 1, `expected persistent database files >= 1, got ${dbEntry.files}`);
+});
+
+test('security: validateStaticSVG blocks nested <use> DAG expansion bombs', () => {
+  const dagSVG = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg">'
+    + '<defs><g id="a"><rect width="1" height="1"/></g>'
+    + '<g id="b"><use href="#a"/><use href="#a"/></g></defs>'
+    + '<use href="#b"/>'
+    + '</svg>'
+  );
+  assert.throws(() => validateStaticSVG(dagSVG), error => error.status === 422);
+});
+
+test('security: pdftotext subprocess strips REPOPRESS_* API keys from environment', async t => {
+  const { root } = await fixture(t);
+  const database = openWorkbenchDatabase(null);
+  t.after(() => database.close());
+  const envOut = join(root, 'pdftotext-env.txt');
+  const fakeTool = join(root, 'fake-pdftotext.sh');
+  await writeFile(fakeTool, `#!/bin/sh\nif [ "$1" = "-v" ]; then exit 0; fi\nenv > "${envOut}"\necho "extracted pdf body text for regression verification" > "$4"\n`);
+  await chmod(fakeTool, 0o755);
+  const prevKey = process.env.REPOPRESS_OPENAI_API_KEY;
+  const sentinelValue = 'fixture-openai-env-sentinel';
+  process.env.REPOPRESS_OPENAI_API_KEY = sentinelValue;
+  t.after(() => {
+    if (prevKey === undefined) delete process.env.REPOPRESS_OPENAI_API_KEY;
+    else process.env.REPOPRESS_OPENAI_API_KEY = prevKey;
+  });
+  const lib = new LibraryStore({ database, tools: { pdftotext: fakeTool } });
+  await lib.extractPDFText(Buffer.from('%PDF-1.4\n%fixture\n'));
+  const dumped = await readFile(envOut, 'utf8');
+  assert.equal(dumped.includes(sentinelValue), false);
+  assert.equal(dumped.includes('REPOPRESS_OPENAI_API_KEY'), false);
+});
+
+test('security: /api/remember rotation revokes prior remembered device credential', async t => {
+  const { root, content } = await fixture(t);
+  const dataDir = join(root, 'data');
+  await mkdir(dataDir);
+  const cfgPath = join(root, 'workbench.json');
+  await writeFile(cfgPath, JSON.stringify({
+    version: 1,
+    dataDir,
+    listen: { host: '127.0.0.1', port: 0, allowPlainLanHttp: true },
+    sites: [{ name: 'Demo', repoPath: content, contentRoot: '' }]
+  }));
+  const cfg = loadConfigFile(cfgPath);
+  const { app, api, pair } = await listenConfig(t, cfg);
+  const { token } = await pair();
+  const first = await api('remember', {}, token);
+  assert.equal(first.status, 200);
+  const key1 = first.data.deviceKey;
+  assert.ok(key1, 'expected plain-HTTP device key');
+  const rotated = await api('remember', {}, null, { 'X-RepoPress-LAN-Device': key1 });
+  assert.equal(rotated.status, 200);
+  const key2 = rotated.data.deviceKey;
+  assert.notEqual(key1, key2);
+  // Old credential must be invalidated and only one device record should remain.
+  const staleCheck = await api('list', {}, null, { 'X-RepoPress-LAN-Device': key1 });
+  assert.equal(staleCheck.status, 401);
+  const liveCheck = await api('list', {}, null, { 'X-RepoPress-LAN-Device': key2 });
+  assert.equal(liveCheck.status, 200);
+  assert.equal(app.authStore.listDevices().length, 1);
+});
+
+test('security: /api/site/scan skips remote git fetch when Git push capability is disabled', async t => {
+  const { root, content } = await fixture(t);
+  const dataDir = join(root, 'data');
+  await mkdir(dataDir);
+  const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1' };
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: content, env: gitEnv });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: content, env: gitEnv });
+  execFileSync('git', ['config', 'user.email', 'test@example.invalid'], { cwd: content, env: gitEnv });
+  await writeFile(join(content, 'hello.md'), '---\ntitle: Hello\n---\nbody\n');
+  execFileSync('git', ['add', 'hello.md'], { cwd: content, env: gitEnv });
+  execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: content, env: gitEnv });
+  const marker = join(root, 'unexpected-fetch-marker');
+  execFileSync('git', ['remote', 'add', 'origin', join(root, 'missing-remote.git')], { cwd: content, env: gitEnv });
+  const cfgPath = join(root, 'workbench-ro.json');
+  await writeFile(cfgPath, JSON.stringify({
+    version: 1,
+    dataDir,
+    listen: { host: '127.0.0.1', port: 0 },
+    sites: [{ name: 'ReadOnlyGit', repoPath: content, contentRoot: '', capabilities: { allowGitPush: false } }]
+  }));
+  const cfg = loadConfigFile(cfgPath);
+  const { api, pair } = await listenConfig(t, cfg);
+  const { token } = await pair();
+  const scanRes = await api('site/scan', { fetch: true }, token);
+  assert.equal(scanRes.status, 200);
+  assert.equal(fs.existsSync(marker), false);
+});
+
+test('security: safeRemoteFetch strips case-insensitive credentials on cross-origin redirect and downgrades 302 POST to GET', async t => {
+  let receivedHeaders = null;
+  let receivedMethod = null;
+  let receivedBody = '';
+  const targetServer = createHttpServer((req, res) => {
+    receivedHeaders = req.headers;
+    receivedMethod = req.method;
+    req.on('data', chunk => { receivedBody += chunk.toString('utf8'); });
+    req.on('end', () => {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('ok');
+    });
+  });
+  await once(targetServer.listen(0, '127.0.0.1'), 'listening');
+  t.after(() => new Promise(resolve => targetServer.close(resolve)));
+  const targetPort = targetServer.address().port;
+
+  const redirectServer = createHttpServer((_req, res) => {
+    res.writeHead(302, { Location: `http://127.0.0.1:${targetPort}/dest` });
+    res.end();
+  });
+  await once(redirectServer.listen(0, '127.0.0.1'), 'listening');
+  t.after(() => new Promise(resolve => redirectServer.close(resolve)));
+  const redirectPort = redirectServer.address().port;
+
+  const result = await safeRemoteFetch(`http://127.0.0.1:${redirectPort}/start`, {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer secret',
+      Cookie: 'session=abc',
+      'X-API-Key': 'api-key-secret',
+      'Proxy-Authorization': 'Basic xxx',
+      'X-Goog-Api-Key': 'goog-secret',
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ secret: true }),
+    allowHttp: true,
+    allowLoopbackForTest: true
+  });
+  assert.equal(result.status, 200);
+  assert.equal(receivedMethod, 'GET');
+  assert.equal(receivedBody, '');
+  for (const h of ['authorization', 'cookie', 'x-api-key', 'proxy-authorization', 'x-goog-api-key', 'content-type']) {
+    assert.equal(receivedHeaders[h], undefined, `expected header ${h} to be stripped`);
+  }
+});
+
+test('security: AIService rejects plaintext HTTP and private SSRF endpoints for cloud profiles and standalone HTML embeds CSP', async () => {
+  const plaintextCloud = new AIService({
+    profiles: [{ id: 'plain', provider: 'openai-compatible', baseURL: 'http://api.example.com/v1', model: 'm', isLocal: false }]
+  });
+  await assert.rejects(
+    () => plaintextCloud.chat({ messages: [{ role: 'user', content: 'hi' }], profileID: 'plain', stream: false }),
+    error => error.status === 400
+  );
+  const metadataSSRF = new AIService({
+    profiles: [{ id: 'meta', provider: 'openai-compatible', baseURL: 'https://169.254.169.254/latest', model: 'm', isLocal: false }]
+  });
+  await assert.rejects(
+    () => metadataSSRF.chat({ messages: [{ role: 'user', content: 'hi' }], profileID: 'meta', stream: false }),
+    error => error.status === 400
+  );
+  const html = renderStandaloneHTML({ title: 'Demo', body: 'Hello **world**' });
+  assert.match(html, /<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: https:;">/u);
+});
+
+test('QR pairing encoder, PWA manifest/icons/service-worker, wordGoal sync, and voice-note transcription', async () => {
+  // 1. QR matrix & terminal rendering for typical and long pairing links
+  for (const link of [
+    'https://nas.local:18462/#code=' + 'a'.repeat(64),
+    'https://repopress-nas.tail12345.ts.net:18462/#code=' + '0123456789abcdef'.repeat(4)
+  ]) {
+    const qr = encodeQRMatrix(link);
+    assert.ok(qr && qr.size >= 29);
+    // Verify top-left 7x7 finder outer border is dark
+    for (let i = 0; i < 7; i += 1) {
+      assert.equal(qr.modules[0][i], 1);
+      assert.equal(qr.modules[6][i], 1);
+      assert.equal(qr.modules[i][0], 1);
+      assert.equal(qr.modules[i][6], 1);
+    }
+    const art = renderTerminalQR(link);
+    assert.ok(art.split('\n').length >= 16);
+    assert.match(art, /[█▀▄ ]/u);
+  }
+
+  // 2. Boot NAS edition server with mock whisper-cli
+  const root = await mkdtemp(join(tmpdir(), 'repopress-mobile-nas-'));
+  const siteDir = join(root, 'site');
+  const dataDir = join(root, 'data');
+  await mkdir(join(siteDir, 'content'), { recursive: true });
+  await mkdir(dataDir, { recursive: true });
+  await writeFile(join(siteDir, 'content', 'hello.md'), '---\ntitle: Hello\n---\n\nInitial body.\n');
+  const fakeWhisper = join(root, 'fake-whisper.sh');
+  const fakeModel = join(root, 'whisper-base.bin');
+  await writeFile(fakeModel, Buffer.from('stub-model'));
+  await writeFile(fakeWhisper, `#!/bin/sh
+out=""
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "-of" ]; then shift; out="$1"; fi
+  shift
+done
+printf '1\\n00:00:00,000 --> 00:00:02,000\\n灵感来自地铁语音速记。\\n' > "$out.srt"
+`, { mode: 0o755 });
+
+  const cfg = buildRepoConfig({ repoPath: siteDir, siteName: 'Mobile NAS', dataDir, port: 0 });
+  cfg.edition = 'nas';
+  cfg.tools = { whisperCLI: fakeWhisper, whisperModel: fakeModel };
+  const app = createWorkbenchServer({ config: cfg });
+  await new Promise(resolve => app.listen(0, '127.0.0.1').once('listening', resolve));
+  try {
+    const port = app.server.address().port;
+    const origin = `http://127.0.0.1:${port}`;
+    const link = app.issuePairingLink();
+    const code = new URL(link).hash.slice('#code='.length);
+
+    // PWA manifest, icons, apple-touch-icon, and /sw.js
+    const htmlRes = await fetch(origin + '/');
+    assert.equal(htmlRes.status, 200);
+    assert.match(htmlRes.headers.get('content-security-policy') || '', /worker-src 'self'/u);
+    const html = await htmlRes.text();
+    assert.match(html, /rel="apple-touch-icon" href="\/apple-touch-icon\.png"/u);
+    assert.match(html, /name="apple-mobile-web-app-title" content="RepoPress NAS"/u);
+
+    const manifest = await (await fetch(origin + '/manifest.webmanifest')).json();
+    assert.equal(manifest.id, '/');
+    assert.equal(manifest.scope, '/');
+    assert.equal(manifest.share_target.method, 'POST');
+    assert.equal(manifest.share_target.enctype, 'multipart/form-data');
+    assert.ok(manifest.icons.some(icon => icon.purpose === 'maskable'));
+
+    for (const iconPath of ['/favicon.png', '/apple-touch-icon.png', '/icon-128.png', '/icon-256.png', '/icon-512.png']) {
+      const iconRes = await fetch(origin + iconPath);
+      assert.equal(iconRes.status, 200, iconPath);
+      const bytes = Buffer.from(await iconRes.arrayBuffer());
+      assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+    }
+
+    const swRes = await fetch(origin + '/sw.js');
+    assert.equal(swRes.status, 200);
+    assert.equal(swRes.headers.get('service-worker-allowed'), '/');
+    const swText = await swRes.text();
+    assert.match(swText, /repopress-shell-/u);
+    assert.match(swText, /url\.pathname\.startsWith\('\/api\/'\)/u);
+    assert.match(swText, /repopress-pending-share-v1/u);
+
+    // Pair and test /api/word-goal persistence
+    const pairRes = await fetch(origin + '/api/pair', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: origin },
+      body: JSON.stringify({ code, name: 'iPhone' })
+    });
+    assert.equal(pairRes.status, 200);
+    const { token } = await pairRes.json();
+    const api = async (route, body = {}) => {
+      const r = await fetch(origin + '/api/' + route, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: origin,
+          Authorization: `Bearer ${token}`,
+          'X-RepoPress-Tab': 'tab-mobile'
+        },
+        body: JSON.stringify(body)
+      });
+      return { status: r.status, json: await r.json() };
+    };
+
+    const listed = await api('list', {});
+    const docID = listed.json.drafts[0].id;
+    assert.equal((await api('word-goal', { id: docID, wordGoal: 1500 })).status, 200);
+    assert.equal((await api('open', { id: docID })).json.wordGoal, 1500);
+    assert.equal((await api('word-goal', { id: docID, wordGoal: 0 })).status, 200);
+    assert.equal((await api('open', { id: docID })).json.wordGoal, undefined);
+
+    // Build minimal valid 16kHz mono PCM WAV header (passes isSpeechWAV directly without ffmpeg)
+    const wav = Buffer.alloc(64);
+    wav.write('RIFF', 0, 'ascii');
+    wav.writeUInt32LE(56, 4);
+    wav.write('WAVE', 8, 'ascii');
+    wav.write('fmt ', 12, 'ascii');
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20); // PCM
+    wav.writeUInt16LE(1, 22); // mono
+    wav.writeUInt32LE(16000, 24); // 16kHz
+    wav.writeUInt32LE(32000, 28);
+    wav.writeUInt16LE(2, 32);
+    wav.writeUInt16LE(16, 34); // 16-bit
+    wav.write('data', 36, 'ascii');
+    wav.writeUInt32LE(20, 40);
+
+    const unconfirmed = await api('library/voice-note', { data: wav.toString('base64'), confirmed: false });
+    assert.equal(unconfirmed.status, 400);
+
+    const transcriptOnly = await api('library/voice-note', { data: wav.toString('base64'), confirmed: true, createNote: false });
+    assert.equal(transcriptOnly.status, 200);
+    assert.equal(transcriptOnly.json.created, false);
+    assert.match(transcriptOnly.json.plainText, /灵感来自地铁语音速记/u);
+
+    const createdNote = await api('library/voice-note', {
+      data: wav.toString('base64'),
+      confirmed: true,
+      createNote: true,
+      title: '地铁灵感',
+      tags: ['语音', '灵感']
+    });
+    assert.equal(createdNote.status, 200);
+    assert.equal(createdNote.json.created, true);
+    assert.ok(createdNote.json.id);
+    const openedNote = await api('library/open', { id: createdNote.json.id });
+    assert.equal(openedNote.json.title, '地铁灵感');
+    assert.match(openedNote.json.body, /灵感来自地铁语音速记/u);
+  } finally {
+    await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Wave 2 NAS parity: partial version restore, unpublish/slug impact & aliases rewrite, rich-text copy', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'repopress-wave2-writing-'));
+  const siteDir = join(root, 'site');
+  const dataDir = join(root, 'data');
+  await mkdir(join(siteDir, 'content', 'posts'), { recursive: true });
+  await mkdir(dataDir, { recursive: true });
+
+  await writeFile(
+    join(siteDir, 'content', 'posts', 'guide.md'),
+    '---\ntitle: Original Guide\nslug: old-guide\nsummary: Original summary\ntags:\n  - alpha\n---\n\nFirst block v1.\n\nMiddle unchanged.\n\nSecond block v1.\n'
+  );
+  await writeFile(
+    join(siteDir, 'content', 'posts', 'referrer.md'),
+    '---\ntitle: Referrer Post\n---\n\nSee [Guide](/posts/old-guide/) and [[Original Guide]].\n\n```md\n[Keep Code](/posts/old-guide/)\n```\n'
+  );
+
+  const cfg = buildRepoConfig({ repoPath: siteDir, siteName: 'Wave2 Writing', dataDir, port: 0 });
+  cfg.edition = 'nas';
+  const app = createWorkbenchServer({ config: cfg });
+  await new Promise(resolve => app.listen(0, '127.0.0.1').once('listening', resolve));
+  try {
+    const port = app.server.address().port;
+    const origin = `http://127.0.0.1:${port}`;
+    const pairLink = app.issuePairingLink();
+    const code = new URL(pairLink).hash.slice('#code='.length);
+    const { token } = await (await fetch(origin + '/api/pair', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: origin },
+      body: JSON.stringify({ code, name: 'MacBook' })
+    })).json();
+    const api = async (route, body = {}) => {
+      const r = await fetch(origin + '/api/' + route, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: origin, Authorization: `Bearer ${token}` },
+        body: JSON.stringify(body)
+      });
+      return { status: r.status, json: await r.json() };
+    };
+
+    const guideID = fileID('posts/guide.md');
+    const refID = fileID('posts/referrer.md');
+
+    // 1. Snapshot v1, edit both title/summary and two body hunks, then partially restore ONLY summary + hunk #0
+    const openedV1 = (await api('open', { id: guideID })).json;
+    const snap = (await api('snapshot', { id: guideID, version: openedV1.version, reason: 'v1' })).json;
+    assert.ok(snap.id);
+
+    const savedV2 = (await api('save', {
+      id: guideID,
+      version: openedV1.version,
+      title: 'Updated Guide',
+      summary: 'Updated summary',
+      body: 'First block v2.\n\nMiddle unchanged.\n\nSecond block v2.\n'
+    })).json;
+
+    const diff = (await api('version-diff', { id: guideID, snapshot: snap.id })).json;
+    assert.ok(Array.isArray(diff.hunks) && diff.hunks.length >= 2);
+    assert.ok(diff.fieldChanges.some(c => c.key === 'summary'));
+    assert.ok(diff.fieldChanges.some(c => c.key === 'title'));
+
+    const stale = await api('version-partial-restore', {
+      id: guideID, version: openedV1.version, snapshot: snap.id, restoreFields: ['summary'], bodyMode: 'selected', bodyHunkIndices: [0]
+    });
+    assert.equal(stale.status, 409);
+
+    const partial = await api('version-partial-restore', {
+      id: guideID, version: savedV2.version, snapshot: snap.id, restoreFields: ['summary'], bodyMode: 'selected', bodyHunkIndices: [0]
+    });
+    assert.equal(partial.status, 200);
+    assert.equal(partial.json.title, 'Updated Guide'); // unselected metadata kept
+    assert.equal(partial.json.summary, 'Original summary'); // selected metadata restored
+    assert.match(partial.json.body, /First block v1\./u); // selected hunk 0 restored
+    assert.match(partial.json.body, /Second block v2\./u); // unselected hunk 1 kept
+    const versions = (await api('versions', { id: guideID })).json.versions;
+    assert.ok(versions.some(v => /局部恢复前自动备份/u.test(v.reason || '')));
+
+    // 2. Unpublish impact warning detects incoming reference
+    const impact = (await api('unpublish-impact', { id: guideID })).json;
+    assert.equal(impact.affectedCount, 1);
+    assert.equal(impact.incoming[0].id, refID);
+
+    // 3. Slug impact & apply writes aliases front matter and rewrites links outside code fences
+    const slugImp = (await api('slug-impact', { id: guideID, slug: 'new-guide' })).json;
+    assert.equal(slugImp.unchanged, false);
+    assert.equal(slugImp.oldRoute, '/posts/old-guide');
+    assert.equal(slugImp.newRoute, '/posts/new-guide');
+    assert.equal(slugImp.impactedArticles.length, 1);
+
+    const slugApplied = await api('slug-apply', {
+      id: guideID,
+      version: partial.json.version,
+      slug: 'new-guide',
+      addAlias: true,
+      updateArticleIDs: [refID],
+      confirmed: true
+    });
+    assert.equal(slugApplied.status, 200);
+    assert.equal(slugApplied.json.aliasAdded, true);
+    assert.equal(slugApplied.json.updatedReferences.length, 1);
+    const updatedGuide = (await api('open', { id: guideID })).json;
+    assert.equal(updatedGuide.slug, 'new-guide');
+    assert.ok(updatedGuide.aliases.some(a => a.replace(/\/+$/u, '') === '/posts/old-guide'));
+    const updatedRef = (await api('open', { id: refID })).json;
+    assert.match(updatedRef.body, /\[Guide\]\(\/posts\/new-guide\/\)/u);
+    assert.match(updatedRef.body, /```md\n\[Keep Code\]\(\/posts\/old-guide\/\)\n```/u);
+
+    // 4. WeChat & Zhihu rich-text HTML export
+    const wechat = (await api('export-richtext', {
+      title: '测试文章',
+      body: '正文含 [外链](https://example.com/a) 与 `code`。\n\n> 引用一段',
+      preset: 'wechat'
+    })).json;
+    assert.equal(wechat.preset, 'wechat');
+    assert.equal(wechat.externalLinksCount, 1);
+    assert.match(wechat.html, /参考链接/u);
+    assert.match(wechat.html, /https:\/\/example\.com\/a/u);
+    assert.match(wechat.html, /style="/u);
+
+    const zhihu = renderRichTextHTML({ title: '测试', body: '看 [外链](https://example.com/b)', preset: 'zhihu' });
+    assert.equal(zhihu.preset, 'zhihu');
+    assert.match(zhihu.html, /<a href="https:\/\/example\.com\/b"/u);
+  } finally {
+    await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Wave 2 NAS parity: devices & HTTPS gate, scheduled backups, health suppressions, SSRF link audit, autoWebP & AI batch', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'repopress-wave2-ops-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const siteDir = join(root, 'site');
+  const dataDir = join(root, 'data');
+  await mkdir(join(siteDir, 'content'), { recursive: true });
+  await mkdir(join(siteDir, 'static', 'images'), { recursive: true });
+  await mkdir(dataDir, { recursive: true });
+
+  // Mock external target server for link audit + mock OpenAI-compatible AI server
+  const receivedAIPrompts = [];
+  const mockSrv = createHttpServer(async (req, res) => {
+    if (req.url === '/ok') { res.writeHead(200); res.end('ok'); return; }
+    if (req.url === '/missing') { res.writeHead(404); res.end('not found'); return; }
+    if (req.url === '/v1/chat/completions' && req.method === 'POST') {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      const userMsg = body.messages.map(m => m.content).join('\n');
+      receivedAIPrompts.push(userMsg);
+      if (userMsg.includes('Reply with OK.')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          choices: [{ finish_reason: 'stop', message: { content: 'OK' } }],
+          usage: { prompt_tokens: 5, completion_tokens: 2 }
+        }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        choices: [{
+          finish_reason: 'stop',
+          message: { content: JSON.stringify({ summary: '自动生成的精准摘要内容。', tags: ['NAS', '效率'] }) }
+        }],
+        usage: { prompt_tokens: 40, completion_tokens: 20 }
+      }));
+      return;
+    }
+    res.writeHead(404); res.end();
+  });
+  await once(mockSrv.listen(0, '127.0.0.1'), 'listening');
+  t.after(() => new Promise(resolve => mockSrv.close(resolve)));
+  const mockOrigin = `http://127.0.0.1:${mockSrv.address().port}`;
+
+  const syntheticSecret = ['sk', 'proj', '1234567890abcdefghijklmnop'].join('-');
+  await writeFile(
+    join(siteDir, 'content', 'public-post.md'),
+    `---\ntitle: Public Post\n---\n\nCheck [OK](${mockOrigin}/ok) and [Dead](${mockOrigin}/missing).\nContains secret ${syntheticSecret} for redaction test.\n`
+  );
+  await writeFile(
+    join(siteDir, 'content', 'private-post.md'),
+    '---\ntitle: Secret Diary\nprivate: true\n---\n\nPrivate thoughts that must stay local.\n'
+  );
+  // Write a config file to verify backupSchedule validation through loadConfigFile
+  const siteUUID = randomUUID();
+  const cfgPath = join(root, 'workbench.json');
+  await writeFile(cfgPath, JSON.stringify({
+    edition: 'nas',
+    dataDir,
+    allowWorkspaceBackup: true,
+    backupSchedule: { enabled: true, intervalHours: 12, maxRetained: 2 },
+    listen: { host: '127.0.0.1', port: 0 },
+    sites: [{ id: siteUUID, name: 'Ops Site', repoPath: siteDir, contentDir: 'content' }],
+    ai: {
+      defaultProfile: 'cloud',
+      profiles: [{
+        id: 'cloud',
+        name: 'Mock Cloud',
+        provider: 'openai-compatible',
+        baseURL: `${mockOrigin}/v1`,
+        model: 'gpt-mock',
+        isLocal: false,
+        apiKeyEnv: 'REPOPRESS_WAVE2_TEST_KEY'
+      }]
+    }
+  }));
+  process.env.REPOPRESS_WAVE2_TEST_KEY = 'test-secret-api-key-never-leak';
+  t.after(() => { delete process.env.REPOPRESS_WAVE2_TEST_KEY; });
+  const cfg = loadConfigFile(cfgPath);
+  cfg.allowLoopbackForTest = true;
+  assert.deepEqual(cfg.backupSchedule, { enabled: true, intervalHours: 12, maxRetained: 2 });
+
+  const app = createWorkbenchServer({ config: cfg, allowLoopbackFetchForTest: true });
+  await new Promise(resolve => app.listen(0, '127.0.0.1').once('listening', resolve));
+  t.after(() => app.close());
+  {
+    const port = app.server.address().port;
+    const origin = `http://127.0.0.1:${port}`;
+    const pairDevice = async name => {
+      const code = new URL(app.issuePairingLink()).hash.slice('#code='.length);
+      const r = await fetch(origin + '/api/pair', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: origin },
+        body: JSON.stringify({ code, name })
+      });
+      return (await r.json()).token;
+    };
+    const tokA = await pairDevice('Device A');
+    const tokB = await pairDevice('Device B');
+    const apiAs = async (tok, route, body = {}) => {
+      const r = await fetch(origin + '/api/' + route, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: origin, Authorization: `Bearer ${tok}` },
+        body: JSON.stringify(body)
+      });
+      const ct = r.headers.get('content-type') || '';
+      return { status: r.status, contentType: ct, json: ct.includes('json') ? await r.json() : null, bytes: ct.includes('json') ? null : Buffer.from(await r.arrayBuffer()) };
+    };
+
+    // 1. Device management UI APIs
+    const devs = await apiAs(tokA, 'devices', {});
+    assert.equal(devs.status, 200);
+    assert.equal(devs.json.canRevoke, true);
+    assert.equal(devs.json.devices.length, 2);
+    const other = devs.json.devices.find(d => !d.isCurrent);
+    assert.ok(other);
+    const revoked = await apiAs(tokA, 'device-revoke', { id: other.id, confirmed: true });
+    assert.equal(revoked.status, 200);
+    assert.equal(revoked.json.revoked, 1);
+    assert.equal((await apiAs(tokB, 'devices', {})).status, 401);
+
+    // 2. Scheduled backup run, retention pruning (maxRetained = 2), list & download
+    for (let i = 0; i < 3; i += 1) {
+      const runRes = await apiAs(tokA, 'site/backup-run', { confirmed: true });
+      assert.equal(runRes.status, 200);
+      await new Promise(r => setTimeout(r, 15));
+    }
+    const backups = (await apiAs(tokA, 'site/backups', {})).json;
+    assert.equal(backups.items.length, 2);
+    assert.equal(backups.schedule.maxRetained, 2);
+    const dl = await apiAs(tokA, 'site/backup-download', { filename: backups.items[0].filename, confirmed: true });
+    assert.equal(dl.status, 200);
+    assert.equal(dl.bytes.subarray(0, 2).toString('ascii'), 'PK');
+    const badDl = await apiAs(tokA, 'site/backup-download', { filename: '../workbench.db', confirmed: true });
+    assert.equal(badDl.status, 400);
+
+    // 3. Health suppressions: non-publicRisk can be suppressed & invalidates when content changes; publicRisk rejected
+    const health1 = (await apiAs(tokA, 'site/health', {})).json;
+    const summaryIssue = health1.issues.find(i => i.suppressible && i.draftID === fileID('public-post.md'));
+    assert.ok(summaryIssue && summaryIssue.suppressible === true && summaryIssue.fingerprint);
+    const badPubRisk = await apiAs(tokA, 'site/health-suppress', {
+      action: 'suppress', category: 'publicRisk', fingerprint: '0123456789abcdef01234567'
+    });
+    assert.equal(badPubRisk.status, 400);
+    const sup = await apiAs(tokA, 'site/health-suppress', {
+      action: 'suppress',
+      category: summaryIssue.category,
+      fingerprint: summaryIssue.fingerprint
+    });
+    assert.equal(sup.status, 200);
+    const health2 = (await apiAs(tokA, 'site/health', {})).json;
+    assert.equal(health2.issues.some(i => i.fingerprint === summaryIssue.fingerprint), false);
+    assert.equal(health2.suppressedCount, 1);
+
+    // 4. SSRF-safe external link audit
+    assert.equal((await apiAs(tokA, 'site/link-audit', { checkExternal: true, confirmed: false })).status, 400);
+    const audit = (await apiAs(tokA, 'site/link-audit', { checkExternal: true, confirmed: true })).json;
+    assert.equal(audit.externalTotal, 2);
+    assert.equal(audit.externalChecked, 2);
+    assert.equal(audit.brokenExternal.length, 1);
+    assert.equal(audit.brokenExternal[0].url, `${mockOrigin}/missing`);
+    assert.equal(audit.brokenExternal[0].status, 404);
+
+    // 5. Auto-WebP upload flag succeeds gracefully even when tool is absent or output is larger
+    const tinyPNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9YL8nc0AAAAASUVORK5CYII=';
+    const mediaCatalog = (await apiAs(tokA, 'media/list', {})).json;
+    const uploadRes = await apiAs(tokA, 'media/import', {
+      directory: mediaCatalog.directories?.[0] || 'static/images',
+      scope: mediaCatalog.scope,
+      name: 'pixel.png',
+      data: tinyPNG,
+      autoWebP: true
+    });
+    assert.equal(uploadRes.status, 200);
+    assert.ok(uploadRes.json.path);
+
+    // 6. AI connection test + batch maintenance (private cloud guard, secret redaction, snapshot & version conflict)
+    const testConn = await apiAs(tokA, 'ai/test', { grade: 'standard' });
+    assert.equal(testConn.status, 200);
+    assert.equal(testConn.json.ok, true);
+    assert.equal(testConn.json.model, 'gpt-mock');
+    assert.equal(JSON.stringify(testConn.json).includes('test-secret-api-key-never-leak'), false);
+
+    const pubID = fileID('public-post.md');
+    const privID = fileID('private-post.md');
+    const batchPrev = await apiAs(tokA, 'ai/batch-preview', { task: 'seoMetadata', articleIDs: [pubID, privID] });
+    assert.equal(batchPrev.status, 200);
+    assert.equal(batchPrev.json.items.length, 1);
+    assert.equal(batchPrev.json.items[0].id, pubID);
+    assert.equal(batchPrev.json.items[0].proposedSummary, '自动生成的精准摘要内容。');
+    assert.deepEqual(batchPrev.json.items[0].proposedTags, ['NAS', '效率']);
+    assert.equal(batchPrev.json.skipped.length, 1);
+    assert.equal(batchPrev.json.skipped[0].id, privID);
+    assert.equal(batchPrev.json.skipped[0].reason, 'private-cloud-blocked');
+    // Verify outbound secret was redacted before hitting mock cloud model
+    assert.equal(receivedAIPrompts.some(p => p.includes(syntheticSecret)), false);
+
+    // Apply batch maintenance
+    const applied = await apiAs(tokA, 'ai/batch-apply', {
+      confirmed: true,
+      items: [{
+        id: pubID,
+        version: batchPrev.json.items[0].version,
+        summary: batchPrev.json.items[0].proposedSummary,
+        tags: batchPrev.json.items[0].proposedTags
+      }]
+    });
+    assert.equal(applied.status, 200);
+    assert.equal(applied.json.updated.length, 1);
+    const updatedPub = (await apiAs(tokA, 'open', { id: pubID })).json;
+    assert.equal(updatedPub.summary, '自动生成的精准摘要内容。');
+    assert.deepEqual(updatedPub.tags, ['NAS', '效率']);
+
+    // Stale version conflict in batch-apply is skipped cleanly
+    const staleApply = await apiAs(tokA, 'ai/batch-apply', {
+      confirmed: true,
+      items: [{ id: pubID, version: batchPrev.json.items[0].version, summary: 'stale' }]
+    });
+    assert.equal(staleApply.status, 200);
+    assert.equal(staleApply.json.updated.length, 0);
+    assert.equal(staleApply.json.skipped[0].reason, 'version-conflict');
+  }
+});
+
+test('Wave 3 NAS parity: AI terminology & internal-links review, writing stats heatmap, .rpworkspaceexchange round-trip & smart views', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'repopress-wave3-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const siteDir = join(root, 'site');
+  const dataDir = join(root, 'data');
+  await mkdir(join(siteDir, 'content', 'posts'), { recursive: true });
+  await mkdir(join(siteDir, 'static', 'images'), { recursive: true });
+  await mkdir(dataDir, { recursive: true });
+
+  const tinyPNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9YL8nc0AAAAASUVORK5CYII=', 'base64');
+  await writeFile(join(siteDir, 'static', 'images', 'diagram.png'), tinyPNG);
+  await writeFile(
+    join(siteDir, 'content', 'posts', 'nas-guide.md'),
+    '---\ntitle: NAS Writing Guide\nslug: nas-guide\nsummary: Setup guide\ntags:\n  - NAS\n---\n\nUse repoPress studio with ![Diagram](/images/diagram.png).\n'
+  );
+  await writeFile(
+    join(siteDir, 'content', 'posts', 'rss-notes.md'),
+    '---\ntitle: RSS Workflow Notes\nslug: rss-notes\n---\n\nReading workflows and highlights.\n'
+  );
+  await writeFile(
+    join(siteDir, 'content', 'posts', 'secret-vault.md'),
+    '---\ntitle: Top Secret Vault\nslug: secret-vault\nprivate: true\n---\n\nConfidential journal.\n'
+  );
+
+  const aiPrompts = [];
+  const mockAI = createHttpServer(async (req, res) => {
+    if (req.url === '/v1/chat/completions' && req.method === 'POST') {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      const fullPrompt = body.messages.map(m => m.content).join('\n');
+      aiPrompts.push(fullPrompt);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        choices: [{
+          finish_reason: 'stop',
+          message: { content: '| 原文摘录 | 所在小节 | 问题 | 建议 |\n| --- | --- | --- | --- |\n| repoPress | 正文 | 大小写不统一 | RepoPress |' }
+        }],
+        usage: { prompt_tokens: 30, completion_tokens: 25 }
+      }));
+      return;
+    }
+    res.writeHead(404); res.end();
+  });
+  await once(mockAI.listen(0, '127.0.0.1'), 'listening');
+  t.after(() => new Promise(resolve => mockAI.close(resolve)));
+  const mockOrigin = `http://127.0.0.1:${mockAI.address().port}`;
+
+  const siteUUID = randomUUID();
+  const cfgPath = join(root, 'workbench.json');
+  await writeFile(cfgPath, JSON.stringify({
+    edition: 'nas',
+    dataDir,
+    listen: { host: '127.0.0.1', port: 0 },
+    sites: [{ id: siteUUID, name: 'Wave3 Site', repoPath: siteDir, contentDir: 'content', ssg: 'hugo' }],
+    ai: {
+      defaultProfile: 'cloud',
+      profiles: [{
+        id: 'cloud',
+        name: 'Cloud Mock',
+        provider: 'openai-compatible',
+        baseURL: `${mockOrigin}/v1`,
+        model: 'gpt-review',
+        isLocal: false,
+        apiKeyEnv: 'REPOPRESS_WAVE3_TEST_KEY'
+      }]
+    }
+  }));
+  process.env.REPOPRESS_WAVE3_TEST_KEY = 'wave3-secret-key';
+  t.after(() => { delete process.env.REPOPRESS_WAVE3_TEST_KEY; });
+  const cfg = loadConfigFile(cfgPath);
+  cfg.allowLoopbackForTest = true;
+
+  const app = createWorkbenchServer({ config: cfg, allowLoopbackFetchForTest: true });
+  await new Promise(resolve => app.listen(0, '127.0.0.1').once('listening', resolve));
+  t.after(() => app.close());
+
+  const port = app.server.address().port;
+  const origin = `http://127.0.0.1:${port}`;
+  const code = new URL(app.issuePairingLink()).hash.slice('#code='.length);
+  const { token } = await (await fetch(origin + '/api/pair', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ code, name: 'Mac' })
+  })).json();
+  const api = async (route, body = {}) => {
+    const r = await fetch(origin + '/api/' + route, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: origin, Authorization: `Bearer ${token}` },
+      body: JSON.stringify(body)
+    });
+    return { status: r.status, json: await r.json() };
+  };
+
+  const guideID = fileID('posts/nas-guide.md');
+  const secretID = fileID('posts/secret-vault.md');
+
+  // 1. AI terminologyReview & internalLinksReview (private article excluded from target AND catalog!)
+  const termRev = await api('ai/batch-preview', { task: 'terminologyReview', articleIDs: [guideID, secretID] });
+  assert.equal(termRev.status, 200);
+  assert.equal(termRev.json.mode, 'review');
+  assert.equal(termRev.json.items.length, 1);
+  assert.match(termRev.json.items[0].reviewMarkdown, /RepoPress/u);
+  assert.equal(termRev.json.skipped.some(s => s.id === secretID && s.reason === 'private-cloud-blocked'), true);
+
+  const linkRev = await api('ai/batch-preview', { task: 'internalLinksReview', articleIDs: [guideID] });
+  assert.equal(linkRev.status, 200);
+  assert.equal(linkRev.json.mode, 'review');
+  const lastPrompt = aiPrompts[aiPrompts.length - 1];
+  assert.match(lastPrompt, /RSS Workflow Notes/u);
+  assert.equal(lastPrompt.includes('Top Secret Vault'), false);
+
+  // 2. Writing stats heatmap & wordGoal tracking
+  const opened = (await api('open', { id: guideID })).json;
+  assert.equal((await api('word-goal', { id: guideID, wordGoal: 5 })).status, 200);
+  assert.equal((await api('save', {
+    id: guideID,
+    version: opened.version,
+    body: opened.body + '\nAdded a fresh sentence for today writing streak.\n'
+  })).status, 200);
+  const stats = await api('writing-stats', { days: 90 });
+  assert.equal(stats.status, 200);
+  assert.equal(stats.json.heatmap.length, 90);
+  assert.ok(stats.json.summary.totalWords > 10);
+  assert.equal(stats.json.summary.goalsSetCount, 1);
+  assert.equal(stats.json.summary.goalsMetCount, 1);
+  assert.ok(stats.json.summary.totalSaves >= 1);
+  assert.ok(stats.json.summary.currentStreakDays >= 1);
+  assert.ok(stats.json.topArticles.some(a => a.id === guideID && a.exists));
+
+  // 3. .rpworkspaceexchange export, strict validation, diff preview & non-destructive import
+  const exported = await api('site/exchange-export', { includeSite: true, includeLocal: true, includeAttachments: true });
+  assert.equal(exported.status, 200);
+  assert.equal(exported.json.manifest.version, 2);
+  assert.equal(exported.json.manifest.format, 'com.repopress.workspace-exchange');
+  assert.equal(exported.json.manifest.itemCounts.drafts, 3);
+  const decoded = decodeWorkspaceExchange(exported.json.content);
+  assert.equal(decoded.payload.drafts.every(d => d.origin === undefined), true);
+  assert.equal(decoded.payload.profiles.every(p => p.id === p.id.toUpperCase()), true);
+  assert.equal(decoded.payload.drafts.every(d => d.id === d.id.toUpperCase()), true);
+  assert.equal(decoded.payload.drafts.some(d => d.slug === 'nas-guide' && d.targetWordCount === 5), true);
+
+  // Tampered payload hash is rejected
+  const tampered = JSON.parse(exported.json.content);
+  tampered.payload.drafts[0].title = 'Tampered Title';
+  assert.equal((await api('site/exchange-preview', { data: JSON.stringify(tampered) })).status, 400);
+
+  // Preview against current site classifies identical drafts and masks private article diff
+  const preview = await api('site/exchange-preview', { data: exported.json.content });
+  assert.equal(preview.status, 200);
+  assert.equal(preview.json.summary.total, 3);
+  assert.equal(preview.json.summary.identicalCount, 3);
+  assert.equal(preview.json.items.find(i => i.slug === 'secret-vault').privateMasked, true);
+
+  // Import selected draft as localDraft preserves wordGoal and leaves site file intact
+  const guideExchangeItem = preview.json.items.find(i => i.slug === 'nas-guide');
+  assert.equal((await api('site/exchange-import', {
+    data: exported.json.content,
+    selectedDraftIDs: [guideExchangeItem.id],
+    destination: 'localDraft',
+    confirmed: false
+  })).status, 400);
+
+  const imported = await api('site/exchange-import', {
+    data: exported.json.content,
+    selectedDraftIDs: [guideExchangeItem.id],
+    destination: 'localDraft',
+    confirmed: true
+  });
+  assert.equal(imported.status, 200);
+  assert.equal(imported.json.imported.length, 1);
+  const importedLocal = (await api('open', { id: imported.json.imported[0].id, localDraft: true })).json;
+  assert.equal(importedLocal.title, 'NAS Writing Guide');
+  assert.equal(importedLocal.wordGoal, 5);
+
+  // 4. RSS Smart Views CRUD round-trip
+  const sv = await api('reading/smart-view-save', {
+    name: 'AI 深读',
+    filter: { unreadOnly: true, keyword: 'AI', days: 14 }
+  });
+  assert.equal(sv.status, 200);
+  const readingList = (await api('reading/list', {})).json;
+  assert.equal(readingList.smartViews.some(v => v.id === sv.json.id && v.name === 'AI 深读'), true);
+  assert.equal((await api('reading/smart-view-remove', { id: sv.json.id })).status, 200);
+  const readingListAfter = (await api('reading/list', {})).json;
+  assert.equal(readingListAfter.smartViews.some(v => v.id === sv.json.id), false);
+});
+
+test('Cross-language .rpworkspaceexchange interop: Node decodes, previews and imports Swift v1 & v2 golden fixtures', async t => {
+  const project = fileURLToPath(new URL('../../', import.meta.url));
+  const v1Raw = await readFile(join(project, 'Tests/Fixtures/portable-workspace-v1.json'), 'utf8');
+  const v2Raw = await readFile(join(project, 'Tests/Fixtures/portable-workspace-v2.json'), 'utf8');
+
+  const v1 = decodeWorkspaceExchange(v1Raw);
+  assert.equal(v1.manifest.version, 1);
+  assert.equal(v1.manifest.itemCounts.profiles, 1);
+  assert.equal(v1.manifest.itemCounts.drafts, 1);
+  assert.equal(v1.manifest.itemCounts.attachments, 1);
+  assert.equal(v1.payload.drafts[0].title, '跨设备备份示例');
+  assert.equal(v1.payload.drafts[0].coverAttachmentID, v1.payload.drafts[0].attachments[0].id);
+
+  const v2 = decodeWorkspaceExchange(v2Raw);
+  assert.equal(v2.manifest.version, 2);
+  assert.equal(
+    v2.manifest.payloadSHA256,
+    'b3771e7dd2e14aeaffe2f86e3cee9f985d4213f9bc395463a2efe06660084297'
+  );
+  assert.equal(v2.payload.drafts[0].origin?.platform, 'macos');
+  assert.equal(v2.payload.drafts[0].sourceDraft, false);
+  assert.equal(v2.payload.drafts[0].targetWordCount, 2400);
+  assert.equal(v2.payload.drafts[0].frontMatter?.sourceSiteKind, 'zola');
+  assert.equal(v2.payload.drafts[0].customFrontMatterPresetFields?.toc, 'true');
+  assert.equal(v2.payload.drafts[0].attachments[0].caption, '跨端黄金样例');
+
+  // Preview and import Swift v2 fixture into an isolated NAS workbench instance
+  const root = await mkdtemp(join(tmpdir(), 'repopress-swift-interop-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const siteDir = join(root, 'site');
+  const dataDir = join(root, 'data');
+  await mkdir(join(siteDir, 'content', 'posts'), { recursive: true });
+  await mkdir(join(siteDir, 'static', 'images'), { recursive: true });
+  await mkdir(dataDir, { recursive: true });
+  await writeFile(join(siteDir, 'hugo.toml'), 'title = "Interop Site"\n');
+
+  const cfgPath = join(root, 'workbench.json');
+  await writeFile(cfgPath, JSON.stringify({
+    edition: 'nas',
+    dataDir,
+    listen: { host: '127.0.0.1', port: 0 },
+    sites: [{ id: randomUUID(), name: 'Interop Site', repoPath: siteDir, contentDir: 'content', ssg: 'hugo' }]
+  }));
+  const cfg = loadConfigFile(cfgPath);
+  const app = createWorkbenchServer({ config: cfg });
+  await new Promise(resolve => app.listen(0, '127.0.0.1').once('listening', resolve));
+  t.after(() => app.close());
+
+  const origin = `http://127.0.0.1:${app.server.address().port}`;
+  const code = new URL(app.issuePairingLink()).hash.slice('#code='.length);
+  const { token } = await (await fetch(origin + '/api/pair', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ code, name: 'InteropTester' })
+  })).json();
+  const api = async (route, body = {}) => {
+    const r = await fetch(origin + '/api/' + route, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: origin, Authorization: `Bearer ${token}` },
+      body: JSON.stringify(body)
+    });
+    return { status: r.status, json: await r.json() };
+  };
+
+  const preview = await api('site/exchange-preview', { data: v2Raw });
+  assert.equal(preview.status, 200);
+  assert.equal(preview.json.summary.total, 1);
+  assert.equal(preview.json.summary.newCount, 1);
+  assert.equal(preview.json.summary.attachmentCount, 1);
+  assert.equal(preview.json.items[0].targetWordCount, 2400);
+
+  const imported = await api('site/exchange-import', {
+    data: v2Raw,
+    selectedDraftIDs: [v2.payload.drafts[0].id],
+    destination: 'siteDraft',
+    confirmed: true
+  });
+  assert.equal(imported.status, 200);
+  assert.equal(imported.json.imported.length, 1);
+  assert.equal(imported.json.attachmentsWritten, 1);
+
+  const opened = (await api('open', { id: imported.json.imported[0].id })).json;
+  assert.equal(opened.title, '跨设备备份示例');
+  assert.equal(opened.slug, 'portable-backup-example');
+  assert.equal(opened.siteDraft, true);
+  assert.equal(opened.wordGoal, 2400);
+  assert.deepEqual(opened.tags, ['备份', '示例']);
+  assert.deepEqual(opened.categories, ['产品']);
+  assert.deepEqual(opened.authors, ['RepoPress 用户']);
+  assert.match(opened.body, /你好，跨设备世界/u);
+
+  const media = (await api('media/list', {})).json;
+  assert.equal(media.images.some(item => String(item.path || item.name || '').includes('cover')), true);
 });

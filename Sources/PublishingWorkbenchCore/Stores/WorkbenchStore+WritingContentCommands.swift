@@ -498,10 +498,10 @@ extension WorkbenchStore {
     invalidateDraftDerivedCaches()
   }
 
-  /// Creates content for a window-owned action without changing the shared
-  /// navigation context of another window. The caller focuses the returned ID.
-  public func createDraftWithoutChangingSelection() -> UUID {
-    let draftID = publishingStore.createDraft(store: self, selectCreatedDraft: false)
+  /// Leaves shared navigation unchanged. The caller focuses the returned draft.
+  public func createDraftWithoutChangingSelection(localOnly: Bool = false) -> UUID {
+    let draftID = publishingStore.createDraft(
+      store: self, selectCreatedDraft: false, localOnly: localOnly)
     invalidateDraftDerivedCaches()
     return draftID
   }
@@ -537,37 +537,6 @@ extension WorkbenchStore {
   public func moveGeneralDrafts(_ draftIDs: [UUID], toFolder name: String?) -> Int {
     flushDraftBodyEditorBuffers()
     return publishingStore.moveGeneralDrafts(draftIDs, toFolder: name, store: self)
-  }
-
-  /// Applies a draft value originating from a live editor binding.
-  ///
-  /// Independent windows can retain an older value while another window edits
-  /// the same article. The editor metadata revision is the optimistic-lock
-  /// token: a
-  /// stale metadata write is rejected instead of replacing newer fields. Body
-  /// text has its own revisioned buffer and remains protected there.
-  @discardableResult
-  public func updateDraftFromEditor(_ draft: ArticleDraft) -> Bool {
-    guard let current = drafts.first(where: { $0.id == draft.id }) else {
-      setPublishActionMessage(
-        CoreL10n.text("这篇文章已被删除或下线，旧编辑器的更改未写入。"),
-        status: .warning
-      )
-      persistenceStore.markStatus("编辑冲突：已拒绝写入不存在的文章")
-      return false
-    }
-    guard draft.editorMetadataRevision == current.editorMetadataRevision else {
-      setPublishActionMessage(
-        CoreL10n.text("另一窗口已更新这篇文章，刚才的陈旧元数据未写入；编辑器已同步到最新版本。"),
-        status: .warning
-      )
-      persistenceStore.markStatus("编辑冲突：已保留另一窗口的最新版本")
-      return false
-    }
-    var contentUpdate = draft
-    contentUpdate.preserveRepositoryState(from: current)
-    updateDraft(contentUpdate)
-    return true
   }
 
   public func deleteSelectedDraft() {

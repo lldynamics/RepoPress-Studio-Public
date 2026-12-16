@@ -29,6 +29,35 @@
     );
   }
 
+  // Describe only evidence for the current editor contents. A previous
+  // commit or a failed browser checkpoint cannot describe newer typing.
+  function savePresentation(state, ui = key => key) {
+    const { article, local, linux, dirty, offline, conflict, saving, composing,
+      pendingCheckpoint, checkpointFailed, review, merged, recovered } = state;
+    const result = (status, dot = 'saved') => ({ status, dot });
+    if (dirty && checkpointFailed) return result(ui("修改仅在内存中，请先复制正文再离开"), 'conflict');
+    if (conflict) return result(ui("版本冲突，修改待核对"), 'conflict');
+    if (composing) return result(ui("正在输入，尚未确认"), 'dirty');
+    if (saving) return result(ui("正在保存到 Mac…"), 'saving');
+    if (dirty) {
+      if (pendingCheckpoint) return result(ui("有修改，尚未保存到 Mac"), 'dirty');
+      if (review || offline) return result(ui("修改已暂存于浏览器，尚未保存到 Mac"), 'offline');
+      if (merged) return result(ui("合并结果已载入，请核对后手动保存。"), 'dirty');
+      if (recovered) return result(ui("离线副本已载入，请手动保存到 Mac"), 'dirty');
+      return result(ui("修改已暂存于浏览器，尚未保存到 Mac"), 'dirty');
+    }
+    if (offline) return result(ui("离线，等待重新连接"), 'offline');
+    if (local) return result(ui("已保存到本地草稿。"));
+    if (article.filePending) return result(ui("工作区已保存，项目文件待写入"));
+    if (['waitingForDeployment', 'verifyingArticle'].includes(article.publicationStage)) {
+      return result(ui("已推送，尚未确认上线"));
+    }
+    if (['verifiedOnline', 'deployed'].includes(article.publicationStage)) return result(ui("线上版本与此提交一致"));
+    if (article.publicationStage === 'pushed') return result(ui("已推送，尚未确认上线"));
+    if (article.publicationStage === 'committedLocally') return result(ui("仅保存在本地仓库"));
+    return result(linux ? ui("已写入站点文件。") : ui("当前为 Mac 已保存版本"));
+  }
+
   function formatPublishReceiptStatus(receipt, uiFn = key => key) {
     if (!receipt) return '';
     const phases = {
@@ -38,7 +67,8 @@
       verificationRequired: uiFn("已记录本次提交，尚未核实推送结果。请先在 Mac 核对。"),
       pushed: uiFn("Git 推送已确认")
     };
-    return [phases[receipt.phase], receipt.commit, receipt.status && uiFn(receipt.status)].filter(Boolean).join(' · ');
+    return [...new Set([phases[receipt.phase], receipt.commit, receipt.status && uiFn(receipt.status)]
+      .filter(Boolean))].join(' · ');
   }
 
   function formatPublishStatusBanner(status, uiFn = key => key) {
@@ -377,6 +407,7 @@
   const exported = {
     PREFLIGHT_FIELDS,
     validatePublishPlan,
+    savePresentation,
     formatPublishReceiptStatus,
     formatPublishStatusBanner,
     formatPreflightSummary,

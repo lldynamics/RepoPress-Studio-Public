@@ -3,6 +3,16 @@ import Foundation
 import PublishingMarkdownCore
 
 extension MacMarkdownTextView {
+  /// Set the column geometry before installing source text or attaching the clip view.
+  @MainActor
+  static func configureEditorColumn(in textView: DroppableMarkdownTextView) {
+    textView.textContainer?.widthTracksTextView = false
+    textView.textContainer?.heightTracksTextView = false
+    textView.isVerticallyResizable = false
+    textView.isHorizontallyResizable = false
+    textView.usesEditorColumnOrigin = true
+  }
+
   /// Installs full document text without transiently placing `NSTextView`'s
   /// selection at `text.length` on ultra-long manuscripts (`>= 64,000` UTF-16),
   /// which would otherwise force TextKit 2 to lay out all paragraphs to EOF.
@@ -130,7 +140,7 @@ extension MacMarkdownTextView {
   static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
     if let editorScrollView = nsView as? MarkdownEditorScrollView {
       editorScrollView.onColumnGeometryChange = nil
-      editorScrollView.onTextContainerInsetChange = nil
+      editorScrollView.onTextColumnReflow = nil
     }
     coordinator.commandTarget?.unbind(from: coordinator)
     coordinator.liveBlockPreviews.reset()

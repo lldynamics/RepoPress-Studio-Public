@@ -8,6 +8,41 @@ import XCTest
 
 @MainActor
 final class StorageCapacityVisualizationTests: XCTestCase {
+  func testSnapshotHistoryWaitsForExplicitPreviewAndRefresh() async throws {
+    var snapshot = WorkspaceBackupPreview(
+      backupURL: URL(fileURLWithPath: "/fixture/automatic.psworkspacebackup"),
+      createdAt: Date(timeIntervalSince1970: 1_700_000_000), applicationVersion: "1.0",
+      includesAPIKeys: false, profileCount: 1, draftCount: 1, draftVersionCount: 0,
+      releaseRecordCount: 0, attachmentReferenceCount: 0, unresolvedAttachmentCount: 0,
+      components: [], fileCount: 2, totalByteCount: 1_024)
+    snapshot.verifiedCategories = [.workbench, .operationHistory]
+    var refreshed = 0
+    var opened: [WorkspaceBackupPreview] = []
+    let ui = EditorAccessibilityFixture(
+      AutomaticBackupHistoryView(
+        snapshots: [snapshot], limit: 12, isRefreshing: false, invalidCount: 0,
+        lastError: nil, refresh: { refreshed += 1 }, preview: { opened.append($0) }),
+      width: 470, height: 380)
+    defer { ui.tearDown() }
+    let history = "workspace-snapshot-history"
+    let action = "workspace-snapshot-preview"
+    try await ui.wait { ui.element(identifier: history) != nil }
+    XCTAssertNil(ui.element(identifier: action))
+    try ui.press(identifier: history)
+    try await ui.wait {
+      ui.element(identifier: action)?.isAccessibilityEnabled() == true
+        && ui.element(identifier: "workspace-snapshot-refresh")?.isAccessibilityEnabled() == true
+    }
+    XCTAssertNotNil(ui.element(identifier: "workspace-snapshot-category"))
+    XCTAssertTrue(opened.isEmpty)
+    XCTAssertEqual(refreshed, 0)
+    try ui.press(identifier: "workspace-snapshot-refresh")
+    XCTAssertEqual(refreshed, 1)
+    XCTAssertTrue(opened.isEmpty)
+    try ui.press(identifier: action)
+    XCTAssertEqual(opened, [snapshot])
+  }
+
   func testRestoreDefaultsPreserveNonemptyAndUnreadableCategories() {
     var backup = WorkspaceBackupPreview(
       backupURL: URL(fileURLWithPath: "/fixture/backup"), createdAt: .distantPast,

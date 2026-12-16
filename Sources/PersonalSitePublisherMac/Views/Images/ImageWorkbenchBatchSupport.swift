@@ -177,16 +177,20 @@ struct ImageBatchOperationPreview: Identifiable {
 
 struct ImageBatchOperationPreviewView: View {
   let preview: ImageBatchOperationPreview
+  let isCurrent: () -> Bool
   let cancel: () -> Void
   let confirm: ([UUID: Set<UUID>]) -> Void
   @State private var selectedItemIDs: Set<ImageBatchAffectedItemID>
+  @State private var comparingJPEG: ImageBatchAffectedItem?
 
   init(
     preview: ImageBatchOperationPreview,
+    isCurrent: @escaping () -> Bool,
     cancel: @escaping () -> Void,
     confirm: @escaping ([UUID: Set<UUID>]) -> Void
   ) {
     self.preview = preview
+    self.isCurrent = isCurrent
     self.cancel = cancel
     self.confirm = confirm
     _selectedItemIDs = State(initialValue: Set(preview.affectedItems.map(\.id)))
@@ -246,32 +250,50 @@ struct ImageBatchOperationPreviewView: View {
       }
 
       List(preview.affectedItems) { affected in
-        Toggle(isOn: selectionBinding(for: affected.id)) {
-          HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "photo")
-              .foregroundStyle(.workbenchSecondary)
-              .frame(width: 16)
-            VStack(alignment: .leading, spacing: 3) {
-              Text(affected.item.originalFilename)
-                .font(.workbenchBody.weight(.medium))
-                .workbenchTruncatedIdentity(affected.item.originalFilename)
-              Text(affected.draftTitle)
-                .font(.workbenchSupporting)
+        HStack {
+          Toggle(isOn: selectionBinding(for: affected.id)) {
+            HStack(alignment: .top, spacing: 10) {
+              Image(systemName: "photo")
                 .foregroundStyle(.workbenchSecondary)
-                .workbenchTruncatedTitle(affected.draftTitle)
-              if !affected.detail.isEmpty {
-                Text(affected.detail)
+                .frame(width: 16)
+              VStack(alignment: .leading, spacing: 3) {
+                Text(affected.item.originalFilename)
+                  .font(.workbenchBody.weight(.medium))
+                  .workbenchTruncatedIdentity(affected.item.originalFilename)
+                Text(affected.draftTitle)
                   .font(.workbenchSupporting)
                   .foregroundStyle(.workbenchSecondary)
+                  .workbenchTruncatedTitle(affected.draftTitle)
+                if !affected.detail.isEmpty {
+                  Text(affected.detail)
+                    .font(.workbenchSupporting)
+                    .foregroundStyle(.workbenchSecondary)
+                }
               }
             }
           }
+          .toggleStyle(.checkbox)
+          .accessibilityIdentifier(
+            "image-batch-preview-item-\(affected.draftID)-\(affected.item.attachmentID)")
+          if case .file(.optimizeJPEG) = preview.action {
+            Spacer()
+            Button("压缩对比") { comparingJPEG = affected }
+              .buttonStyle(.borderless)
+              .accessibilityValue(affected.item.originalFilename)
+              .accessibilityIdentifier(
+                "image-jpeg-preview-\(affected.draftID)-\(affected.item.attachmentID)")
+          }
         }
-        .toggleStyle(.checkbox)
-        .accessibilityIdentifier(
-          "image-batch-preview-item-\(affected.draftID)-\(affected.item.attachmentID)")
       }
       .frame(minHeight: 230, idealHeight: 300)
+      .sheet(item: $comparingJPEG) { affected in
+        JPEGComparisonView(
+          sourcePath: affected.item.sourceFilePath, name: affected.item.originalFilename,
+          height: 300, isCurrent: isCurrent, close: { comparingJPEG = nil }
+        )
+        .padding(WorkbenchSpacing.page)
+        .frame(width: 720)
+      }
 
       GroupBox(String(localized: "输出与恢复")) {
         VStack(alignment: .leading, spacing: 6) {
@@ -298,7 +320,7 @@ struct ImageBatchOperationPreviewView: View {
         }
         .workbenchProminentActionStyle()
         .keyboardShortcut(.defaultAction)
-        .disabled(selectedItemIDs.isEmpty)
+        .disabled(selectedItemIDs.isEmpty || comparingJPEG != nil)
         .accessibilityIdentifier("image-batch-preview-confirm")
       }
     }

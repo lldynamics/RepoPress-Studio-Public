@@ -1001,3 +1001,130 @@ final class FrontMatterDatePreflightTests: XCTestCase {
       rootURL: FileManager.default.temporaryDirectory, profile: profile)
   }
 }
+
+extension PreflightCheckServiceTests {
+  func testEditorialConflictReviewFindsCompleteBlocksAndTargetsFirstVisibleMarker() throws {
+    let example = "<<<<<<< HEAD\nleft\n=======\nright\n>>>>>>> example"
+    let prefix = "🍎 记录\r\n~~~diff\r\n" + example + "\r\n~~~\r\n"
+    let wide = [
+      "<<<<<<<<< private-label", "private text", "||||||||| base", "ancestor text",
+      "=========", "alternative", ">>>>>>>>> other",
+    ].joined(separator: "\r\n")
+    let profile = SiteProfile.defaultProfile
+    let draft = ArticleDraft(
+      siteProfileID: profile.id, title: "Conflict", slug: "conflict", draft: false,
+      bodyMarkdown: prefix + wide + "\r\n" + example)
+    let findings = PreflightCheckService().run(
+      draft: draft, allDrafts: [draft], profile: profile, includeRepositoryReadiness: false
+    )
+    .filter { $0.ruleID == ContentHealthRuleID.mergeConflict.rawValue }
+    let issue = try XCTUnwrap(findings.first)
+    XCTAssertEqual(findings.count, 1)
+    XCTAssertEqual(issue.severity, .warning)
+    XCTAssertEqual(PublishCheckClassification.classify(issue), .optionalOptimization)
+    XCTAssertTrue(issue.canSuppressInContentHealth)
+    XCTAssertTrue(issue.message.contains("2"))
+    XCTAssertTrue(issue.message.contains("9"))
+    XCTAssertNil(issue.relatedValue)
+    let encoded = String(decoding: try JSONEncoder().encode(issue), as: UTF8.self)
+    XCTAssertFalse(encoded.contains("private-label"))
+    XCTAssertFalse(encoded.contains("private text"))
+    let span = NSRange(location: prefix.utf16.count, length: 9)
+    XCTAssertEqual(issue.bodyRange, span)
+    XCTAssertEqual(PublishReadinessTarget.preflight(issue), .body(query: nil, range: span))
+    let summary = DraftPreflightSummary(
+      draftID: draft.id, draftTitle: draft.title, markdownPath: "", issues: findings)
+    XCTAssertTrue(summary.isPassing)
+    XCTAssertEqual(summary.optimizationCount, 1)
+  }
+
+  func testEditorialConflictReviewIgnoresLiteralExamplesAndPartialBlocks() {
+    let block = "<<<<<<< ours\nleft\n=======\nright\n>>>>>>> theirs"
+    for text in [
+      "Heading\n=======\n\nAnother\n=======", "Here is an example:\n\n```diff\n\(block)\n```",
+      "<!--\n\(block)\n-->", "    " + block.replacingOccurrences(of: "\n", with: "\n    "),
+      "> " + block.replacingOccurrences(of: "\n", with: "\n> "),
+      "<<<<<<< ours\n=======\n", "<<<<<<< ours\n>>>>>>> theirs\n=======",
+      "<<<<<<< ours\n========\n>>>>>>> theirs", "<<<<<<< ours\n=======\n>>>>>>>> theirs",
+      "<<<<<<<ours\n=======\n>>>>>>> theirs", "<<<<<<< ours\n======= details\n>>>>>>> theirs",
+      "<<<<<<< ours\n~~~\n=======\n~~~\n>>>>>>> theirs",
+      "<<<<<<< ours\n<!--\n=======\n-->\n>>>>>>> theirs",
+    ] {
+      XCTAssertFalse(
+        EditorialPreflight.issues(in: text).contains {
+          $0.ruleID == ContentHealthRuleID.mergeConflict.rawValue
+        }, text)
+    }
+  }
+
+  func testEditorialMarkerNavigatesPastExamplesWithoutExposingParagraphText() throws {
+    let example = "🍎 `TODO: sample`\r\n~~~md\r\n【待确认】\r\n~~~\r\n"
+    let body = example + "备注（待确认）不能出现在报告里的具体内容\r\n- FIXME: okay\r\nTBD"
+    let issues = EditorialPreflight.issues(in: body)
+    let marker = try XCTUnwrap(issues.first)
+    XCTAssertEqual(issues.count, 1)
+    XCTAssertEqual(marker.ruleID, ContentHealthRuleID.editorialMarker.rawValue)
+    XCTAssertTrue(marker.isOptionalOptimization)
+    XCTAssertTrue(marker.canSuppressInContentHealth)
+    XCTAssertTrue(marker.message.contains("3"))
+    XCTAssertTrue(marker.message.contains("5"))
+    XCTAssertFalse(marker.message.contains("具体内容"))
+    XCTAssertEqual(marker.relatedValue, "待确认")
+    let location = NSRange(location: (example + "备注（").utf16.count, length: 3)
+    XCTAssertEqual(marker.bodyRange, location)
+    XCTAssertEqual(PublishReadinessTarget.preflight(marker), .body(query: "待确认", range: location))
+    let saved = try JSONEncoder().encode(marker)
+    XCTAssertEqual(try JSONDecoder().decode(PreflightIssue.self, from: saved), marker)
+    var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+    legacy.removeValue(forKey: "bodyRange")
+    let data = try JSONSerialization.data(withJSONObject: legacy)
+    XCTAssertNil(try JSONDecoder().decode(PreflightIssue.self, from: data).bodyRange)
+  }
+
+  func testEditorialReviewIgnoresCodeExamplesCommentsAndOrdinaryText() {
+    for text in [
+      "", "TODO app 功能清单\n今天待确认的事项有很多。\nhttps://host/TODO:guide",
+      "    TODO: indented\n\tTBD", "~~~\nTODO: no\n~~~", "```md\n（待补充）",
+      "Example: `[TBD]`", "<!--\nTODO: draft\n-->", "标题\n\n标题",
+      "## Repeated section heading\n\n## Repeated section heading",
+      "- A long list item for the release\n\n- A long list item for the release",
+      "> Test repeated quotation\n\n> Test repeated quotation",
+      "A paragraph with `inline code`\n\nA paragraph with `inline code`",
+    ] {
+      XCTAssertTrue(EditorialPreflight.issues(in: text).isEmpty, text)
+    }
+    let inline = "🍎 `TODO: example` [TBD]"
+    XCTAssertEqual(
+      EditorialPreflight.issues(in: inline).first?.bodyRange,
+      (inline as NSString).range(of: "TBD"))
+  }
+
+  func testDuplicateParagraphSelectsTheSecondCopyAndLeavesPublicationAvailable() throws {
+    let paragraph = "一段不应在报告中公开的正文，保留原始换行。\r\nAnother line."
+    let prefix = "# 第 1 节\r\n\r\n" + paragraph + "\r\n\r\n"
+    let body = prefix + paragraph + "\r\n\r\n" + paragraph
+    let profile = SiteProfile.defaultProfile
+    let draft = ArticleDraft(
+      siteProfileID: profile.id, title: "Repeated", slug: "repeated", draft: false,
+      bodyMarkdown: body)
+    let findings = PreflightCheckService().run(
+      draft: draft, allDrafts: [draft], profile: profile, includeRepositoryReadiness: false
+    )
+    .filter { $0.ruleID == ContentHealthRuleID.duplicateParagraph.rawValue }
+    let issue = try XCTUnwrap(findings.first)
+    XCTAssertEqual(findings.count, 1)
+    XCTAssertNil(issue.relatedValue)
+    XCTAssertTrue(issue.message.contains("2"))
+    XCTAssertTrue(issue.message.contains("6"))
+    XCTAssertFalse(issue.message.contains("原始换行"))
+    let span = NSRange(location: prefix.utf16.count, length: paragraph.utf16.count)
+    XCTAssertEqual(issue.bodyRange, span)
+    XCTAssertEqual(PublishReadinessTarget.preflight(issue), .body(query: nil, range: span))
+    let summary = DraftPreflightSummary(
+      draftID: draft.id, draftTitle: draft.title, markdownPath: "", issues: findings)
+    XCTAssertTrue(summary.isPassing)
+    XCTAssertEqual(summary.optimizationCount, 1)
+    XCTAssertTrue(EditorialPreflight.issues(in: prefix + "过渡\n\n" + paragraph).isEmpty)
+    XCTAssertTrue(EditorialPreflight.issues(in: prefix + paragraph + "!").isEmpty)
+  }
+}

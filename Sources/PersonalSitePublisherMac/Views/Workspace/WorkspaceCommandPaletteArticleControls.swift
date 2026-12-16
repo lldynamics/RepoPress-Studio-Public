@@ -39,6 +39,7 @@ struct WorkspaceCommandPaletteArticleControls: View {
         .accessibilityLabel("文章范围")
         .accessibilityIdentifier("workspace-command-palette-article-scope")
 
+        fieldFiltersMenu
         savedQueriesMenu
         Spacer(minLength: 8)
         Button(action: onBatchReplace) {
@@ -101,6 +102,44 @@ struct WorkspaceCommandPaletteArticleControls: View {
   private func appendSyntaxToken(_ token: String) {
     query = Self.appendingSyntaxToken(token, to: query)
     onRefocusSearch?()
+  }
+
+  private var fieldFiltersMenu: some View {
+    Menu {
+      fieldButtons(excluding: false)
+      Divider()
+      Button {
+        appendSyntaxToken("-")
+      } label: {
+        Label("排除关键词", systemImage: "minus.circle")
+      }
+      Menu("按字段排除") {
+        fieldButtons(excluding: true)
+      }
+    } label: {
+      Label("筛选条件", systemImage: "line.3.horizontal.decrease.circle")
+    }
+    .menuStyle(.borderlessButton)
+    .fixedSize()
+    .help("用双引号搜索完整短语，在条件前加减号可排除匹配。")
+    .accessibilityLabel("筛选条件")
+    .accessibilityIdentifier("workspace-command-palette-article-filters")
+  }
+
+  private func fieldButtons(excluding: Bool) -> some View {
+    ForEach(DraftFullTextSearchField.allCases, id: \.self) { field in
+      let token = (excluding ? "-" : "") + field.queryPrefix
+      Button {
+        appendSyntaxToken(token)
+      } label: {
+        Label {
+          Text(verbatim: field.localizedDisplayName + "  " + token)
+        } icon: {
+          Image(systemName: field.systemImage)
+        }
+      }
+      .accessibilityIdentifier("command-palette-filter-\(token)")
+    }
   }
 
   private var savedQueriesMenu: some View {

@@ -2,7 +2,18 @@ import AppKit
 import PublishingMarkdownCore
 
 struct MarkdownSourceLineIndex {
+  // Keep the original array shared across edits. A bounded, local replacement
+  // and one displacement for the suffix avoid shifting every subsequent line.
   private let offsets: [Int]
+  private var replaced: Range<Int>?
+  private var localOffsets: [Int] = []
+  private var suffixDelta = 0
+  private var length: Int
+  private(set) var lastScannedUTF16Count: Int
+
+  private var lineCount: Int {
+    offsets.count - (replaced?.count ?? 0) + localOffsets.count
+  }
 
   init(_ text: String) {
     let source = text as NSString
@@ -18,14 +29,62 @@ struct MarkdownSourceLineIndex {
       offsets.append(searchLocation)
     }
     self.offsets = offsets
+    length = source.length
+    lastScannedUTF16Count = source.length
+  }
+
+  private func offset(at index: Int) -> Int {
+    guard let replaced, index >= replaced.lowerBound else { return offsets[index] }
+    let localIndex = index - replaced.lowerBound
+    if localIndex < localOffsets.count { return localOffsets[localIndex] }
+    return offsets[replaced.upperBound + localIndex - localOffsets.count] + suffixDelta
+  }
+
+  /// Called only for an edit already validated against the previous body.
+  /// Large pastes or distant edits fall back to a lazy rebuild on the next scroll.
+  func applying(_ range: NSRange, in updatedBody: String) -> Self? {
+    guard range.location >= 0, range.location <= length,
+      range.length >= 0, range.length <= length - range.location
+    else { return nil }
+    let source = updatedBody as NSString
+    let insertedLength = source.length - (length - range.length)
+    guard (0...4096).contains(insertedLength) else { return nil }
+
+    // A line starts immediately *after* LF, so a replacement removes line
+    // starts in (location, end], preserving the line at the insertion point.
+    let first = sourceLine(atUTF16Offset: range.location)
+    let end = sourceLine(atUTF16Offset: NSMaxRange(range))
+    let previousStart = replaced?.lowerBound ?? first
+    let start = min(previousStart, first)
+    let stop = max(previousStart + localOffsets.count, end)
+    let retainedCount = (first - start) + (stop - end)
+    let localLimit = 128
+    guard retainedCount <= localLimit else { return nil }
+
+    var updated = (start..<first).map { offset(at: $0) }
+    let delta = insertedLength - range.length
+    for location in range.location..<(range.location + insertedLength)
+    where source.character(at: location) == 0x0A {
+      guard updated.count + (stop - end) < localLimit else { return nil }
+      updated.append(location + 1)
+    }
+    for index in end..<stop { updated.append(offset(at: index) + delta) }
+
+    var result = self
+    result.replaced = start..<(stop - localOffsets.count + (replaced?.count ?? 0))
+    result.localOffsets = updated
+    result.suffixDelta += delta
+    result.length = source.length
+    result.lastScannedUTF16Count = insertedLength
+    return result
   }
 
   func sourceLine(atUTF16Offset bodyLocation: Int) -> Int {
     var lowerBound = 0
-    var upperBound = offsets.count
+    var upperBound = lineCount
     while lowerBound < upperBound {
       let middle = (lowerBound + upperBound) / 2
-      if offsets[middle] <= bodyLocation {
+      if offset(at: middle) <= bodyLocation {
         lowerBound = middle + 1
       } else {
         upperBound = middle
@@ -35,8 +94,8 @@ struct MarkdownSourceLineIndex {
   }
 
   func utf16Offset(forSourceLine sourceLine: Int) -> Int {
-    let lineIndex = min(max(sourceLine - 1, 0), offsets.count - 1)
-    return offsets[lineIndex]
+    let lineIndex = min(max(sourceLine, 1), lineCount) - 1
+    return offset(at: lineIndex)
   }
 }
 
@@ -137,7 +196,7 @@ extension MacMarkdownTextView.Coordinator {
     let caret = textView.selectedRange().location
     if let textStorage = textView.textStorage,
       caret > 0, caret <= textStorage.length,
-      (textStorage.string as NSString).character(at: caret - 1) != 0x0A,
+      textStorage.mutableString.character(at: caret - 1) != 0x0A,
       !collapsedSyntaxMarkerRanges.contains(where: { NSLocationInRange(caret - 1, $0) }),
       !activeFoldedDocumentRanges.contains(where: { NSLocationInRange(caret - 1, $0) })
     {
@@ -232,9 +291,9 @@ extension MacMarkdownTextView.Coordinator {
         self.publishContextualAnchor(in: textView)
       }
     )
-    // A new text inset moves every glyph horizontally; cached marker,
-    // attachment-card and highlight frames must be derived again.
-    (scrollView as? MarkdownEditorScrollView)?.onTextContainerInsetChange = {
+    // A sidebar can change line width without changing the inset or visible source range.
+    // Recompute cached card and marker frames after the new column has settled.
+    (scrollView as? MarkdownEditorScrollView)?.onTextColumnReflow = {
       [weak self] in
       guard let self, let textView = self.textView else { return }
       self.repaintVisibleSyntaxViewport(in: textView, reason: .appearance)
@@ -249,7 +308,7 @@ extension MacMarkdownTextView.Coordinator {
 
   func publishContextualAnchor(in textView: NSTextView) {
     let documentSelection = textView.selectedRange()
-    let documentLength = (textView.string as NSString).length
+    let documentLength = MarkdownTextKit2RangeAdapter.documentLength(in: textView)
     let bodyLength = (bodyMarkdown as NSString).length
     guard
       let geometryRange = MarkdownTextKit2RangeAdapter.visibleGeometryRange(
@@ -372,7 +431,7 @@ extension MacMarkdownTextView.Coordinator {
   private func scroll(toSourceLine sourceLine: Int, in scrollView: NSScrollView) -> Bool {
     guard let textView = scrollView.documentView as? NSTextView else { return false }
     let bodyLocation = sourceLineIndex.utf16Offset(forSourceLine: sourceLine)
-    let documentLength = (textView.string as NSString).length
+    let documentLength = MarkdownTextKit2RangeAdapter.documentLength(in: textView)
     let characterLocation = min(
       max(0, bodyUTF16Offset + bodyLocation),
       documentLength

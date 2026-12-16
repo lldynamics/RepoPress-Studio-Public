@@ -58,8 +58,9 @@ final class WorkspacePublishSession: ObservableObject {
     let message: String
     let status: PublishActionMessageStatus
     let recordID: UUID?
-    /// A failed Git step may have left a local commit that still needs a push.
+    /// Offer a read-only check only for an existing commit with unconfirmed push status.
     let offersPushRetry: Bool
+    var diagnosis: PublishFailureDiagnosis? = nil
   }
 
   enum Phase: Equatable {
@@ -302,13 +303,11 @@ final class WorkspacePublishSession: ObservableObject {
     case .blocked(let draftID, let issues):
       return .blockers(Blockers(draftID: draftID, title: title, issues: issues))
     case .unavailable(let message):
-      let status = store.publishDrawerFeedback.flatMap {
-        $0.message == message ? $0.status : nil
-      }
+      let feedback = store.publishDrawerFeedback.flatMap { $0.message == message ? $0 : nil }
       return .outcome(
         Outcome(
-          message: message, status: status ?? .warning, recordID: nil,
-          offersPushRetry: false))
+          message: message, status: feedback?.status ?? .warning, recordID: nil,
+          offersPushRetry: false, diagnosis: feedback?.diagnosis))
     }
   }
 
@@ -328,12 +327,13 @@ final class WorkspacePublishSession: ObservableObject {
       status: .success, recordID: recordID, offersPushRetry: false)
   }
 
-  private static func storeOutcome(_ store: WorkbenchStore, fallback: String) -> Outcome {
+  static func storeOutcome(_ store: WorkbenchStore, fallback: String) -> Outcome {
     let feedback = store.publishDrawerFeedback
     let status = feedback?.status ?? .warning
     return Outcome(
       message: feedback?.message ?? fallback, status: status, recordID: nil,
-      offersPushRetry: status == .failure || status == .warning)
+      offersPushRetry: feedback?.source == .gitOperation && feedback?.diagnosis == .verifyPush,
+      diagnosis: feedback?.diagnosis)
   }
 
   private static func failure(_ message: String) -> Outcome {

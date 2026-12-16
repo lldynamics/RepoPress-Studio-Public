@@ -59,9 +59,9 @@ extension WorkbenchStore {
       // Capture editor changes accepted while the ledger was draining as well.
       flushDraftBodyEditorBuffers()
       _ = flushPendingSiteDraftFileWrites(retryKnownFailures: false)
-      try persistLocalRecoverySnapshot()
+      let savedSnapshot = try persistLocalRecoverySnapshot()
       safeTerminationProof = WorkbenchSafeTerminationProof(
-        snapshot: persistenceStore.persistence.snapshot(from: self),
+        snapshot: savedSnapshot,
         recoveryRecords: Set(draftRecoveryRecords.values), ledger: ledger,
         requiresPrimarySnapshot: true)
       let count = currentSiteDraftFileSaveFailures.count
@@ -95,7 +95,8 @@ extension WorkbenchStore {
   /// Force a complete snapshot even if only the pending-project list changed.
   /// Read the primary file directly: falling back to yesterday's good snapshot
   /// cannot establish that the current editor contents were saved.
-  func persistLocalRecoverySnapshot() throws {
+  @discardableResult
+  func persistLocalRecoverySnapshot() throws -> WorkbenchSnapshot {
     guard !persistenceStore.isRecoveryWriteProtected else {
       throw ProjectSaveRecoveryError.message(CoreL10n.text("工作台处于恢复保护状态，请另存恢复包。"))
     }
@@ -112,13 +113,16 @@ extension WorkbenchStore {
       throw ProjectSaveRecoveryError.message(
         draftRecoveryJournalErrorMessage ?? CoreL10n.text("草稿恢复记录未能保存。"))
     }
+    return snapshot
   }
 
   /// UUID-keyed dictionaries encode as alternating key/value arrays; rebuilding
   /// a snapshot can change that order without changing any saved state. Compare
   /// decoded values, using the same date precision as the persistence codec.
   private func savedSnapshotMatches(_ snapshot: WorkbenchSnapshot) throws -> Bool {
-    let expectedData = try JSONEncoder.workbench.encode(snapshot)
+    let encoder = JSONEncoder.workbench
+    encoder.outputFormatting = [.withoutEscapingSlashes]
+    let expectedData = try encoder.encode(snapshot)
     let expected = try JSONDecoder.workbench.decode(WorkbenchSnapshot.self, from: expectedData)
     let actual = try persistenceStore.persistence.loadPrimarySnapshot()
     return actual == expected

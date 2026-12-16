@@ -1,5 +1,6 @@
 import AppKit
 import Network
+import PublishingDomainContracts
 import PublishingPreviewCore
 import WebKit
 import XCTest
@@ -22,6 +23,213 @@ extension WKWebView {
 
 @MainActor
 final class BrowserWorkbenchPreviewTests: XCTestCase {
+  func testConcurrentEditsCanBePreviewedAndOnlySaveAgainstTheReviewedVersion() async throws {
+    let suite = "BrowserMerge." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let server = BrowserWorkbenchServer(defaults: defaults)
+    var latest = [
+      "id": "article", "version": "v1", "title": "Notes", "body": "Opening\nMiddle\nEnd",
+      "summary": "",
+    ]
+    var attempts: [String] = []
+    try await server.start(remoteOrigin: nil) { path, payload in
+      if path == "/api/list" { return ["drafts": [latest]] }
+      if path == "/api/save" {
+        let version = try XCTUnwrap(payload["version"] as? String)
+        attempts.append(version)
+        guard version == latest["version"] else {
+          throw BrowserWorkbenchFailure(status: 409, message: "Version changed")
+        }
+        for field in ["body", "title", "summary"] {
+          latest[field] = try XCTUnwrap(payload[field] as? String)
+        }
+        latest["version"] = version == "v2" ? "v3" : "v6"
+      }
+      return latest
+    }
+    defer { server.stop() }
+    let config = WKWebViewConfiguration()
+    config.websiteDataStore = .nonPersistent()
+    let page = WKWebView(frame: CGRect(x: 0, y: 0, width: 900, height: 800), configuration: config)
+    let window = NSWindow(
+      contentRect: page.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    window.contentView = page
+    window.setFrameOrigin(NSPoint(x: -1800, y: 0))
+    window.orderFront(nil)
+    defer { window.orderOut(nil) }
+    page.load(URLRequest(url: try server.localPairingURL()))
+    try await page.waitForWorkbench(
+      "!!document.querySelector('#drafts button') && !document.getElementById('refresh').disabled")
+    _ = try await page.evaluateJavaScript(
+      """
+      const el = id => document.getElementById(id);
+      const enter = (id, value) => {
+        el(id).value = value;
+        el(id).dispatchEvent(new Event('input', {bubbles:true}));
+      };
+      document.querySelector('#drafts button').click()
+      """)
+    try await page.waitForWorkbench(
+      "el('body').value.startsWith('Opening') && !el('body').disabled")
+    latest["version"] = "v2"
+    latest["title"] = "Phone title"
+    latest["body"] = "Opening\nMiddle\nPhone ending"
+    _ = try await page.evaluateJavaScript(
+      #"""
+      enter('body', 'Browser opening\nMiddle\nEnd');
+      enter('edit-summary', 'Local summary');
+      el('save').click()
+      """#)
+    try await page.waitForWorkbench(
+      "!el('conflict').hidden && !el('preview-merge').hidden && !el('preview-merge').disabled")
+    _ = try await page.evaluateJavaScript("el('preview-merge').click()")
+    try await page.waitForWorkbench(
+      "el('merge-dialog').open && el('merge-result').textContent.includes('Browser opening')"
+        + " && el('merge-result').textContent.includes('Local summary')")
+    _ = try await page.evaluateJavaScript("el('merge-cancel').click()")
+    try await page.waitForWorkbench(
+      "!el('merge-dialog').open && !el('conflict').hidden && el('body').value.endsWith('End')"
+        + " && el('merge-result').textContent === ''")
+    _ = try await page.evaluateJavaScript("el('preview-merge').click(); el('merge-apply').click()")
+    try await page.waitForWorkbench(
+      #"el('body').value === 'Browser opening\nMiddle\nPhone ending' && el('conflict').hidden"#
+        + " && el('edit-title').value === 'Phone title' && !el('save').disabled")
+    XCTAssertEqual(attempts, ["v1"])
+    _ = try await page.evaluateJavaScript("el('save').click()")
+    try await page.waitForWorkbench(
+      "el('save').disabled && !el('refresh').disabled && el('conflict').hidden")
+    XCTAssertEqual(attempts, ["v1", "v2"])
+    XCTAssertEqual(latest["body"], "Browser opening\nMiddle\nPhone ending")
+    XCTAssertEqual(latest["title"], "Phone title")
+    XCTAssertEqual(latest["summary"], "Local summary")
+
+    _ = try await page.evaluateJavaScript(
+      #"window.dispatchEvent(new Event('offline')); enter('body', 'Offline\nMiddle\nPhone ending')"#
+    )
+    latest["version"] = "v4"
+    latest["body"] = "Browser opening\nMiddle\nNew ending"
+    _ = try await page.evaluateJavaScript("window.dispatchEvent(new Event('online'))")
+    try await page.waitForWorkbench("el('copy-dialog').open && !el('copy-merge').hidden")
+    _ = try await page.evaluateJavaScript("el('copy-merge').click(); el('merge-apply').click()")
+    try await page.waitForWorkbench(
+      #"el('body').value === 'Offline\nMiddle\nNew ending' && !el('copy-dialog').open"#
+        + " && !el('save').disabled && !el('merge-dialog').open")
+    XCTAssertEqual(attempts, ["v1", "v2"])
+
+    // Another device changes both ends and the title before this copy is saved.
+    latest["version"] = "v5"
+    latest["body"] = "Phone opening\nMiddle\nPhone final"
+    latest["title"] = "Phone final title"
+    _ = try await page.evaluateJavaScript(
+      #"""
+      enter('body', 'Offline\nMiddle\nBrowser final');
+      enter('edit-title', 'Browser final title');
+      el('save').click()
+      """#)
+    try await page.waitForWorkbench(
+      "!el('conflict').hidden && !el('preview-merge').hidden && !el('preview-merge').disabled")
+    _ = try await page.evaluateJavaScript("el('preview-merge').click()")
+    try await page.waitForWorkbench(
+      "el('merge-dialog').open && !el('merge-choice').hidden && el('merge-apply').hidden"
+        + " && el('merge-base-text').textContent === 'Browser opening'"
+        + " && !el('merge-mine').checked && !el('merge-latest').checked")
+    _ = try await page.evaluateJavaScript(
+      "el('merge-mine').click(); el('merge-next').click(); el('merge-latest').click()")
+    try await page.waitForWorkbench(
+      "el('merge-apply').hidden && el('merge-latest-text').textContent === 'Phone final'")
+    _ = try await page.evaluateJavaScript(
+      "el('merge-next').click(); el('merge-mine').click(); el('merge-prev').click()")
+    try await page.waitForWorkbench(
+      "!el('merge-apply').hidden && el('merge-latest').checked"
+        + " && el('merge-result').textContent.includes('Browser final title')")
+    _ = try await page.evaluateJavaScript("el('merge-custom').click()")
+    try await page.waitForWorkbench(
+      "!el('merge-custom-text').hidden && el('merge-custom-text').value === 'Phone final'")
+    _ = try await page.evaluateJavaScript(
+      """
+      enter('merge-custom-text', '临时文字');
+      el('merge-next').click()
+      """)
+    try await page.waitForWorkbench(
+      "el('merge-manual').hidden && el('merge-custom-text').value === ''")
+    _ = try await page.evaluateJavaScript("el('merge-prev').click()")
+    try await page.waitForWorkbench(
+      "el('merge-custom').checked && el('merge-custom-text').value === '临时文字'")
+    _ = try await page.evaluateJavaScript("el('merge-cancel').click()")
+    try await page.waitForWorkbench(
+      "!el('merge-dialog').open && el('merge-base-text').textContent === ''"
+        + " && el('merge-custom-text').value === '' && !el('merge-custom').checked"
+        + " && el('body').value.endsWith('Browser final')")
+    _ = try await page.evaluateJavaScript("el('preview-merge').click()")
+    try await page.waitForWorkbench(
+      "el('merge-apply').hidden && !el('merge-mine').checked && el('merge-prev').disabled")
+    _ = try await page.evaluateJavaScript(
+      """
+      el('merge-mine').click(); el('merge-next').click();
+      el('merge-latest').click(); el('merge-next').click();
+      el('merge-mine').click(); el('merge-apply').click()
+      """)
+    try await page.waitForWorkbench(
+      #"el('body').value === 'Offline\nMiddle\nPhone final' && el('conflict').hidden"#
+        + " && el('edit-title').value === 'Browser final title' && !el('save').disabled")
+    XCTAssertEqual(attempts, ["v1", "v2", "v4"])
+    _ = try await page.evaluateJavaScript("el('save').click()")
+    try await page.waitForWorkbench(
+      "el('save').disabled && !el('refresh').disabled && el('conflict').hidden")
+    XCTAssertEqual(attempts, ["v1", "v2", "v4", "v5"])
+    XCTAssertEqual(latest["body"], "Offline\nMiddle\nPhone final")
+    XCTAssertEqual(latest["title"], "Browser final title")
+
+    _ = try await page.evaluateJavaScript(
+      #"window.dispatchEvent(new Event('offline')); enter('body', 'Mine\nMiddle\nDelete me')"#
+    )
+    latest["version"] = "v7"
+    latest["body"] = "Theirs\nMiddle\nOther last line"
+    try await exerciseManualMerge(in: page)
+    XCTAssertEqual(attempts, ["v1", "v2", "v4", "v5"])
+    // A fresh conflict after the preview must preserve the hand-edited text.
+    latest["version"] = "v8"
+    latest["body"] = "Newer remote text"
+    _ = try await page.evaluateJavaScript("el('save').click()")
+    try await page.waitForWorkbench(
+      #"!el('conflict').hidden && el('body').value === '手动 🍎\n第二行\nMiddle'"#)
+    XCTAssertEqual(attempts, ["v1", "v2", "v4", "v5", "v7"])
+    XCTAssertEqual(latest["body"], "Newer remote text")
+  }
+
+  private func exerciseManualMerge(in page: WKWebView) async throws {
+    _ = try await page.evaluateJavaScript("window.dispatchEvent(new Event('online'))")
+    try await page.waitForWorkbench("el('copy-dialog').open && !el('copy-merge').hidden")
+    _ = try await page.evaluateJavaScript("el('copy-merge').click(); el('merge-custom').click()")
+    try await page.waitForWorkbench(
+      "el('merge-dialog').open && el('merge-custom-text').value === 'Mine'")
+    _ = try await page.evaluateJavaScript(
+      #"""
+      enter('merge-custom-text', '手动 🍎\n第二行');
+      el('merge-latest').click(); el('merge-custom').click();
+      el('merge-next').click(); el('merge-custom').click();
+      enter('merge-custom-text', '');
+      """#)
+    try await page.waitForWorkbench(
+      "!el('merge-apply').hidden && el('merge-result').textContent.includes('手动 🍎')"
+        + " && !el('merge-result').textContent.includes('Other last line')")
+    _ = try await page.evaluateJavaScript(
+      """
+      enter('merge-custom-text', '文'.repeat(350000));
+      el('merge-apply').click()
+      """)
+    try await page.waitForWorkbench(
+      "el('merge-dialog').open && el('merge-apply').hidden && el('merge-columns').hidden"
+        + " && el('merge-summary').textContent.includes('1 MiB')")
+    _ = try await page.evaluateJavaScript("enter('merge-custom-text', '')")
+    try await page.waitForWorkbench("!el('merge-apply').hidden")
+    _ = try await page.evaluateJavaScript("el('merge-apply').click()")
+    try await page.waitForWorkbench(
+      #"el('body').value === '手动 🍎\n第二行\nMiddle' && !el('copy-dialog').open"#
+        + " && !el('save').disabled && !el('merge-dialog').open")
+  }
+
   func testPairedDeviceCanBeNamedAndRetainsItsNameWhenPairedAgain() async throws {
     let server = BrowserWorkbenchServer()
     try await server.start(remoteOrigin: nil) { path, _ in
@@ -120,7 +328,10 @@ final class BrowserWorkbenchPreviewTests: XCTestCase {
       "const el = id => document.getElementById(id); document.querySelector('#drafts button').click()"
     )
     try await page.waitForWorkbench(
-      "el('body').value === 'Original' && !el('project-save-state').hidden")
+      """
+      el('body').value === 'Original' && !el('project-save-state').hidden &&
+      el('save-state').textContent === 'Workspace saved, project file pending'
+      """)
     _ = try await page.evaluateJavaScript(
       """
       window.dispatchEvent(new Event('offline'));
@@ -146,8 +357,10 @@ final class BrowserWorkbenchPreviewTests: XCTestCase {
     XCTAssertEqual(writes, 0)
     _ = try await page.evaluateJavaScript("el('save').click()")
     try await page.waitForWorkbench(
-      "!el('article-history').disabled && el('save-state').textContent === ui('当前为 Mac 已保存版本') && !el('project-save-state').hidden"
-    )
+      """
+      !el('article-history').disabled && !el('project-save-state').hidden &&
+      el('save-state').textContent === 'Workspace saved, project file pending'
+      """)
     XCTAssertEqual(writes, 1)
     XCTAssertEqual(macBody, "Recovered text")
   }

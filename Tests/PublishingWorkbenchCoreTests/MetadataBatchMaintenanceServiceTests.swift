@@ -50,6 +50,93 @@ final class MetadataBatchMaintenanceServiceTests: XCTestCase {
     )
   }
 
+  func testFillEmptyRequiresAnEntirelyBlankFieldAndAnActualValue() {
+    let fill = MetadataBatchMaintenanceOperation.fillEmpty(" Swift，swift, Café\nCafe ")
+    XCTAssertEqual(service.applying(fill, to: []), ["Swift", "Café"])
+    XCTAssertEqual(service.applying(fill, to: [" ", "\n"]), ["Swift", "Café"])
+    let populated = ["", "已有", "Swift", "swift"]
+    XCTAssertEqual(service.applying(fill, to: populated), populated)
+    XCTAssertEqual(service.applying(.fillEmpty(", ，\n"), to: [" "]), [" "])
+    XCTAssertEqual(service.applying(.add("swift"), to: populated), populated)
+    XCTAssertEqual(
+      service.applying(.rename(source: "无", destination: "新"), to: populated), populated)
+    XCTAssertEqual(
+      service.applying(.rename(source: "已有", destination: "新"), to: populated),
+      ["", "新", "Swift", "swift"])
+  }
+
+  func testRefreshingPreviewDoesNotOptInDeselectedOrNewlyEligibleArticles() {
+    let profile = UUID()
+    let first = ArticleDraft(siteProfileID: profile, title: "A")
+    let second = ArticleDraft(siteProfileID: profile, title: "B")
+    var third = ArticleDraft(siteProfileID: profile, title: "C", tags: ["已有"])
+    let initial = service.plan(
+      drafts: [first, second, third], field: .tags, operation: .fillEmpty("Swift"))
+    XCTAssertEqual(initial.selection(refreshing: nil, selectedDraftIDs: []), [first.id, second.id])
+    third.tags = []
+    let refreshed = service.plan(
+      drafts: [first, second, third], field: .tags, operation: .fillEmpty("Swift"))
+    XCTAssertEqual(
+      refreshed.selection(refreshing: initial, selectedDraftIDs: [first.id]), [first.id])
+    XCTAssertTrue(refreshed.selection(refreshing: initial, selectedDraftIDs: []).isEmpty)
+  }
+
+  func testFillEmptyWritesOnlyChosenChangesAndRetainsAnOriginalForEach() throws {
+    let store = try TestWorkbenchFactory.makeStore()
+    let first = ArticleDraft(
+      siteProfileID: store.activeProfileID, title: "A", tags: ["保留"], bodyMarkdown: "正文")
+    let second = ArticleDraft(siteProfileID: store.activeProfileID, title: "B")
+    let third = ArticleDraft(siteProfileID: store.activeProfileID, title: "C", categories: ["已有"])
+    store.setDrafts([first, second, third])
+    let plan = service.plan(
+      drafts: store.drafts, field: .categories, operation: .fillEmpty("专题，速记"))
+    XCTAssertEqual(Set(plan.applicablePreviews.map(\.documentID)), [first.id, second.id])
+    XCTAssertEqual(
+      store.applyMetadataBatchMaintenance(plan, selectedDraftIDs: [first.id, third.id]),
+      .applied(changedCount: 1, versionCount: 1))
+    let saved = try XCTUnwrap(store.draft(for: first.id))
+    XCTAssertEqual(saved.categories, ["专题", "速记"])
+    XCTAssertEqual(saved.tags, first.tags)
+    XCTAssertEqual(saved.bodyMarkdown, first.bodyMarkdown)
+    XCTAssertEqual(store.draft(for: second.id)?.categories, [])
+    XCTAssertEqual(store.draft(for: third.id)?.categories, ["已有"])
+    XCTAssertEqual(BatchRecoveryCoverage.count(drafts: [first], versions: store.draftVersions), 1)
+    XCTAssertEqual(store.reviewMetadataBatch(plan).conflicts, [first.id])
+    let versions = store.draftVersions
+    XCTAssertEqual(
+      store.applyMetadataBatchMaintenance(plan, selectedDraftIDs: [first.id, second.id]),
+      .conflicts([first.id]))
+    XCTAssertEqual(store.draftVersions, versions)
+    XCTAssertEqual(store.draft(for: second.id)?.categories, [])
+  }
+
+  func testMaskedOrOffSiteDraftCannotBeUpdatedFromAnOldPreview() throws {
+    let store = try TestWorkbenchFactory.makeStore()
+    let site = store.activeProfileID
+    let hidden = ArticleDraft(siteProfileID: site, title: "Hidden", visibility: .private)
+    var local = ArticleDraft(siteProfileID: site, title: "Local")
+    local.assignToGeneralDraft()
+    let visible = ArticleDraft(siteProfileID: site, title: "Visible")
+    store.setDrafts([hidden, visible, local])
+    let ids = Set(store.drafts.map(\.id))
+    store.updatePrivacySettings(.init(masksPrivateContent: false))
+    let plan = service.plan(
+      drafts: store.metadataBatchCandidates(in: ids), field: .tags, operation: .fillEmpty("Swift"))
+    XCTAssertEqual(Set(plan.applicablePreviews.map(\.documentID)), ids)
+    store.updatePrivacySettings(.init(masksPrivateContent: true))
+    XCTAssertEqual(Set(store.metadataBatchCandidates(in: ids).map(\.id)), [visible.id, local.id])
+    XCTAssertEqual(store.reviewMetadataBatch(plan).unavailable, [hidden.id])
+    XCTAssertEqual(
+      store.applyMetadataBatchMaintenance(plan, selectedDraftIDs: ids), .unavailable([hidden.id]))
+    XCTAssertEqual(store.draft(for: visible.id)?.tags, [])
+    XCTAssertEqual(store.draft(for: hidden.id)?.tags, [])
+    _ = store.createProfile(named: "Other")
+    XCTAssertEqual(store.metadataBatchCandidates(in: ids).map(\.id), [local.id])
+    XCTAssertEqual(
+      store.applyMetadataBatchMaintenance(plan, selectedDraftIDs: [visible.id]),
+      .unavailable([visible.id]))
+  }
+
   func testPlanCapturesOnlyRequestedField() {
     let draft = ArticleDraft(
       siteProfileID: UUID(),

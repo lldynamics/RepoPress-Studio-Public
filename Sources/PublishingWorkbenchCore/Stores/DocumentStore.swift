@@ -34,11 +34,16 @@ public final class DocumentStore: ObservableObject {
   }
 
   public func draft(for draftID: UUID) -> ArticleDraft? {
+    guard let index = draftIndex(for: draftID) else { return nil }
+    return drafts[index]
+  }
+
+  func draftIndex(for draftID: UUID) -> Int? {
     guard let index = draftIndexByID[draftID],
       drafts.indices.contains(index),
       drafts[index].id == draftID
     else { return nil }
-    return drafts[index]
+    return index
   }
 
   private func rebuildDraftIndex() {

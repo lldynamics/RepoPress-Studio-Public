@@ -521,16 +521,6 @@ extension KnowledgeLibraryService {
     }
   }
 
-  @available(*, deprecated, message: "请使用 setAllowsRemoteAIUse")
-  public func setAllowsAIUse(_ allowsAIUse: Bool, documentID: UUID) throws {
-    try setAllowsRemoteAIUse(allowsAIUse, documentID: documentID)
-  }
-
-  @available(*, deprecated, message: "请使用 setAllowsRemoteAIUse")
-  public func setAllowsAIUse(_ allowsAIUse: Bool, documentIDs: Set<UUID>) throws {
-    try setAllowsRemoteAIUse(allowsAIUse, documentIDs: documentIDs)
-  }
-
   @discardableResult
   public func saveAnnotation(
     _ annotation: KnowledgeAnnotation, requiringCurrentRevision: Bool = false

@@ -50,6 +50,15 @@ enum MarkdownFrontMatterFoldSelection {
 
 @MainActor
 enum MarkdownFrontMatterFoldGeometry {
+  static func prefix(at bodyOffset: Int, in textView: NSTextView) -> String? {
+    guard bodyOffset > 0 else { return nil }
+    // Read just the prefix from the live storage. Retain only its immutable
+    // value so a same-length metadata edit still invalidates the geometry.
+    let source = (textView.textStorage?.mutableString as NSString?) ?? (textView.string as NSString)
+    guard bodyOffset <= source.length else { return nil }
+    return source.substring(to: bodyOffset)
+  }
+
   static func bodyOrigin(at bodyOffset: Int, in textView: NSTextView) -> CGFloat? {
     guard let manager = textView.textLayoutManager,
       let range = MarkdownTextKit2RangeAdapter.textRange(

@@ -39,8 +39,7 @@ final class RepositoryEndpointTests: XCTestCase {
     ]
     for character in characters {
       let path = "repos/\(character)/contents"
-      XCTAssertThrowsError(try RepositoryEndpoint.github.url(path: path), path.debugDescription) {
-        error in
+      XCTAssertThrowsError(try RepositoryEndpoint.github.url(path: path), path.debugDescription) { error in
         XCTAssertEqual(error as? RepositoryEndpointError, .invalidURL, path.debugDescription)
       }
     }

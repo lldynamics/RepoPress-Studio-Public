@@ -376,15 +376,26 @@ public struct ArticleDraft: Identifiable, Codable, Hashable, Sendable {
   }
 
   public mutating func normalizeLegacyScope() {
-    if scopeStorage == nil {
-      scopeStorage = .site(siteProfileID)
+    if scopeStorage == nil { scopeStorage = .site(siteProfileID) }
+  }
+
+  /// Keep the preloaded array's storage until a legacy record actually needs migration.
+  static func normalizingLegacyScopes(in drafts: [ArticleDraft]) -> [ArticleDraft] {
+    var result = drafts
+    for index in drafts.indices where drafts[index].scopeStorage == nil {
+      result[index].normalizeLegacyScope()
     }
+    return result
   }
 
   /// Migrates pre-binding snapshots and invalidates a revision that belongs to another
   /// repository or branch. Local project placement is retained, but remote CAS evidence is
   /// cleared until the new target is verified.
   public mutating func normalizeRepositoryBinding(for profile: SiteProfile) {
+    normalizeBinding(for: profile, identity: DraftRepositoryIdentity(profile: profile))
+  }
+
+  mutating func normalizeBinding(for profile: SiteProfile, identity: DraftRepositoryIdentity) {
     if profile.preservedZolaLeafBundlePath(for: self) == nil {
       preservesZolaLeafBundlePath = nil
     }
@@ -395,7 +406,6 @@ public struct ArticleDraft: Identifiable, Codable, Hashable, Sendable {
       return
     }
 
-    let identity = DraftRepositoryIdentity(profile: profile)
     if var binding = repositoryBinding {
       if let boundIdentity = binding.identity, boundIdentity != identity {
         binding = DraftRepositoryBinding(
@@ -537,6 +547,17 @@ public struct ArticleDraft: Identifiable, Codable, Hashable, Sendable {
     repositorySHA = nil
     repositoryImportFingerprint = nil
     repositoryBinding = nil
+  }
+
+  /// Native editor bindings submit metadata snapshots. The body and its
+  /// derived count may have moved on without advancing the metadata revision.
+  mutating func preserveEditorBodyState(from current: ArticleDraft) {
+    bodyMarkdown = current.bodyMarkdown
+    wordCountStorage = current.wordCountStorage
+    wordCountNeedsRefreshStorage = current.wordCountNeedsRefreshStorage
+    writingActivity = current.writingActivity
+    updatedAt = current.updatedAt
+    metadataUpdatedAtStorage = current.metadataUpdatedAtStorage
   }
 
   /// Editor bindings own content and workflow fields, never file concurrency state.

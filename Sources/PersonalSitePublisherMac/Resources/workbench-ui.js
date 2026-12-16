@@ -31,6 +31,275 @@
     listEl.replaceChildren(...rows);
   }
 
+  function renderWritingTabs(nav, items, actions, ui) {
+    const focus = nav.contains(document.activeElement) ? document.activeElement : null;
+    const focusID = focus?.closest('[data-article]')?.dataset.article;
+    const previousOffset = nav.scrollLeft;
+    const previousID = nav.querySelector('[aria-current]')?.parentElement.dataset.article;
+    nav.hidden = !items.length || (items.length === 1 && items[0].active && !items[0].pinned);
+    let dragged;
+    const chips = items.map((item, index) => {
+      const chip = document.createElement('span');
+      chip.className = 'writing-tab';
+      chip.dataset.article = item.id;
+      chip.draggable = true;
+      chip.dataset.dirty = String(item.dirty);
+      chip.addEventListener('dragstart', event => {
+        dragged = item;
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData('application/x-repopress-tab', item.id);
+      });
+      chip.addEventListener('dragover', event => {
+        if (!dragged || dragged === item || dragged.pinned !== item.pinned) return;
+        event.preventDefault();
+        chip.classList.add('drop-target');
+      });
+      chip.addEventListener('dragleave', () => chip.classList.remove('drop-target'));
+      chip.addEventListener('dragend', () => {
+        dragged = null;
+        nav.querySelectorAll('.drop-target').forEach(node => node.classList.remove('drop-target'));
+      });
+      chip.addEventListener('drop', event => {
+        if (!dragged || dragged.pinned !== item.pinned) return;
+        event.preventDefault();
+        actions.move(dragged.id, item.id);
+      });
+      const select = document.createElement('button');
+      select.type = 'button';
+      select.className = 'pinned-tab';
+      select.title = item.dirty ? item.title + ' · ' + ui('有未保存修改') : item.title;
+      select.textContent = item.title;
+      if (item.active) select.setAttribute('aria-current', 'page');
+      if (item.pinned) select.setAttribute('aria-label', ui('已固定') + ' · ' + item.title);
+      select.onclick = () => actions.select(item.id);
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.className = 'tab-close';
+      close.title = item.pinned ? ui('取消固定') : ui('关闭标签页');
+      close.setAttribute('aria-label', close.title + ' · ' + item.title);
+      if (item.pinned) close.textContent = ui('已固定');
+      else close.append(document.querySelector('#outlineClose svg').cloneNode(true));
+      close.onclick = () => item.pinned ? actions.pin(item.id) : actions.close([item.id]);
+      chip.append(select, close);
+      chip.addEventListener('contextmenu', event => {
+        event.preventDefault();
+        actions.menu(event, item);
+      });
+      chip.addEventListener('keydown', event => {
+        if (event.isComposing || event.metaKey || event.ctrlKey) return;
+        if (event.altKey) {
+          const offset = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+          const target = items[index + offset];
+          if (target && target.pinned === item.pinned) {
+            event.preventDefault();
+            actions.move(item.id, target.id);
+          }
+          return;
+        }
+        if (event.key === 'Delete') { event.preventDefault(); actions.close([item.id]); return; }
+        const buttons = [...nav.querySelectorAll('.pinned-tab')];
+        const index = buttons.indexOf(select);
+        const target = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: buttons.length - 1 }[event.key];
+        if (Number.isInteger(target)) {
+          event.preventDefault();
+          buttons[(target + buttons.length) % buttons.length].focus();
+        }
+      });
+      return chip;
+    });
+    nav.replaceChildren(...chips);
+    nav.scrollLeft = previousOffset;
+    const active = nav.querySelector('[aria-current]')?.parentElement;
+    if (focus) {
+      const target = chips.find(chip => chip.dataset.article === focusID) || active;
+      target?.querySelector(focus.classList.contains('tab-close') ? '.tab-close' : '.pinned-tab').focus({ preventScroll: true });
+    }
+    if (active && active.dataset.article !== previousID && !nav.hidden) {
+      const bounds = nav.getBoundingClientRect(), tab = active.getBoundingClientRect();
+      if (tab.left < bounds.left) nav.scrollLeft += tab.left - bounds.left - 8;
+      if (tab.right > bounds.right) nav.scrollLeft += tab.right - bounds.right + 8;
+    }
+  }
+
+  function connectComparison({ $, ui, candidates, choose, swap, close, core, refresh }) {
+    const dialog = $('compare-dialog'), query = $('compare-query'), results = $('compare-results');
+    const source = $('body'), reference = $('compare-body'), panel = $('comparison');
+    const sync = $('compare-sync');
+    function renderCandidates() {
+      const term = query.value.trim().toLocaleLowerCase();
+      const matches = candidates().filter(row =>
+        [row.title, row.route, row.folder].some(value => value?.toLocaleLowerCase().includes(term)));
+      const buttons = matches.map(row => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        const label = document.createElement('strong');
+        label.textContent = row.title || ui('无标题文章');
+        const detail = document.createElement('span');
+        detail.textContent = row.localDraft ? ui('本地草稿') : row.route || row.folder || '';
+        button.append(label, detail);
+        button.onclick = () => { dialog.close(); choose(row.id); };
+        return button;
+      });
+      results.replaceChildren(...(buttons.length ? buttons : [ui('没有匹配的文章。')]));
+      results.scrollTop = 0;
+    }
+    $('compare-article').onclick = () => {
+      query.value = '';
+      renderCandidates();
+      dialog.showModal();
+      query.focus();
+    };
+    $('compare-cancel').onclick = () => dialog.close();
+    dialog.addEventListener('close', () => results.replaceChildren());
+    query.oninput = renderCandidates;
+    dialog.addEventListener('keydown', event => {
+      if (event.isComposing) return;
+      const first = results.firstElementChild;
+      if (event.target === query && event.key === 'Enter') {
+        event.preventDefault();
+        first?.click();
+      } else if (event.key === 'ArrowDown' && (event.target === query || results.contains(event.target))) {
+        event.preventDefault();
+        (event.target === query ? first : event.target.nextElementSibling)?.focus();
+      } else if (event.key === 'ArrowUp' && results.contains(event.target)) {
+        event.preventDefault();
+        (event.target.previousElementSibling || query).focus();
+      }
+    });
+    $('compare-close').onclick = close;
+    $('compare-swap').onclick = swap;
+    const chapters = $('compare-chapters'), diff = $('compare-diff'), changes = $('compare-changes');
+    const pressed = button => button.getAttribute('aria-pressed') === 'true';
+    $('compare-refresh').onclick = refresh;
+    function renderChanges() {
+      const { rows, truncated } = core.comparisonChanges(reference.value, source.value);
+      const note = document.createElement('p');
+      note.textContent = rows.length ? ui('− 对照文章　+ 当前正文') : ui('两篇正文相同');
+      changes.replaceChildren(note, ...rows.map(row => {
+        const line = document.createElement('div');
+        line.className = row.kind;
+        line.textContent = (row.kind === 'added' ? '+ ' : '− ') + row.line + '  ' + row.text;
+        return line;
+      }));
+      if (truncated) changes.append(ui('仅显示前 600 行差异。'));
+    }
+    let points, geometry, diffTimer;
+    function toggleChanges(show) {
+      clearTimeout(diffTimer);
+      diff.setAttribute('aria-pressed', String(show));
+      changes.hidden = !show;
+      reference.hidden = sync.disabled = chapters.disabled = show;
+      if (show) renderChanges();
+      else changes.replaceChildren();
+    }
+    diff.onclick = () => toggleChanges(!pressed(diff));
+    source.addEventListener('input', () => {
+      points = null;
+      if (!panel.hidden && pressed(diff)) {
+        clearTimeout(diffTimer);
+        diffTimer = setTimeout(renderChanges, 160);
+      }
+    });
+    // Measure wrapped text once per layout, not once per heading or on every scroll.
+    function headingTops(field, offsets) {
+      const measure = document.createElement('div');
+      measure.className = 'outline-measure';
+      measure.setAttribute('aria-hidden', 'true');
+      const style = getComputedStyle(field);
+      for (const key of ['font', 'lineHeight', 'whiteSpace', 'letterSpacing', 'padding', 'wordBreak',
+        'wordSpacing', 'overflowWrap', 'tabSize']) measure.style[key] = style[key];
+      measure.style.width = field.clientWidth + 'px';
+      measure.style.boxSizing = 'border-box';
+      const text = field.value;
+      let start = 0;
+      const markers = offsets.map(at => {
+        const marker = document.createElement('span');
+        measure.append(text.slice(start, at), marker);
+        start = at;
+        return marker;
+      });
+      measure.append(text.slice(start));
+      field.after(measure);
+      const tops = markers.map(marker => marker.offsetTop);
+      measure.remove();
+      return tops;
+    }
+    function chapterPoints() {
+      const fields = [source, reference];
+      const shape = fields.flatMap(field => [field.clientWidth, field.scrollHeight, field.clientHeight]).join(':');
+      if (points && shape === geometry) return points;
+      geometry = shape;
+      const pairs = core.chapterAnchors(source.value, reference.value).slice(0, 1000);
+      const ends = fields.map(field => field.scrollHeight - field.clientHeight);
+      points = [[0, 0]];
+      if (pairs.length && ends.every(n => n > 0)) {
+        const tops = fields.map((field, i) => headingTops(field, pairs.map(pair => pair[i])));
+        for (let i = 0; i < pairs.length; i++) {
+          const pair = [tops[0][i], tops[1][i]];
+          if (pair.every((n, j) => n > points.at(-1)[j] && n < ends[j])) points.push(pair);
+        }
+      }
+      points.push(ends);
+      return points;
+    }
+    chapters.onclick = () => {
+      const enabled = !pressed(chapters);
+      chapters.setAttribute('aria-pressed', String(enabled));
+      sync.setAttribute('aria-pressed', 'true');
+      align(source, reference);
+    };
+    // A programmatic scroll emits an asynchronous event. Ignore only its exact echo.
+    const offsets = new WeakMap();
+    function align(from, to) {
+      if (panel.hidden || reference.hidden || !pressed(sync)) return;
+      const range = from.scrollHeight - from.clientHeight;
+      if (range <= 0 || to.scrollHeight <= to.clientHeight) return;
+      to.scrollTop = pressed(chapters) ? core.chapterPosition(chapterPoints(), from.scrollTop, from === reference)
+        : from.scrollTop / range * (to.scrollHeight - to.clientHeight);
+      offsets.set(to, to.scrollTop);
+    }
+    for (const [from, to] of [[source, reference], [reference, source]]) {
+      from.addEventListener('scroll', () => {
+        const expected = offsets.get(from);
+        offsets.delete(from);
+        if (expected !== from.scrollTop) align(from, to);
+      });
+    }
+    sync.onclick = () => {
+      sync.setAttribute('aria-pressed', String(!pressed(sync)));
+      if (!pressed(sync)) chapters.setAttribute('aria-pressed', 'false');
+      align(source, reference);
+    };
+    return {
+      changed() {
+        points = null;
+        if (pressed(diff)) renderChanges();
+      },
+      show(doc, top = 0) {
+        points = null;
+        $('compare-version').textContent = ui('已保存版本 · 只读');
+        const title = doc.title || ui('无标题文章');
+        $('comparison-title').textContent = $('comparison-title').title = title;
+        reference.value = doc.body;
+        if (pressed(diff)) renderChanges();
+        panel.hidden = false;
+        reference.scrollTop = top;
+        offsets.set(reference, reference.scrollTop);
+        align(source, reference);
+      },
+      reset() {
+        dialog.close();
+        query.value = '';
+        panel.hidden = true;
+        toggleChanges(false);
+        points = null;
+        reference.value = '';
+        $('comparison-title').textContent = $('comparison-title').title = '';
+        results.replaceChildren();
+      }
+    };
+  }
+
   function initSplitters(getElement) {
     const configs = [
       {
@@ -269,6 +538,8 @@
   }
 
   const exportsObj = {
+    renderWritingTabs,
+    connectComparison,
     renderTaskCenter,
     initSplitters,
     renderSEOCards,

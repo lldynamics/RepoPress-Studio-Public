@@ -16,6 +16,59 @@ fit your own repository and review each confirmation before proceeding.
 3. Watch for save or project-file warnings. Saving a draft locally and writing
    to a project file do not publish the site; publishing is a separate action.
 
+## Find and organize articles on the Mac
+
+Press ⌥⌘F and choose **Filters**. Try `body:"Swift UI" category:Engineering -tag:archive`
+to find a phrase in the body, restrict results to a category and exclude a tag.
+You can also search the summary, author, path or slug with `summary:`,
+`author:`, `path:` and `slug:`. Prefix a word, phrase or field with a minus
+sign to exclude matches.
+
+Select articles in the list and choose **Manage tags and categories**.
+Choose **Fill Empty Fields** to fill missing tags or categories while keeping
+existing values. Review the changes and deselect any article you want to skip.
+If another window edits the same field, refresh the preview before applying.
+
+## Review an article before publishing
+
+- On the Mac, expand **Related Articles** in **Article Information**. Review
+  shared tags, categories and mentions, then choose **Copy Markdown Link** or
+  **Open Target**. Suggestions use local publication status and site routes.
+- In **Publishing Checks** on the Mac or the browser's preflight panel, look
+  for unfinished notes such as `TODO: add a photo`, repeated paragraphs and
+  unresolved Git conflict blocks. Select a finding to jump to the first note,
+  the repeated paragraph or the opening conflict marker. Review both versions
+  before removing the markers. These suggestions leave the text unchanged
+  and do not block publishing.
+- In site checks on the Mac, choose **Review Repeated Paragraphs…** to review
+  matches in the filtered articles. Select only unwanted copies and confirm.
+  Each selected paragraph must match the preceding one exactly. RepoPress
+  saves a recovery version of each affected article before making changes.
+- On the Mac, filter **Repository Images** and choose **Find Duplicates**.
+  The scan compares file contents within that list. Choose **Show in Gallery**
+  to inspect a copy and its references. The scan never deletes files.
+  To point articles at one copy, choose **Use This Image for References…**
+  on that image. Review the affected articles and confirm your selection.
+  RepoPress saves recovery versions and updates the references it can verify.
+  All original files stay on disk.
+- When an article’s address changes, open site checks on the Mac. Under
+  **Slug Change Resolution**, click the button showing the number of
+  reference updates. Review the proposed edits before applying them.
+  A permalink or a field used in the URL template can change the address
+  even when the slug stays the same. Updated links keep their query strings
+  and fragments. Choose **Undo Reference Updates…** to restore the original
+  links and return the old URLs to review. The target keeps its new URL.
+  After reopening the workspace, go to site checks for the same site and
+  choose **Review Last Reference Update…**. You can undo the most recent
+  batch once. If an affected article has changed or a recovery version is
+  missing, the entire undo stops. Use version history to review individual
+  articles when a batch is no longer available.
+- JPEG compression keeps the original and uses a smaller copy only for
+  single-frame JPEGs. If several articles share a source image, each gets
+  its own compressed copy. Choose **Compare Compression** on a batch item
+  or **Preview JPEG Compression** in the editor's image tools to compare
+  the images and measured file sizes. The batch total remains an estimate.
+
 ## Practice a first publish
 
 Choose **Practice Your First Publish** on the first-run setup screen. Edit the
@@ -54,7 +107,7 @@ device. A standalone NAS workspace has its own address and pairing links.
    direct LAN connection, enter a hostname and port belonging to this Mac
    (for example `https://studio.local:18462`) and select a matching TLS
    identity from the Mac keychain. The client device must trust its issuer.
-   For certificate-free access on your own trusted network, select **局域网 HTTP**. When a hostname resolves to multiple local addresses, the Mac prefers an active Wi-Fi or Ethernet address.
+   For certificate-free access on your own trusted network, select **LAN HTTP**. When a hostname resolves to multiple local addresses, the Mac prefers an active Wi-Fi or Ethernet address.
    Use the suggested Mac address (for example `http://studio.local:18463`) or
    enter this Mac’s private LAN address and a port. HTTP sends workspace
    content and credentials in plain text. Anyone able to intercept traffic
@@ -82,7 +135,7 @@ device. A standalone NAS workspace has its own address and pairing links.
    Remembered devices can reconnect using the same address when you start that
    connection again.
    Ordinary pairing sessions end when the app quits. For a personal iPad using
-   either direct LAN mode, choose **记住此设备** in the paired browser and bookmark
+   either direct LAN mode, choose **Remember device** in the paired browser and bookmark
    the address without the pairing code (or use your browser's **Add to Home Screen** / install prompt via the built-in web app manifest). Safari can reopen the five areas in a new tab. When the
    Mac app next opens the same workspace and site, it restores the listener
    using the saved address. If the page has loaded while the workbench is
@@ -95,16 +148,16 @@ device. A standalone NAS workspace has its own address and pairing links.
    days. Signing out on the iPad, clearing Safari site data, or choosing
    **Revoke Connection** on the Mac requires pairing again. Under **Connection Settings** in
    the Mac menu bar, two optional toggles let remembered LAN HTTPS devices
-   auto-approve site build checks (**受信任局域网设备自动允许构建检查**) and seamless site
-   switching (**受信任局域网设备自动允许切换站点**). Both are off by default and are
+   auto-approve site build checks (**Auto-allow trusted LAN devices to run build checks**) and seamless site
+   switching (**Auto-allow trusted LAN devices to switch sites**). Both are off by default and are
    disabled for plain LAN HTTP connections.
 4. Open an article in the list, or create one with the button next to the
-   article count. Enable **显示本地草稿** to include local-only drafts alongside
+   article count. Enable **Show Local Drafts** to include local-only drafts alongside
    site articles in the list and full-text search. You can also attach images to
    a local-only draft. Use the grouping menu to organize the list with no
-   grouping, by folder, or by date. On a phone, use **文章列表** to return to
-   the list and **详情** to open article details. Above the text, **标题**
-   changes heading levels and **列表** applies bulleted, numbered or task lists
+   grouping, by folder, or by date. On a phone, use **Article List** to return to
+   the list and **Details** to open article details. Above the text, **Title**
+   changes heading levels and **Lists** applies bulleted, numbered or task lists
    to the selected lines, alongside formatting controls for strikethrough, code
    blocks, tables, callouts, and links. Type `/`, `[[`, `@`, or ```` ``` ```` in
    the body for inline completions (formatting/snippets, internal article links
@@ -115,29 +168,40 @@ device. A standalone NAS workspace has its own address and pairing links.
    toolbar (insert or delete rows/columns, align columns, and format), and
    `Tab` / `Shift+Tab` moves between table cells. On desktop widths, drag the
    column splitters (or focus a splitter and use the Left/Right arrow keys) to
-   resize the article list, split preview, and inspector panes. **文章大纲** jumps to a level 1–3 heading in the current text. Use
-   **保存** for an immediate save. After about three seconds of inactivity, the browser
-   saves your edits to the Mac. Turn off **自动保存到 Mac** in article details for manual
+   resize the article list, split preview, and inspector panes. **Article Outline** jumps to a level 1–3 heading in the current text. Use
+   **Save** for an immediate save. After about three seconds of inactivity, the browser
+   saves your edits to the Mac. Turn off **Automatically save to Mac** in article details for manual
    saving. A changed slug requires a separate path review. Each window keeps its own
-   unsaved copy, including metadata. After editing offline, reconnect and choose **对比离线修改**
+   unsaved copy, including metadata. After editing offline, reconnect and choose **Compare offline edits**
    if the comparison has not already opened. Reopening the article also finds copies from
    other windows in the same browser. Select a timestamp to compare text and metadata,
-   then choose **载入副本到编辑器** or **保留 Mac 版本**. A loaded copy waits for an explicit
-   **保存**. The footer shows the Mac save state and flags **项目文件待写入** separately.
-   Open **更多工具 → 本文版本历史** to compare a saved version before replacing this article.
-   Whole-workspace recovery is in the Mac app’s **设置 → 数据与备份 → 备份与恢复**.
-   In article details, **导出完整文章** downloads the current edits with the site's
-   Markdown front matter. **仅导出正文** downloads the editor text exactly as written.
-   In **统一搜索**, use the arrow keys and Enter to open a result. Use **加载更多** within
-   Library or Reading to fetch the next page. On phones, **更多工具** groups outline, pinning, version history and offline changes under **本文**, with language and connection controls under **设备**.
-   In Library, open **筛选** to choose a folder, smart collection or search mode.
-5. Choose **预览** (or **并排预览** on viewports at least 900 CSS pixels wide for
+   then choose **Load copy into editor** or **Keep Mac version**. A loaded copy waits for an explicit
+   **Save**. The footer shows the Mac save state and flags **Project file pending** separately.
+   In the Mac or NAS browser workbench, choose **Preview Merge** if the tab
+   still has the common version. For each conflicting passage or field,
+   choose **Keep My Changes** or **Keep Their Changes**. **Show Common
+   Version** shows the original. For a passage, choose **Edit This Passage**
+   to revise the selected text or clear it to delete the passage. **Previous**
+   and **Next** keep your edits while the dialog is open. Canceling or
+   disconnecting discards edits made in the dialog. Once all differences
+   are resolved, review the combined edits, choose **Load Merged Version**,
+   then save manually. If there is
+   no common version or the changes cannot be located reliably, compare
+   the two versions and choose which one to keep.
+   Open **More tools → Article version history** to compare a saved version before replacing this article.
+   Whole-workspace recovery is in the Mac app’s **Settings → Data & Backups → Backup and Restore**.
+   In article details, **Export full article** downloads the current edits with the site's
+   Markdown front matter. **Export body only** downloads the editor text exactly as written.
+   In **Search Workspaces**, use the arrow keys and Enter to open a result. Use **Load more** within
+   Library or Reading to fetch the next page. On phones, **More tools** groups outline, pinning, version history and offline changes under **Article**, with language and connection controls under **Device**.
+   In Library, open **Filter** to choose a folder, smart collection or search mode.
+5. Choose **Preview** (or **Split Preview** on viewports at least 900 CSS pixels wide for
    side-by-side source and preview with a draggable divider) to see the Markdown
    you are editing. The preview renders allowlisted HTML, inline (`$...$`) and
    block (`$$...$$`) math via the bundled offline KaTeX renderer, and Mermaid
    diagrams in an isolated sandboxed frame. While the preview is open, the
-   paired Mac renders the text after you pause typing. Below 900 CSS pixels, **预览** switches between the source and the rendered article.
-   When the desktop split would crowd the text, the inspector folds until you close split preview or reopen details. Use **保存** when you want to write the changes to the
+   paired Mac renders the text after you pause typing. Below 900 CSS pixels, **Preview** switches between the source and the rendered article.
+   When the desktop split would crowd the text, the inspector folds until you close split preview or reopen details. Use **Save** when you want to write the changes to the
    Mac. Save before attaching an image with the toolbar picker, opening the site
    preview, or preparing a publish. Inline article
    uploads accept PNG, JPEG, WebP, and HEIC/HEIF (transcoded to JPEG on the
@@ -147,47 +211,47 @@ device. A standalone NAS workspace has its own address and pairing links.
    event stream refresh drafts, site status, AI streaming replies, and health checks automatically
    when changes occur on the Mac. The preview can show an image attached to the article before
    the image reaches the site repository.
-6. Use the three-tab inspector (**文章信息**, **AI 助手**, **发布预检**) to edit
+6. Use the three-tab inspector (**Article Information**, **AI Assistant**, **Preflight Check**) to edit
    article metadata (including publish date, authors, cover attachment, and SEO
    & social preview cards), create a linked multi-language translation draft
-   (**多语言译文建稿**) with the source text and attachments ready for editing,
+   (**Create Translated Draft**) with the source text and attachments ready for editing,
    insert inline article attachments or set a cover from
-   **文章附图与画廊**, run streaming AI writing actions or Q&A against the
+   **Article Images & Gallery**, run streaming AI writing actions or Q&A against the
    Mac's configured AI service with a live context-token budget bar and
-   filterable **提示词模板库** (applying suggested edits only after you
+   filterable **Prompt Templates** (applying suggested edits only after you
    confirm), or check preflight and SEO readiness before publishing. In
-   **发布预检**, use the action beside an issue to focus the relevant field or
+   **Preflight Check**, use the action beside an issue to focus the relevant field or
    passage. Repository issues show where to continue on the Mac.
-7. To publish a local-only draft, first choose **加入当前站点**. This keeps it
-   marked as a site draft. In **详情**, change its draft status and save when
-   it's ready. Choose **发布这篇…**, review the target site, branch, files,
+7. To publish a local-only draft, first choose **Add to Current Site**. This keeps it
+   marked as a site draft. In **Details**, change its draft status and save when
+   it's ready. Choose **Publish This…**, review the target site, branch, files,
    diffs, outgoing commits, and warnings, then confirm that single article.
    If the connection drops, reopen the result for that attempt before taking
    another publishing action. The result distinguishes a push from a verified
    deployment and leaves an unconfirmed result marked as needing verification.
 
 The navigation rail offers the same five areas as the Mac. On a phone the
-tabs appear across the top. Use **返回列表** to leave a detail view. On a phone
-in landscape, **文章列表** sits beside the article title when the pinned tab bar is hidden.
+tabs appear across the top. Use **Back to list** to leave a detail view. On a phone
+in landscape, **Article List** sits beside the article title when the pinned tab bar is hidden.
 
-- In Library, choose a Mac folder or **未分类** (Unfiled). The folder and smart
+- In Library, choose a Mac folder or **Unfiled**. The folder and smart
   collection filters both apply to metadata searches and full-text searches.
   Editing a note keeps it in its current folder. If you reload the same browser
   tab and reconnect to the same workspace and site, reopen the note to recover
   its unfinished changes. If the Mac has a newer version, you can review it and
   save your changes as a separate note. To move several items to the
-  trash, click **选择**, check their titles, then confirm **将所选资料移到回收站**.
-  Open **资料回收站** to restore selected items or permanently delete their
+  trash, click **Choose**, check their titles, then confirm **Move Selected Items to Trash**.
+  Open **Library Trash** to restore selected items or permanently delete their
   library copies. External source files stay on disk.
 - In Reading, the feed selector includes the folders and smart views from the
-  Mac. Combine **作者** (Author), **标签** (Tag) and **日期** (Date) with a
+  Mac. Combine **Authors**, **Tags** and **Date** with a
   search. Date choices include today, the last 7 days and the last 30 days
-  on the Mac’s calendar. **清除筛选** clears the search and these filters
+  on the Mac’s calendar. **Clear Filters** clears the search and these filters
   within the selected feed, folder or view. Choose a single feed to change
   its address or remove it.
-- In Images, tap **清除筛选** when a search has no matches. This clears the
+- In Images, tap **Clear Filters** when a search has no matches. This clears the
   search and usage filter and returns focus to the image count for the current
-  folder. Open an image and select an article under **已用于** to open it in Writing.
+  folder. Open an image and select an article under **Used in** to open it in Writing.
   When leaving an edited gallery, choose whether to save, discard, or keep
   editing. If the Mac version changed, keep the unfinished changes in the tab
   while you check the current version on the Mac.
@@ -195,30 +259,30 @@ in landscape, **文章列表** sits beside the article title when the pinned tab
   While viewing the health report or release history, you can return to the
   list on a phone and stay there as the report updates.
 
-Toolbar **搜索** starts with articles in Writing and the whole workspace in other areas. Change **搜索范围** in the dialog. Use ⌘K or Ctrl+K to open workspace search and its command palette for quick commands, articles, Library documents, and RSS items—leaving the query empty (or starting with `>`) lists available quick commands. Save a query to reuse it in this tab. **搜索其他站点** requests approval on the Mac for the current query. Use the header **任务中心** button to review recent background saves, uploads, translation drafts, and publish status updates. In Writing, **更多格式** expands the narrow toolbar, **专注模式** hides the sidebars and **在新窗口编辑** opens a separate paired editor. In article details, **编辑器显示** adjusts text size and line spacing for this browser. Article details includes Markdown export and moving a site article to the recycle bin. Open **回收站** in the list to restore it.
+Toolbar **Search** starts with articles in Writing and the whole workspace in other areas. Change **Search Scope** in the dialog. Use ⌘K or Ctrl+K to open workspace search and its command palette for quick commands, articles, Library documents, and RSS items—leaving the query empty (or starting with `>`) lists available quick commands. Save a query to reuse it in this tab. **Search other sites** requests approval on the Mac for the current query. Use the header **Task Center** button to review recent background saves, uploads, translation drafts, and publish status updates. In Writing, **More formats** expands the narrow toolbar, **Focus Mode** hides the sidebars and **Edit in a new window** opens a separate paired editor. In article details, **Editor appearance** adjusts text size and line spacing for this browser. Article details includes Markdown export and moving a site article to the recycle bin. Open **Recycle Bin** in the list to restore it.
 
-Mermaid blocks render in an isolated document. On the Mac, **打开可交互的站点预览** opens the running theme site in a new tab. The AI inspector supports separate conversations, model grades, streaming replies, context budget estimates, prompt templates, and article context. In the Library reader use **来源版本** to compare or restore revisions. Refresh an HTTPS source or select an updated PDF, Markdown or text file to compare its contents before saving a new revision. RSS supports OPML import and export, a playback queue and timestamped transcripts from local audio selected on the Mac. On macOS 26 or later the app uses an installed SpeechTranscriber model when available. Open the app from Finder for transcription so macOS can attribute speech recognition permission to RepoPress Studio. In Images use **失效引用** to preview replacements, or **资源与断链检查** to audit unreferenced orphaned assets and broken image or internal-link references (click any affected article to open it in Writing). In Site use **近期发布** to review failed tasks, refresh deployment status or jump to a source location when the deployment supplies one.
+Mermaid blocks render in an isolated document. On the Mac, **Open interactive site preview** opens the running theme site in a new tab. The AI inspector supports separate conversations, model grades, streaming replies, context budget estimates, prompt templates, and article context. In the Library reader use **Source versions** to compare or restore revisions. Refresh an HTTPS source or select an updated PDF, Markdown or text file to compare its contents before saving a new revision. RSS supports OPML import and export, a playback queue and timestamped transcripts from local audio selected on the Mac. On macOS 26 or later the app uses an installed SpeechTranscriber model when available. Open the app from Finder for transcription so macOS can attribute speech recognition permission to RepoPress Studio. In Images use **Broken References** to preview replacements, or **Asset & Link Audit** to audit unreferenced orphaned assets and broken image or internal-link references (click any affected article to open it in Writing). In Site use **Recent releases** to review failed tasks, refresh deployment status or jump to a source location when the deployment supplies one.
 
 | Area | What you can do on a paired device |
 | --- | --- |
-| 写作 · Writing | Search the site's article text, tags and summaries and select a highlighted result to open its passage or metadata field. In the search box, press Return to open the first result or use the arrow keys to choose one. For repeated text in the body, use Previous and Next to move between occurrences. Preview repository images and their captions and open internal links. Use a template for a new article, create a multi-language translation draft, insert attached images or set the cover from the inline gallery helper, edit categories and review the path before saving a new slug. In 详情, save a snapshot, compare and restore versions, or preview a text replacement across selected articles before applying it. Pin several articles with **固定标签页**, or open **写作日历** to browse publication dates and recorded daily edits. |
-| 资料库 · Library | Search by metadata or by full text and local semantic relevance. Preview and confirm a public HTTPS page or a PDF, Markdown or text file up to 6 MiB. Read documents and edit notes. If another device has saved a newer note, reload the Mac version or save your changes in a new note. Use **管理智能集合** to save, filter and remove rule-based collections shared with the Mac. Select a passage in an imported document and open **标注选段** to save a revision-linked note. Edit or remove an annotation, insert a quote into a selected article, or open a citing article from the backlink list. |
-| 阅读 · Reading | Add a feed, change its address, refresh one or all subscriptions, or confirm removal of a feed and its local articles. Search, read and star articles. With Library enabled, **存入资料库** previews the cached article for import and checks for duplicates before you confirm. Select a passage to highlight it and add a note. The tab retains your reading position, selected passage, color and unfinished annotation. Open the original page, extract its full text, view formatted passages or send an excerpt to an article. Pick a language and engine below the article to translate it. Apple translation requires macOS 26 and installed languages. AI translation asks before sending the article to the configured service. |
-| 图片 · Images | Browse and search the site's public image folders, view raster or validated static SVG previews, and import PNG, JPEG, WebP, HEIC/HEIF (transcoded to JPEG), or static SVG files (up to 6 MiB) into a listed directory via the picker or drag-and-drop. Select multiple files to import. Run **资源与断链检查** to view total asset count/size, unreferenced orphaned paths, and broken references with direct links to the affected articles. In 文章图片处理 choose an article and its attachments to edit alt text and captions, fill missing descriptions or optimize JPEG copies. From an image’s detail view choose a target article to attach the image or set it as the cover. Check several images to attach them together. The detail shows which articles use the image and remembers the target article. In the gallery editor, reorder standalone figures and edit their captions. |
-| 站点 · Site | Switch between configured sites using the site switcher in the toolbar, inspect **站点体检** (health score, categorized preflight/SEO/link/media/privacy issues, and jump-to-article actions), run a repository scan or the site generator’s pre-publication checks. Read recent article publish records and open, create or save supported Markdown pages. 发布设置 manages the Git publish branch, strategy and deployment polling. 发布全部 opens the full change review on the Mac before pushing. A page save writes the project file on the Mac. Use **内容迁移** to review one WXR, RSS/Atom, JSON or Markdown export file (up to 6 MiB) and import the selected articles. **Git 冲突** shows the three versions of eligible public article conflicts. For supported Markdown, choose a side for each conflicting field and body passage, generate the result, and confirm staging on the Mac. |
+| Writing | Search the site's article text, tags and summaries and select a highlighted result to open its passage or metadata field. In the search box, press Return to open the first result or use the arrow keys to choose one. For repeated text in the body, use Previous and Next to move between occurrences. Preview repository images and their captions and open internal links. Use a template for a new article, create a multi-language translation draft, insert attached images or set the cover from the inline gallery helper, edit categories and review the path before saving a new slug. In **Details**, save a snapshot, compare and restore versions, or preview a text replacement across selected articles before applying it. Pin several articles with **Pin Tab**, or open **Writing Calendar** to browse publication dates and recorded daily edits. |
+| Library | Search by metadata or by full text and local semantic relevance. Preview and confirm a public HTTPS page or a PDF, Markdown or text file up to 6 MiB. Read documents and edit notes. If another device has saved a newer note, reload the Mac version or save your changes in a new note. Use **Manage smart collections** to save, filter and remove rule-based collections shared with the Mac. Select a passage in an imported document and open **Annotate passage** to save a revision-linked note. Edit or remove an annotation, insert a quote into a selected article, or open a citing article from the backlink list. |
+| Reading | Add a feed, change its address, refresh one or all subscriptions, or confirm removal of a feed and its local articles. Search, read and star articles. With Library enabled, **Save to library** previews the cached article for import and checks for duplicates before you confirm. Select a passage to highlight it and add a note. The tab retains your reading position, selected passage, color and unfinished annotation. Open the original page, extract its full text, view formatted passages or send an excerpt to an article. Pick a language and engine below the article to translate it. Apple translation requires macOS 26 and installed languages. AI translation asks before sending the article to the configured service. |
+| Images | Browse and search the site's public image folders, view raster or validated static SVG previews, and import PNG, JPEG, WebP, HEIC/HEIF (transcoded to JPEG), or static SVG files (up to 6 MiB) into a listed directory via the picker or drag-and-drop. Select multiple files to import. Run **Asset & Link Audit** to view total asset count/size, unreferenced orphaned paths, and broken references with direct links to the affected articles. In **Article images** choose an article and its attachments to edit alt text and captions, fill missing descriptions or optimize JPEG copies. From an image’s detail view choose a target article to attach the image or set it as the cover. Check several images to attach them together. The detail shows which articles use the image and remembers the target article. In the gallery editor, reorder standalone figures and edit their captions. |
+| Site | Switch between configured sites using the site switcher in the toolbar, inspect **Site Health Check** (health score, categorized preflight/SEO/link/media/privacy issues, and jump-to-article actions), run a repository scan or the site generator’s pre-publication checks. Read recent article publish records and open, create or save supported Markdown pages. **Publishing settings** manages the Git publish branch, strategy and deployment polling. **Publish All…** opens the full change review on the Mac before pushing. A page save writes the project file on the Mac. Use **Content Migration** to review one WXR, RSS/Atom, JSON or Markdown export file (up to 6 MiB) and import the selected articles. **Git conflicts** shows the three versions of eligible public article conflicts. For supported Markdown, choose a side for each conflicting field and body passage, generate the result, and confirm staging on the Mac. |
 
-On a phone, use **筛选** for article type, local drafts and grouping, and **列表工具** for the calendar and recycle bin. In focus mode the editor uses the phone width. Tap **退出专注** above the text to leave. Double-click a block in the live article preview to select its Markdown source line. Insert a PNG, JPEG, WebP, HEIC or HEIF image at the cursor by choosing, pasting or dropping the file. The Mac converts HEIC and HEIF photos to JPEG.
+On a phone, use **Filter** for article type, local drafts and grouping, and **List tools** for the calendar and recycle bin. In focus mode the editor uses the phone width. Tap **Exit Focus** above the text to leave. Double-click a block in the live article preview to select its Markdown source line. Insert a PNG, JPEG, WebP, HEIC or HEIF image at the cursor by choosing, pasting or dropping the file. The Mac converts HEIC and HEIF photos to JPEG.
 
-Closing an article preview returns to the previous reading position. On a portrait iPad mini, choose **上下对照** and drag the divider to resize the source and preview. On wider screens, **并排预览** places them side by side. The article heading shows the publication status derived from release and deployment records; the footer shows the save status. In article information, add existing or new tags and categories, or edit the publication date in the displayed device time zone.
+Closing an article preview returns to the previous reading position. On a portrait iPad mini, choose **Stacked preview** and drag the divider to resize the source and preview. On wider screens, **Split Preview** places them side by side. The article heading shows the publication status derived from release and deployment records; the footer shows the save status. In article information, add existing or new tags and categories, or edit the publication date in the displayed device time zone.
 
-In **图片 → 文章图片处理**, caption and alt text edits follow each attachment when you change the selection or article. When leaving, choose to save, discard or continue editing. The **站点体检** workspace search command opens the health report directly.
+In **Images → Article images**, caption and alt text edits follow each attachment when you change the selection or article. When leaving, choose to save, discard or continue editing. The **Site Health Check** workspace search command opens the health report directly.
 
-On phones, the RSS **阅读菜单** contains read status, library import and reading layout. Extract full text directly from a summary or use the menu for articles with a body. The **筛选** button shows the number of active feed, author, tag and date selections on narrow screens. In the site overview, open the issue count to see the corresponding repository checks. **全部体检** includes article issues, with source and severity filters.
+On phones, the RSS **Reading menu** contains read status, library import and reading layout. Extract full text directly from a summary or use the menu for articles with a body. The **Filter** button shows the number of active feed, author, tag and date selections on narrow screens. In the site overview, open the issue count to see the corresponding repository checks. **Full site health** includes article issues, with source and severity filters.
 
 Pairing grants access to the workspace-wide library and RSS data as well as
 the active site's articles, images and pages. Give a link only to a device
 you intend to use. Private articles and articles with private draft history
-are excluded from Writing. To switch sites, use the Site switcher or enter the other site’s full name under 发布设置 and confirm on the Mac (or enable the trusted LAN site-switch auto-approval toggle in the Mac menu bar so remembered direct-LAN devices rebind without re-pairing). Publishing settings and whole-site publication also require Mac confirmation. The Mac controls enabled modules. Git credentials stay on the Mac. The interface follows the browser language. Use the toolbar language selector to choose English or Simplified Chinese.
+are excluded from Writing. To switch sites, use the Site switcher or enter the other site’s full name under **Publishing settings** and confirm on the Mac (or enable the trusted LAN site-switch auto-approval toggle in the Mac menu bar so remembered direct-LAN devices rebind without re-pairing). Publishing settings and whole-site publication also require Mac confirmation. The Mac controls enabled modules. Git credentials stay on the Mac. The interface follows the browser language. Use the toolbar language selector to choose English or Simplified Chinese.
 
 ## Run the writing workbench on Linux
 
@@ -270,8 +334,13 @@ conflicts for review rather than overwriting silently.
    following command on the NAS, replacing the container name if needed.
 
    ```bash
+   # Generic Docker image (Packaging/linux/docker-compose.yml):
    docker exec repopress-workbench /usr/local/bin/node \
      /app/Sources/RepoPressWorkbenchServer/main.mjs pair --config /config/workbench.json
+
+   # NAS Compose template (Packaging/linux/nas/compose.yaml):
+   docker exec repopress-nas node \
+     Sources/RepoPressWorkbenchServer/main.mjs pair --config /config/workbench.json
    ```
 
 2. Open the link in that browser within two minutes. If it expires, generate
@@ -305,10 +374,54 @@ and removes it when finished. The result includes the site's diagnostics.
 
 ## Save, resolve conflicts, and recover
 
+With the same article open in two Mac windows, you can edit the body in one
+and change the title, summary or tags in the other. Saving article information
+preserves the latest body, including pending typing. If both windows change
+article information, review the latest values before reapplying an older edit.
+
+To resume writing on another paired browser, save the article and choose
+**Continue writing** above the article list on the second device. Both devices
+must use the same host and site. With the Mac as host, saving with ⌘S also
+shares the cursor position. To return to the Mac, open the **…** menu above
+the article list and choose **Resume Writing from Browser**. The position
+belongs to the last eligible save. Private articles and outdated revisions
+are excluded. Unsaved text stays in the original browser.
+
+On the Mac, open version history with ⌃⌥⌘H and compare an older version with
+the current article. Turn on **Partial Restore** and select the changed lines,
+title, summary or tags you want to recover. When suggestions appear, you can
+add missing lines with unchanged surrounding text to your selection. Review
+them for passages you deliberately deleted. Selecting a line present only on
+the right removes that line. Choose **Preview Partial Restore…** and confirm
+after reviewing the result. A snapshot preserves the pre-restore version.
+
+In the browser, **Mark all as read** above the reading list includes every
+page matching the current filters. The same command in a feed or folder menu
+applies to that feed or folder.
+
+On Mac, check the import warnings after adding a scanned PDF. If Vision reports
+a recoverable recognition error, RepoPress retries that page once at a smaller
+size. Pages that still fail are omitted from search. The original PDF stays
+intact, and successfully recognized pages remain searchable.
+
+To fill gaps in an imported PDF, open **Content Quality and Versions** in the
+library inspector. Choose **Source Updates and Version History** and click
+**Check for missing text**. Select the pages to retry, skipping blank pages.
+Choose **Recognize and preview selected pages**, expand the page numbers to
+review the results, then select **Save as New Version**. RepoPress uses the
+archived PDF on this Mac and keeps the previous version.
+
 RepoPress keeps local drafts and can save changes to project files. If another
 editor or Git changes a project Markdown file, review the conflict rather than
 overwriting it blindly. The conflict view lets you compare the draft and project
 version, keep both, adopt the project version, or edit and save a merge.
+
+After an unexpected quit, review **Unsaved Drafts Found** on the Mac.
+You can copy the text or choose **Handle Later**. If the article has changed,
+restoring creates a separate copy. A discard confirmation applies only to the
+version you reviewed. A failed journal write leaves the entry available for
+another attempt. Very recent typing may still be missing if the app stopped
+before the next journal write finished.
 
 When quitting, follow the prompt if saving cannot complete. If the local draft
 and recovery records are saved but the project write has a conflict or the
@@ -331,6 +444,12 @@ Automatic backup is optional and initially off; the app must be running for its
 schedule. A locally verified backup in a cloud folder is not proof that the
 provider has finished uploading it. Check the provider's status.
 
+Under **Backup and Restore**, expand **Recent Automatic Snapshots**.
+RepoPress checks the 12 most recently modified automatic backups at the selected
+location. Filter verified snapshots by content and choose **Preview and Restore…**
+to compare a copy with the current workspace. Opening the preview leaves your
+workspace unchanged. Open older copies and manual backups from their files.
+
 ## Publish with Git
 
 1. Select your site and review the repository and article. Resolve save conflicts
@@ -344,7 +463,21 @@ provider has finished uploading it. Check the provider's status.
    the remote before retrying. A Git push and a site's deployment are separate
    steps, so confirm the deployed site before assuming it is live.
 
+If a local commit exists but the push is unconfirmed, choose **Check or Push
+Again…** to check the remote before deciding whether to push that commit.
+For signing, Git hook, permission or disk space errors, follow the advice
+shown with the original error. If the remote cannot be checked after a push,
+the outcome stays unconfirmed.
+If a remote publish stopped partway through, check the branch, commits and
+any open PR or MR first. Publish history keeps recovery advice for recognized
+failures. Opening a failed record never retries the operation automatically.
+
 ## Optional AI
+
+On the Mac, the rewrite preview flags changes to dates, quantities, link
+destinations, image paths and code. Click the notice to compare the original
+and proposed values. This local comparison can miss changes. Verify important
+details against your sources before applying the suggestion.
 
 AI is optional. In **Settings → Application Settings → AI & Writing**, configure a
 connection and choose it for the current site. Depending on the connection,

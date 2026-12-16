@@ -706,7 +706,7 @@ extension KnowledgeDatabase {
       sortedModelIdentifiers.isEmpty
       ? ""
       : " AND model_id NOT IN (\(Array(repeating: "?", count: sortedModelIdentifiers.count).joined(separator: ", ")))"
-    try withCachedStatementUnlocked(
+    try withUncachedStatementUnlocked(
       """
       DELETE FROM knowledge_chunk_embeddings
       WHERE chunk_id IN (

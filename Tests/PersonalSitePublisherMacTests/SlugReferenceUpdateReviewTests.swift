@@ -4,6 +4,100 @@ import XCTest
 @testable import PublishingWorkbenchCore
 
 final class SlugReferenceUpdateReviewTests: XCTestCase {
+  @MainActor
+  func testReopenedResultUsesTheOriginalLinkRangesAndRejectsLaterEdits() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    func open() -> WorkbenchStore {
+      WorkbenchStore(
+        persistence: WorkbenchPersistence(fileURL: root.appendingPathComponent("workbench.json")),
+        keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+        deploymentTokenStore: .inMemoryDeployment())
+    }
+    let original = open()
+    let target = ArticleDraft(
+      siteProfileID: original.activeProfileID, title: "Target", slug: "new",
+      pendingSlugRedirectPaths: ["/very-long-old/"], permalink: "/new/")
+    let source = ArticleDraft(
+      siteProfileID: original.activeProfileID, title: "Source", slug: "source",
+      bodyMarkdown: "🍊[one](/very-long-old/) [two](/very-long-old/#anchor)")
+    original.setDrafts([target, source])
+    XCTAssertTrue(original.updateReferencesForPendingSlugChange(draftID: target.id).wasApplied)
+    await original.waitForPendingSave()
+    let store = open()
+    let result = SlugReferenceUpdateResult.reviewSavedBatch(in: store)
+    let receipt = try XCTUnwrap(result.availableUndo)
+    XCTAssertTrue(result.isVisible(in: store))
+    let article = try XCTUnwrap(result.review?.articles.first)
+    XCTAssertEqual(article.changes.map(\.oldTarget), ["/very-long-old/", "/very-long-old/"])
+    var edited = try XCTUnwrap(store.draft(for: source.id))
+    edited.bodyMarkdown = "Local text"
+    store.updateDraft(edited)
+    XCTAssertEqual(result.undoing(receipt, in: store).undoOutcome?.wasApplied, false)
+    XCTAssertNil(SlugReferenceUpdateResult.reviewSavedBatch(in: store).availableUndo)
+    XCTAssertEqual(store.draft(for: source.id)?.bodyMarkdown, "Local text")
+    await store.waitForPendingSave()
+  }
+
+  @MainActor
+  func testResultOffersUndoOnlyForItsVisibleUnconsumedBatch() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: root.appendingPathComponent("workbench.json")),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
+    let target = ArticleDraft(
+      siteProfileID: store.activeProfileID, title: "Target", slug: "new",
+      pendingSlugRedirectPaths: ["/old/"], permalink: "/new/")
+    var source = ArticleDraft(
+      siteProfileID: store.activeProfileID, title: "Source", slug: "source",
+      bodyMarkdown: "[link](/old/)")
+    store.setDrafts([target, source])
+    let review = try XCTUnwrap(SlugReferenceUpdateReview(store: store, draftID: target.id))
+    let application = store.updateReferencesForPendingSlugChange(
+      draftID: target.id, expectedImpact: review.impact, expectedTargetSlug: review.targetSlug)
+    let result = SlugReferenceUpdateResult(application: application, review: review)
+    let receipt = try XCTUnwrap(result.availableUndo)
+    XCTAssertTrue(result.isVisible(in: store))
+    let undone = result.undoing(receipt, in: store)
+    XCTAssertEqual(undone.undoOutcome?.wasApplied, true)
+    XCTAssertNil(undone.availableUndo)
+    XCTAssertEqual(store.draft(for: source.id)?.bodyMarkdown, source.bodyMarkdown)
+    source.visibility = .private
+    store.updateDraft(source)
+    XCTAssertFalse(result.isVisible(in: store))
+    XCTAssertNil(SlugReferenceUpdateReview(store: store, draftID: target.id))
+  }
+
+  func testReviewPreservesTheOriginalAuthorityForEverySameSiteURL() throws {
+    var profile = SiteProfile.defaultProfile
+    profile.deploymentSiteURL = "https://example.test"
+    let target = ArticleDraft(
+      siteProfileID: profile.id, title: "Destination", slug: "updated",
+      pendingSlugRedirectPaths: ["/old/"], permalink: "/new/")
+    let source = ArticleDraft(
+      siteProfileID: profile.id, title: "Read", slug: "read",
+      bodyMarkdown: "📄 <https://EXAMPLE.test:443/old/?a=1#中文> https://example.test/old/#ref.")
+    let service = SlugChangeRedirectService()
+    let impact = try XCTUnwrap(
+      service.impact(target: target, drafts: [target, source], profile: profile))
+    let review = try XCTUnwrap(
+      SlugReferenceUpdateReview(
+        profileID: profile.id, impact: impact, targetSlug: target.slug,
+        sources: [source.id: (source, source.bodyMarkdown, "content/read.md")]))
+    let article = try XCTUnwrap(review.articles.first)
+    XCTAssertEqual(
+      article.changes.map(\.oldTarget),
+      ["https://EXAMPLE.test:443/old/", "https://example.test/old/"])
+    XCTAssertEqual(
+      article.changes.map(\.newTarget),
+      ["https://EXAMPLE.test:443/new/", "https://example.test/new/"])
+    XCTAssertEqual(
+      service.replacementBodies(for: impact, target: target, drafts: [target, source])?[source.id],
+      "📄 <https://EXAMPLE.test:443/new/?a=1#中文> https://example.test/new/#ref.")
+  }
+
   func testPreviewShowsExactUnicodeTokenRangesAndWikiReplacement() throws {
     let profileID = UUID()
     let targetID = UUID()

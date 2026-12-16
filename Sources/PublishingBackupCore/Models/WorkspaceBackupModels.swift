@@ -272,6 +272,10 @@ public struct WorkspaceBackupPreview: Identifiable, Hashable, Sendable {
   public var knowledgeDocumentCount: Int?
   public var rssFeedCount: Int?
   public var rssArticleCount: Int?
+  /// Inspection-only evidence for reopening a snapshot from the recent history.
+  /// This is never encoded into the on-disk backup or stored in user defaults.
+  package var manifestDigest: Data?
+  package var verifiedCategories: [WorkspaceBackupCategory] = []
 
   public init(
     backupURL: URL,

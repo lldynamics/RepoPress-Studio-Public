@@ -6,6 +6,7 @@ import { sendControlCommand } from './control-socket.mjs';
 import { openWorkbenchDatabase } from './database.mjs';
 import { LibraryStore } from './library-store.mjs';
 import { MarkdownStore } from './markdown-store.mjs';
+import { renderTerminalQR } from './qr-code.mjs';
 import { createWorkbenchServer } from './server.mjs';
 
 const usage = `Usage:
@@ -14,7 +15,7 @@ const usage = `Usage:
   node Sources/RepoPressWorkbenchServer/main.mjs --content DIRECTORY [--site-name NAME] [--port PORT] [--origin HTTPS_ORIGIN]
 
 Management subcommands (for a running headless daemon):
-  node Sources/RepoPressWorkbenchServer/main.mjs pair [--socket PATH | --config FILE | --data-dir DIR] [--local]
+  node Sources/RepoPressWorkbenchServer/main.mjs pair [--socket PATH | --config FILE | --data-dir DIR] [--local] [--no-qr]
   node Sources/RepoPressWorkbenchServer/main.mjs devices [--socket PATH | --config FILE | --data-dir DIR] [--json]
   node Sources/RepoPressWorkbenchServer/main.mjs revoke <SHORT_ID|--all> [--socket PATH | --config FILE | --data-dir DIR]
   node Sources/RepoPressWorkbenchServer/main.mjs status [--socket PATH | --config FILE | --data-dir DIR] [--json]
@@ -38,6 +39,7 @@ Serve options:
   --allow-git-push           Enable single-article git push in --repo quick-start mode
   --allow-publish-all        Enable publish-all in --repo quick-start mode
   --no-initial-pair          Skip printing an initial pairing link on startup
+  --no-qr                    Skip printing a terminal QR code with the pairing link
   -h, --help                 Show this help message
 `;
 
@@ -62,6 +64,7 @@ async function runControlSubcommand(subcommand, argv) {
       local: { type: 'boolean', default: false },
       all: { type: 'boolean', default: false },
       json: { type: 'boolean', default: false },
+      'no-qr': { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h' }
     }
   });
@@ -71,7 +74,17 @@ async function runControlSubcommand(subcommand, argv) {
   if (subcommand === 'pair') {
     const res = await sendControlCommand(socketPath, { cmd: 'pair', local: values.local });
     if (values.json) console.log(JSON.stringify(res, null, 2));
-    else console.log(`Pair within two minutes: ${res.link}`);
+    else {
+      console.log(`Pair within two minutes: ${res.link}`);
+      if (!values['no-qr']) {
+        const qr = renderTerminalQR(res.link);
+        if (qr) {
+          console.log('');
+          console.log(qr);
+          console.log('Scan with phone camera, or paste the link/code into RepoPress.');
+        }
+      }
+    }
     return;
   }
   if (subcommand === 'devices') {
@@ -138,6 +151,7 @@ async function runServe(argv) {
       'allow-git-push': { type: 'boolean', default: false },
       'allow-publish-all': { type: 'boolean', default: false },
       'no-initial-pair': { type: 'boolean', default: false },
+      'no-qr': { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h' }
     }
   });
@@ -218,8 +232,18 @@ async function runServe(argv) {
   }
 
   const pair = () => {
-    try { console.log(`Pair within two minutes: ${workbench.issuePairingLink()}`); }
-    catch (error) { console.error(error.message); }
+    try {
+      const link = workbench.issuePairingLink();
+      console.log(`Pair within two minutes: ${link}`);
+      if (!values['no-qr'] && process.stdout.isTTY) {
+        const qr = renderTerminalQR(link);
+        if (qr) {
+          console.log('');
+          console.log(qr);
+          console.log('Scan with phone camera, or paste the link/code into RepoPress.');
+        }
+      }
+    } catch (error) { console.error(error.message); }
   };
   if (!values['no-initial-pair']) pair();
 

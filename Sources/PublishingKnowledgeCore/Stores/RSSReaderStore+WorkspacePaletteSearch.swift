@@ -38,44 +38,51 @@ extension RSSReaderStore {
         )
         var results: [RSSWorkspacePaletteSearchResult] = []
         results.reserveCapacity(headers.count)
-        for header in headers {
+        // Bound the number of large pages held at once. Finish matching and
+        // sanitizing outside the SQLite lock, preserving the FTS result order.
+        var remaining = headers[...]
+        while !remaining.isEmpty {
           try Task.checkCancellation()
-          let record = try database.fullTextRecord(articleID: header.id)
-          let cachedText: String
-          if record?.status == .ready,
-            record?.sourceURL?.absoluteString == header.link?.absoluteString
-          {
-            cachedText = record?.plainText ?? ""
-          } else {
-            cachedText = ""
+          let batch = remaining.prefix(6)
+          let cached = try database.paletteCachedTexts(articleIDs: batch.map(\.id))
+          func cachedText(for header: RSSArticleHeader) -> String {
+            guard let record = cached[Data(header.id.utf8)],
+              record.sourceURL?.absoluteString == header.link?.absoluteString
+            else { return "" }
+            return record.text
           }
-          let needsFeedBodySnippet = !RSSWorkspacePaletteSearchPresentation.containsMatch(
-            query: normalizedQuery,
-            sources: [cachedText, header.readableSummary, header.title]
-          )
-          let feedBodyText: String
-          if needsFeedBodySnippet, let article = try database.article(id: header.id) {
-            feedBodyText = RSSWorkspacePaletteSearchPresentation.preferredFeedBodyText(
+          let fallbackIDs = try batch.compactMap { header -> String? in
+            try Task.checkCancellation()
+            let matched = RSSWorkspacePaletteSearchPresentation.containsMatch(
               query: normalizedQuery,
-              contentHTML: article.contentHTML,
-              snapshotHTML: article.webPageSnapshotHTML
+              sources: [cachedText(for: header), header.readableSummary, header.title]
             )
-          } else {
-            feedBodyText = ""
+            return matched ? nil : header.id
           }
-          results.append(
-            RSSWorkspacePaletteSearchResult(
-              article: header,
-              snippet: RSSWorkspacePaletteSearchPresentation.snippet(
-                query: normalizedQuery,
-                title: header.title,
-                summary: header.readableSummary,
-                cachedText: cachedText,
-                feedBodyText: feedBodyText
+          let bodies = try database.paletteFeedBodies(articleIDs: fallbackIDs)
+          for header in batch {
+            try Task.checkCancellation()
+            let feedBodyText =
+              bodies[Data(header.id.utf8)].map {
+                RSSWorkspacePaletteSearchPresentation.preferredFeedBodyText(
+                  query: normalizedQuery, contentHTML: $0.content, snapshotHTML: $0.snapshot)
+              } ?? ""
+            results.append(
+              RSSWorkspacePaletteSearchResult(
+                article: header,
+                snippet: RSSWorkspacePaletteSearchPresentation.snippet(
+                  query: normalizedQuery,
+                  title: header.title,
+                  summary: header.readableSummary,
+                  cachedText: cachedText(for: header),
+                  feedBodyText: feedBodyText
+                )
               )
             )
-          )
+          }
+          remaining = remaining.dropFirst(batch.count)
         }
+        try Task.checkCancellation()
         return results
       }
 

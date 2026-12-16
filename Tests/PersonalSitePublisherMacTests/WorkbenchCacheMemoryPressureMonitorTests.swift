@@ -8,9 +8,11 @@ import XCTest
 final class WorkbenchCacheMemoryPressureMonitorTests: XCTestCase {
   func testPressureEventsNumberPoliciesAndPrioritizePressureOverNormal() async throws {
     let probe = CachePolicyProbe()
-    let monitor = WorkbenchCacheMemoryPressureMonitor { isEnabled, generation in
-      await probe.record(isEnabled: isEnabled, generation: generation)
-    }
+    let monitor = WorkbenchCacheMemoryPressureMonitor(
+      updateRenderedCaches: { _ in },
+      updateImageCaches: { isEnabled, generation in
+        await probe.record(isEnabled: isEnabled, generation: generation)
+      })
     monitor.receive([])
     XCTAssertEqual(monitor.generation, 0)
     monitor.receive(.warning)
@@ -27,6 +29,37 @@ final class WorkbenchCacheMemoryPressureMonitorTests: XCTestCase {
     XCTAssertEqual(policies, [1: false, 2: false, 3: true, 4: false])
   }
 
+  func testPressureReleasesRenderedHTMLAndFormulasUntilNormal() {
+    let monitor = WorkbenchCacheMemoryPressureMonitor(updateImageCaches: { _, _ in })
+    let cache = RSSArticleHTMLRenderer.RSSArticleRenderCache.shared
+    let article = UUID().uuidString
+    let key = article + "|render"
+    defer {
+      monitor.receive(.normal)
+      cache.invalidate(articleID: article)
+    }
+    let formula = "x^2 + y^2"
+    let original = MarkdownInlineFormulaPresentation.attributedString(for: formula)
+    cache.setHTML("before", forKey: key)
+    XCTAssertEqual(cache.html(forKey: key), "before")
+
+    monitor.receive([.normal, .warning])
+    XCTAssertNil(cache.html(forKey: key))
+    XCTAssertEqual(cache.byteCost, 0)
+    cache.setHTML("late completion", forKey: key)
+    XCTAssertNil(cache.html(forKey: key))
+    let rendered = MarkdownInlineFormulaPresentation.attributedString(for: formula)
+    XCTAssertEqual(rendered.string, original.string)
+    XCTAssertFalse(rendered === original)
+    XCTAssertFalse(rendered === MarkdownInlineFormulaPresentation.attributedString(for: formula))
+
+    monitor.receive(.normal)
+    cache.setHTML("resumed", forKey: key)
+    XCTAssertEqual(cache.html(forKey: key), "resumed")
+    let recovered = MarkdownInlineFormulaPresentation.attributedString(for: formula)
+    XCTAssertTrue(recovered === MarkdownInlineFormulaPresentation.attributedString(for: formula))
+  }
+
   func testKnowledgeStoreBoundAfterPressureInheritsPolicyAndResumesOnNormal() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(
       "memory-pressure-monitor-\(UUID().uuidString)", isDirectory: true)
@@ -41,7 +74,8 @@ final class WorkbenchCacheMemoryPressureMonitorTests: XCTestCase {
     cache.insert(index)
     XCTAssertEqual(cache.count, 1)
 
-    let monitor = WorkbenchCacheMemoryPressureMonitor { _, _ in }
+    let monitor = WorkbenchCacheMemoryPressureMonitor(
+      updateRenderedCaches: { _ in }, updateImageCaches: { _, _ in })
     monitor.receive(.warning)
     monitor.bindKnowledgeStore(store)
     try await waitUntil { cache.count == 0 }

@@ -82,6 +82,45 @@ struct WorkbenchDecodedImage: @unchecked Sendable {
   let value: CGImage
 }
 
+/// Both thumbnail caches keep their own cost accounting. These links let
+/// them promote a hit or discard an arbitrary key without scanning other keys.
+struct ThumbnailCacheOrder<Key: Hashable> {
+  private struct Links {
+    var previous: Key?
+    var next: Key?
+  }
+
+  private var links: [Key: Links] = [:]
+  private(set) var oldest: Key?
+  private var newest: Key?
+
+  mutating func touch(_ key: Key) {
+    guard newest != key else { return }
+    remove(key)
+    if let newest {
+      links[newest]?.next = key
+    } else {
+      oldest = key
+    }
+    links[key] = Links(previous: newest, next: nil)
+    newest = key
+  }
+
+  mutating func remove(_ key: Key) {
+    guard let entry = links.removeValue(forKey: key) else { return }
+    if let previous = entry.previous {
+      links[previous]?.next = entry.next
+    } else {
+      oldest = entry.next
+    }
+    if let next = entry.next {
+      links[next]?.previous = entry.previous
+    } else {
+      newest = entry.previous
+    }
+  }
+}
+
 /// Shared, bounded ImageIO cache. The actor coalesces concurrent loads, which
 /// is important when a grid and inspector request the same asset.
 ///
@@ -118,7 +157,6 @@ actor WorkbenchThumbnailCache {
   private struct CacheEntry {
     let value: WorkbenchDecodedImage
     let byteCost: Int
-    var lastAccess: UInt64
   }
 
   private enum FlightState {
@@ -139,7 +177,8 @@ actor WorkbenchThumbnailCache {
 
   private var values: [Key: CacheEntry] = [:]
   private var cachedBytes = 0
-  private var accessCounter: UInt64 = 0
+  private var cacheOrder = ThumbnailCacheOrder<Key>()
+  private var variantsByPath: [String: Set<Key>] = [:]
   private var cacheRetentionEnabled = true
   private var cacheRetentionGeneration: UInt64 = 0
   private var inFlight: [Key: Flight] = [:]
@@ -173,6 +212,7 @@ actor WorkbenchThumbnailCache {
     for request: WorkbenchThumbnailRequest,
     priority: LoadPriority = .visible
   ) async -> WorkbenchDecodedImage? {
+    guard !Task.isCancelled else { return nil }
     let key = Key(request: request, version: Self.fileVersion(for: request.fileURL))
     let subscriber = UUID()
 
@@ -208,7 +248,8 @@ actor WorkbenchThumbnailCache {
       // subscriptions still deliver their results to the requesting views.
       values.removeAll(keepingCapacity: false)
       cachedBytes = 0
-      accessCounter = 0
+      cacheOrder = ThumbnailCacheOrder()
+      variantsByPath.removeAll()
     }
   }
 
@@ -220,9 +261,12 @@ actor WorkbenchThumbnailCache {
   ) async -> WorkbenchDecodedImage? {
     guard !Task.isCancelled else { return nil }
     if let entry = values[key] {
-      touch(key, entry: entry)
+      cacheOrder.touch(key)
       return entry.value
     }
+    // Replacement invalidates every size of the old file. Release these
+    // before decoding so a failed or oversized replacement also drops them.
+    removeObsoleteVariants(for: key)
 
     return await withCheckedContinuation { continuation in
       if var flight = inFlight[key] {
@@ -336,6 +380,9 @@ actor WorkbenchThumbnailCache {
       return
     }
 
+    // A newer version may have finished first while this decode was suspended.
+    let result =
+      result != nil && Self.fileVersion(for: flight.request.fileURL) == key.version ? result : nil
     if let result, !flight.subscribers.isEmpty {
       insert(result, for: key)
     }
@@ -345,38 +392,39 @@ actor WorkbenchThumbnailCache {
     startQueuedDecodes()
   }
 
-  private func touch(_ key: Key, entry: CacheEntry) {
-    accessCounter &+= 1
-    var updatedEntry = entry
-    updatedEntry.lastAccess = accessCounter
-    values[key] = updatedEntry
+  private func removeObsoleteVariants(for key: Key) {
+    // A path has only one retained version. Recheck at insertion as the
+    // file can change and be restored while its decode is in flight.
+    guard let variants = variantsByPath[key.path], variants.first?.version != key.version else {
+      return
+    }
+    variantsByPath.removeValue(forKey: key.path)
+    for stale in variants { removeCachedValue(for: stale) }
   }
 
   private func insert(_ value: WorkbenchDecodedImage, for key: Key) {
     guard cacheRetentionEnabled else { return }
+    removeObsoleteVariants(for: key)
     let byteCost = Self.byteCost(of: value)
-    if let previous = values.removeValue(forKey: key) {
-      cachedBytes = max(cachedBytes - previous.byteCost, 0)
+    // Deliver oversized results without evicting the useful working set.
+    guard byteCost <= maximumCachedBytes else { return }
+    removeCachedValue(for: key)
+    while values.count >= maximumCachedEntries || cachedBytes > maximumCachedBytes - byteCost {
+      guard let oldest = cacheOrder.oldest else { return }
+      removeCachedValue(for: oldest)
     }
-    accessCounter &+= 1
-    values[key] = CacheEntry(value: value, byteCost: byteCost, lastAccess: accessCounter)
-    let (newTotal, overflow) = cachedBytes.addingReportingOverflow(byteCost)
-    cachedBytes = overflow ? Int.max : newTotal
-    evictLeastRecentlyUsedEntriesIfNeeded()
+    values[key] = CacheEntry(value: value, byteCost: byteCost)
+    variantsByPath[key.path, default: []].insert(key)
+    cacheOrder.touch(key)
+    cachedBytes += byteCost
   }
 
-  private func evictLeastRecentlyUsedEntriesIfNeeded() {
-    while values.count > maximumCachedEntries || cachedBytes > maximumCachedBytes {
-      guard
-        let leastRecentlyUsed = values.min(by: { lhs, rhs in
-          lhs.value.lastAccess < rhs.value.lastAccess
-        })
-      else {
-        return
-      }
-      let removed = values.removeValue(forKey: leastRecentlyUsed.key)
-      cachedBytes = max(cachedBytes - (removed?.byteCost ?? 0), 0)
-    }
+  private func removeCachedValue(for key: Key) {
+    guard let previous = values.removeValue(forKey: key) else { return }
+    cacheOrder.remove(key)
+    variantsByPath[key.path]?.remove(key)
+    if variantsByPath[key.path]?.isEmpty == true { variantsByPath[key.path] = nil }
+    cachedBytes -= previous.byteCost
   }
 
   private static func byteCost(of image: WorkbenchDecodedImage) -> Int {
@@ -386,12 +434,17 @@ actor WorkbenchThumbnailCache {
   }
 
   private static func fileVersion(for url: URL) -> String {
-    let values = try? url.resourceValues(
-      forKeys: [.contentModificationDateKey, .fileSizeKey, .fileResourceIdentifierKey]
-    )
-    let identifier = values?.fileResourceIdentifier.map(String.init(describing:)) ?? ""
-    return
-      "\(identifier):\(values?.contentModificationDate?.timeIntervalSince1970 ?? 0):\(values?.fileSize ?? 0)"
+    // URL resource values can be cached on the instance used by the caller.
+    do {
+      let values = try URL(fileURLWithPath: url.path, isDirectory: false).resourceValues(
+        forKeys: [.contentModificationDateKey, .fileSizeKey, .fileResourceIdentifierKey])
+      let identifier = values.fileResourceIdentifier.map(String.init(describing:)) ?? ""
+      let modified = values.contentModificationDate?.timeIntervalSince1970 ?? 0
+      return "\(identifier):\(modified):\(values.fileSize ?? 0)"
+    } catch {
+      // Missing metadata must invalidate results decoded from a previously readable file.
+      return "unavailable"
+    }
   }
 }
 

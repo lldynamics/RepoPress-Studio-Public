@@ -502,6 +502,32 @@ import XCTest
     }
 
     @MainActor
+    func testRepositoryFixtureUsesOnlyItsOwnExplicitLocalRemote() throws {
+      let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("ScreenshotOrigin-\(UUID().uuidString)", isDirectory: true)
+      let remote = directory.appendingPathComponent("demo-owner/demo-site.git", isDirectory: true)
+      let key = ScreenshotDemoDataService.uiTestRepositoryRootEnvironmentKey
+      let previousRoot = ProcessInfo.processInfo.environment[key]
+      setenv(key, directory.appendingPathComponent("repository-fixture").path, 1)
+      defer {
+        if let previousRoot { setenv(key, previousRoot, 1) } else { unsetenv(key) }
+        try? FileManager.default.removeItem(at: directory)
+      }
+      let persistence = WorkbenchPersistence(
+        fileURL: directory.appendingPathComponent("workbench.json"))
+      _ = try persistence.save(ScreenshotDemoDataService().makeSnapshot())
+      let store = WorkbenchStore(
+        persistence: persistence, keychainTokenStore: .inMemoryAI(),
+        repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
+      let configuredBase = store.activeProfile.repositoryBaseURL
+      ScreenshotDemoDataService.prepareRepositoryFixture(in: store, isUITest: true)
+      XCTAssertEqual(store.activeProfile.repositoryBaseURL, configuredBase)
+      try FileManager.default.createDirectory(at: remote, withIntermediateDirectories: true)
+      ScreenshotDemoDataService.prepareRepositoryFixture(in: store, isUITest: true)
+      XCTAssertEqual(store.activeProfile.repositoryBaseURL, remote.absoluteString)
+    }
+
+    @MainActor
     func testRepositoryFixturePreservesMetadataThroughRealWritesAndRejectsExternalChanges() throws {
       let directory = FileManager.default.temporaryDirectory
         .appendingPathComponent(

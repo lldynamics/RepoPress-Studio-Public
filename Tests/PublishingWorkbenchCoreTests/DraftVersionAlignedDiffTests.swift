@@ -6,6 +6,61 @@ import XCTest
 final class DraftVersionAlignedDiffTests: XCTestCase {
   private let service = DraftVersionComparisonService()
 
+  func testMergeSuggestionsUseFullContextAndKeepLiveInsertionsAndRewrites() throws {
+    let previous = "开头\n\n甲段\n\n分节\n乙段\n后文\n改写前\n结尾"
+    let current = "新引言\n开头\n\n分节\n后文\n改写后\n结尾\n新结语"
+    var comparison = compare(previous, current, contextLineCount: 0)
+    let selected = comparison.alignedBodyRows.filter {
+      comparison.suggestedMergeRowIDs.contains($0.id)
+    }
+    XCTAssertEqual(selected.count, 3)
+    XCTAssertEqual(selected.compactMap(\.previous?.text).filter { !$0.isEmpty }, ["甲段", "乙段"])
+    XCTAssertTrue(selected.allSatisfy { $0.current == nil })
+    let old = ArticleDraft(siteProfileID: UUID(), title: "旧", bodyMarkdown: previous)
+    var live = old
+    live.title = "新"
+    live.bodyMarkdown = current
+    let plan = try XCTUnwrap(
+      DraftVersionPartialRestore(
+        source: .init(draft: old, reason: .manual), current: live, bodyRevision: 4,
+        comparison: comparison, fields: [], rowIDs: comparison.suggestedMergeRowIDs))
+    let result = plan.applying(to: live)
+    XCTAssertEqual(result.title, "新")
+    XCTAssertEqual(result.bodyMarkdown, "新引言\n开头\n\n甲段\n\n分节\n乙段\n后文\n改写后\n结尾\n新结语")
+    comparison.alignedBodyRows.removeAll()
+    XCTAssertTrue(comparison.suggestedMergeRowIDs.isEmpty)
+  }
+
+  func testMergeSuggestionsLeaveAmbiguousAndLiteralTextForManualReview() {
+    for (previous, current) in [
+      ("first\nlast", "last"), ("first\nlast", "first"),
+      ("a\n\nb", "a\nb"), ("a\ntext\nb\na", "a\nb\na"),
+      ("a\nb\nc", "a\nc\nB"), ("a\nb\nb\nc", "a\nc"),
+      ("a\nb\nc\nd", "a\nrewrite\nd"),
+      ("a\nb\n\nc\nd", "a\n\nreplacement\nd"),
+      ("a\nb\nc", "a\nc\nb"), ("a\nb\nc", "a\nc\n a "),
+      ("~~~\na\nb\nc\n~~~", "~~~\na\nc\n~~~"),
+      ("<!--\na\nb\nc\n-->", "<!--\na\nc\n-->"),
+      ("a\n    sample\nc", "a\nc"), ("a\n![photo](file)\nc", "a\nc"),
+      ("a\n# heading\nc", "a\nc"), ("a\n| table |\nc", "a\nc"),
+      ("Café\nmiddle\nend", "Cafe\u{301}\nend"),
+    ] {
+      XCTAssertTrue(compare(previous, current).suggestedMergeRowIDs.isEmpty, previous)
+    }
+  }
+
+  func testMergeSuggestionsDoNotCrossArticleIDsOrUseCollapsedDiffs() {
+    let previous = ArticleDraft(siteProfileID: UUID(), title: "Title", bodyMarkdown: "a\nb\nc")
+    var current = previous
+    current.bodyMarkdown = "a\nc"
+    XCTAssertTrue(
+      service.compare(previous: previous, current: current).suggestedMergeRowIDs.isEmpty)
+    let other = ArticleDraft(siteProfileID: UUID(), title: "Other", bodyMarkdown: "a\nc")
+    XCTAssertTrue(
+      service.compare(previous: previous, current: other, includeAlignedBodyRows: true)
+        .suggestedMergeRowIDs.isEmpty)
+  }
+
   func testIdenticalBodyKeepsAllAlignedLinesWithoutChangingLegacyDiff() {
     let body = "\n相同正文\n"
     let comparison = compare(body, body)

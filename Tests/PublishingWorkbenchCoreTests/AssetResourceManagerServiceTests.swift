@@ -3,6 +3,23 @@ import XCTest
 @testable import PublishingWorkbenchCore
 
 final class AssetResourceManagerServiceTests: XCTestCase {
+  func testOriginalBytesIncludeOnlySuccessfullyOptimizedRepositoryPaths() {
+    func item(_ path: String, _ size: Int64) -> AssetResourceItem {
+      AssetResourceItem(
+        repositoryPath: path, absoluteFilePath: "/" + path, filename: "cover.png",
+        fileExtension: "png", kind: .image, byteSize: size, modifiedAt: nil,
+        dimensions: nil, references: [], canCompress: true)
+    }
+    let items = [
+      item("a/cover.png", 100), item("b/cover.png", 200),
+      item("c/cover.png", 300), item("d/cover.png", 400),
+    ]
+    let result = AssetResourceOptimizationResult(
+      optimizedPaths: ["d/cover.png", "a/cover.png"], savedBytes: 50,
+      skippedPaths: ["b/cover.png"], failedPaths: ["c/cover.png"])
+    XCTAssertEqual(result.originalOptimizedBytes(in: items), 500)
+  }
+
   func testLiteralReferencesInStylesTemplatesScriptsAndConfigurationProtectAssets() throws {
     let root = try temporaryDirectory()
     _ = try makeAssetRepository(at: root)

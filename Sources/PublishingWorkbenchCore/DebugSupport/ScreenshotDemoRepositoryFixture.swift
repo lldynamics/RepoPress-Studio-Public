@@ -69,6 +69,15 @@
 
       var profile = store.activeProfile
       profile.localRepositoryRootPath = rootURL.standardizedFileURL.path
+      // Match the explicit test-owned bare repository, never an arbitrary
+      // origin from the checkout. The normal origin checks still apply.
+      if isUITest, configuredPath?.isEmpty == false {
+        let fixtureRemote = rootURL.deletingLastPathComponent()
+          .appendingPathComponent("demo-owner/demo-site.git", isDirectory: true)
+        if FileManager.default.fileExists(atPath: fixtureRemote.path) {
+          profile.repositoryBaseURL = fixtureRemote.absoluteString
+        }
+      }
       // The publish acceptance test owns only a local bare Git remote. It
       // explicitly disables the demo's public deployment endpoints.
       if isUITest,

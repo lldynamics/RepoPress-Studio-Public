@@ -14,6 +14,66 @@ final class QualityEditorAcceptanceViewportTests: MarkdownEditorAppKitInteractio
     XCTAssertEqual([-1, 1, 2, 3, 50].map(index.utf16Offset(forSourceLine:)), [0, 0, 3, 5, 5])
   }
 
+  func testSourceLineIndexMatchesFullRebuildAcrossReplacementsAndUndo() throws {
+    var body = "标题\n中文 😀\r\ncafe\u{301}\n尾"
+    var index = MarkdownSourceLineIndex(body)
+    func replace(_ range: NSRange, with replacement: String) throws {
+      body = (body as NSString).replacingCharacters(in: range, with: replacement)
+      index = try XCTUnwrap(index.applying(range, in: body))
+      XCTAssertEqual(index.lastScannedUTF16Count, replacement.utf16.count)
+      let expected = MarkdownSourceLineIndex(body)
+      for position in -1...(body.utf16.count + 1) {
+        XCTAssertEqual(
+          index.sourceLine(atUTF16Offset: position), expected.sourceLine(atUTF16Offset: position))
+        XCTAssertEqual(
+          index.utf16Offset(forSourceLine: position), expected.utf16Offset(forSourceLine: position))
+      }
+    }
+
+    let original = body
+    let target = (body as NSString).range(of: "中文 😀")
+    let replacement = "第一行\n👩🏽‍💻\n"
+    try replace(target, with: replacement)
+    try replace(NSRange(location: target.location, length: replacement.utf16.count), with: "中文 😀")
+    XCTAssertEqual(body, original)
+    try replace(NSRange(location: body.utf16.count, length: 0), with: "\n")
+    try replace(NSRange(location: 0, length: 0), with: "\n\n")
+    try replace((body as NSString).range(of: "\r\ncafe\u{301}\n"), with: "\n新段落")
+    try replace(NSRange(location: 0, length: body.utf16.count), with: "")
+    try replace(NSRange(location: 0, length: 0), with: original)
+  }
+
+  func testSourceLineIndexScansOnlyTypedUTF16AndBoundsLocalWorkInLongBody() throws {
+    let line = "段落 😀\n"
+    var body = String(repeating: line, count: 10_000)
+    var index = MarkdownSourceLineIndex(body)
+    let middle = line.utf16.count * 5_000
+    for typed in ["中", "😀", "\n", "文", "\n"] {
+      let range = NSRange(location: middle, length: 0)
+      body = (body as NSString).replacingCharacters(in: range, with: typed)
+      index = try XCTUnwrap(index.applying(range, in: body))
+      XCTAssertEqual(index.lastScannedUTF16Count, typed.utf16.count)
+      XCTAssertEqual(index.utf16Offset(forSourceLine: Int.max), body.utf16.count)
+    }
+    XCTAssertEqual(index.sourceLine(atUTF16Offset: body.utf16.count), 10_003)
+    XCTAssertNil(index.applying(NSRange(location: NSNotFound, length: 0), in: body))
+    XCTAssertNil(index.applying(NSRange(location: 0, length: 0), in: "a" + body))
+    XCTAssertNil(
+      index.applying(
+        NSRange(location: middle, length: 0), in: String(repeating: "x", count: 5000) + body))
+  }
+
+  func testSourceLineIndexIsRebuiltAfterMarkedText() {
+    let initial = "第一行\n第二行"
+    let coordinator = makeCoordinator(source: initial, bodyMarkdown: initial, bodyUTF16Offset: 0)
+    XCTAssertEqual(coordinator.sourceLineIndex.utf16Offset(forSourceLine: 2), 4)
+    let updated = "你\n" + initial
+    coordinator.acceptBodyEdit(
+      updated, replacing: NSRange(location: 0, length: 0), isComposing: true)
+    XCTAssertEqual(coordinator.sourceLineIndex.lastScannedUTF16Count, updated.utf16.count)
+    XCTAssertEqual(coordinator.sourceLineIndex.utf16Offset(forSourceLine: 3), 6)
+  }
+
   func testChangedComfortAppliesAppKitAppearanceAndParagraphFocus() throws {
     let body = makeLongBody()
     let (scroll, view) = makeScrollDocument(body)

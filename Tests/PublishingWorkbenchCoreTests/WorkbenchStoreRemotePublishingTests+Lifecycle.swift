@@ -1061,7 +1061,8 @@ final class WorkbenchStoreRemotePublishingLifecycleTests: WorkbenchStoreRemotePu
       repoName: "site",
       branchName: "publish/batch-recovery",
       targetBranch: "main",
-      commitSHA: "remote-branch-sha"
+      commitSHA: "remote-branch-sha",
+      failureDiagnosis: .verifyRemoteChanges
     )
     store.setReleaseRecords([original])
     XCTAssertEqual(store.activeProfileReleaseLedger.entries.first?.status, .pendingRemoteRecovery)
@@ -1073,6 +1074,8 @@ final class WorkbenchStoreRemotePublishingLifecycleTests: WorkbenchStoreRemotePu
     let recovered = try XCTUnwrap(store.releaseRecords.first)
     XCTAssertEqual(recovered.id, original.id)
     XCTAssertEqual(recovered.kind, .remoteReviewRequest)
+    XCTAssertNil(recovered.failureDiagnosis)
+    XCTAssertNil(store.publishDrawerFeedback?.diagnosis)
     XCTAssertEqual(recovered.commitSHA, "remote-branch-sha")
     XCTAssertEqual(recovered.reviewURL, "https://github.com/owner/site/pull/22")
     XCTAssertEqual(store.activeProfileReleaseLedger.entries.first?.status, .pendingReview)
@@ -1140,6 +1143,8 @@ final class WorkbenchStoreRemotePublishingLifecycleTests: WorkbenchStoreRemotePu
     XCTAssertTrue(
       store.releaseRecords.first?.summary.contains("Pull requests: Read and write") == true)
     XCTAssertTrue(store.publishActionMessage?.contains("Pull requests: Read and write") == true)
+    XCTAssertEqual(store.releaseRecords.first?.failureDiagnosis, .checkAccess)
+    XCTAssertEqual(store.publishDrawerFeedback?.diagnosis, .checkAccess)
     XCTAssertEqual(store.activeProfileReleaseLedger.entries.first?.status, .pendingRemoteRecovery)
 
     let requests = await transport.capturedRequests()

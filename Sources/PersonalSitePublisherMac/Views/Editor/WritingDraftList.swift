@@ -1,6 +1,12 @@
 import PublishingWorkbenchCore
 import SwiftUI
 
+private struct DraftListStatusRefresh: Equatable {
+  let taskVersion: Int
+  let statusRevision: UInt64
+  let filter: DraftListFilter
+}
+
 extension WritingDraftColumn {
   var paginatedDrafts: [ArticleDraft] {
     paginatedDraftSnapshot
@@ -343,10 +349,27 @@ extension WritingDraftColumn {
       .onChange(of: debouncedFilter) { _, _ in
         handleDraftListFilterChange()
       }
-      .onChange(of: draftListState.taskQueueStateVersion) { _, _ in
-        handleDraftListStoreUpdate()
-      }
-      .onChange(of: draftListState.articleStatusRevision) { _, _ in
+      .task(
+        id: DraftListStatusRefresh(
+          taskVersion: draftListState.taskQueueStateVersion,
+          statusRevision: draftListState.articleStatusRevision, filter: debouncedFilter)
+      ) {
+        guard
+          draftListCache.draftTaskQueueStateVersion != draftListState.taskQueueStateVersion
+            || draftListCache.articleStatusRevision != draftListState.articleStatusRevision
+        else { return }
+        // A passive row refresh may run preflight over the entire manuscript.
+        // Recheck after waking because live edits can outpace UI notifications.
+        while debouncedFilter.reviewFilter == nil,
+          let deadline = store.draftListCheckDeadline(for: draftListCache.sourceDraftIDs)
+        {
+          do {
+            try await Task.sleep(until: deadline, clock: .continuous)
+          } catch {
+            return
+          }
+        }
+        guard !Task.isCancelled else { return }
         handleDraftListStoreUpdate()
       }
       .onChange(of: draftListState.repositoryReport) { _, _ in

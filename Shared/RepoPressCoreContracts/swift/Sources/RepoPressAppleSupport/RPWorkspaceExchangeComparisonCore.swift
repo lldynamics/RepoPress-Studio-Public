@@ -55,35 +55,31 @@ public enum RPWorkspaceExchangeComparisonCore {
     incoming: RPWorkspaceExchangeDraft,
     local: RPWorkspaceExchangeDraft
   ) -> [RPWorkspaceExchangeChangedField] {
-    let normalizedIncoming = canonicalizedDraft(incoming)
-    let normalizedLocal = canonicalizedDraft(local)
+    let incoming = canonicalizedDraft(incoming)
+    let local = canonicalizedDraft(local)
     let formatter = ISO8601DateFormatter()
     var fields: [RPWorkspaceExchangeChangedField] = []
-    if normalizedIncoming.title != normalizedLocal.title { fields.append(.title) }
-    if formatter.string(from: normalizedIncoming.date) != formatter.string(from: normalizedLocal.date) {
-      fields.append(.date)
+
+    func compare<Value: Equatable>(_ field: RPWorkspaceExchangeChangedField, _ lhs: Value, _ rhs: Value) {
+      if lhs != rhs { fields.append(field) }
     }
-    if normalizedIncoming.slug != normalizedLocal.slug { fields.append(.slug) }
-    if normalizedIncoming.tags != normalizedLocal.tags { fields.append(.tags) }
-    if normalizedIncoming.categories != normalizedLocal.categories { fields.append(.categories) }
-    if normalizedIncoming.authors != normalizedLocal.authors { fields.append(.authors) }
-    if normalizedIncoming.visibility != normalizedLocal.visibility { fields.append(.visibility) }
-    if normalizedIncoming.summary != normalizedLocal.summary { fields.append(.summary) }
-    if normalizedIncoming.bodyMarkdown != normalizedLocal.bodyMarkdown { fields.append(.bodyMarkdown) }
-    if normalizedIncoming.scope != normalizedLocal.scope { fields.append(.scope) }
-    if normalizedIncoming.sourceDraft != normalizedLocal.sourceDraft { fields.append(.sourceDraft) }
-    if normalizedIncoming.frontMatter != normalizedLocal.frontMatter { fields.append(.frontMatter) }
-    if normalizedIncoming.customFrontMatterPresetFields != normalizedLocal.customFrontMatterPresetFields {
-      fields.append(.customFrontMatterPresetFields)
-    }
-    if normalizedIncoming.targetWordCount != normalizedLocal.targetWordCount {
-      fields.append(.targetWordCount)
-    }
-    if normalizedIncoming.editingActivity != normalizedLocal.editingActivity {
-      fields.append(.editingActivity)
-    }
-    if normalizedIncoming.attachments != normalizedLocal.attachments
-      || normalizedIncoming.coverAttachmentID != normalizedLocal.coverAttachmentID {
+
+    compare(.title, incoming.title, local.title)
+    compare(.date, formatter.string(from: incoming.date), formatter.string(from: local.date))
+    compare(.slug, incoming.slug, local.slug)
+    compare(.tags, incoming.tags, local.tags)
+    compare(.categories, incoming.categories, local.categories)
+    compare(.authors, incoming.authors, local.authors)
+    compare(.visibility, incoming.visibility, local.visibility)
+    compare(.summary, incoming.summary, local.summary)
+    compare(.bodyMarkdown, incoming.bodyMarkdown, local.bodyMarkdown)
+    compare(.scope, incoming.scope, local.scope)
+    compare(.sourceDraft, incoming.sourceDraft, local.sourceDraft)
+    compare(.frontMatter, incoming.frontMatter, local.frontMatter)
+    compare(.customFrontMatterPresetFields, incoming.customFrontMatterPresetFields, local.customFrontMatterPresetFields)
+    compare(.targetWordCount, incoming.targetWordCount, local.targetWordCount)
+    compare(.editingActivity, incoming.editingActivity, local.editingActivity)
+    if incoming.attachments != local.attachments || incoming.coverAttachmentID != local.coverAttachmentID {
       fields.append(.attachments)
     }
     return fields

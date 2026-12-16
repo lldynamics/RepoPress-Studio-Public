@@ -2519,6 +2519,35 @@ final class WorkspaceExchangeCodecTests: XCTestCase {
 final class WorkspaceExchangePathConflictTests: XCTestCase {
   private let articleDate = Date(timeIntervalSince1970: 1_700_000_000)
 
+  func testBackgroundReviewExcludesSkippedSlugsAndRechecksDestination() async throws {
+    let profile = SiteProfile(name: "Target")
+    let source = UUID()
+    let first = portableDraft(sourceProfileID: source, slug: "shared")
+    let second = portableDraft(sourceProfileID: source, slug: "shared")
+    let exchange = package(profiles: [portableProfile(id: source)], drafts: [first, second])
+    let local = ArticleDraft(
+      siteProfileID: profile.id, title: "Existing", date: articleDate, slug: "taken")
+    let mapping: [UUID: WorkspaceExchangeProfileMapping] = [source: .existing(profile.id)]
+    let slugs = [first.id: "bad/slug", second.id: "taken"]
+    let clean = try await WorkspaceExchangePathConflictService.previewConflicts(
+      package: exchange, profileMappings: mapping, slugOverrides: slugs,
+      skippedDraftIDs: [first.id], existingProfiles: [profile], existingDrafts: [])
+    XCTAssertTrue(clean.isEmpty)
+    let changed = try await WorkspaceExchangePathConflictService.previewConflicts(
+      package: exchange, profileMappings: mapping, slugOverrides: slugs,
+      skippedDraftIDs: [first.id], existingProfiles: [profile], existingDrafts: [local])
+    XCTAssertEqual(changed.map(\.sourceDraftID), [second.id])
+    XCTAssertEqual(changed.first?.path, profile.markdownPath(for: local))
+    do {
+      _ = try await WorkspaceExchangePathConflictService.previewConflicts(
+        package: exchange, profileMappings: mapping, slugOverrides: slugs, skippedDraftIDs: [],
+        existingProfiles: [profile], existingDrafts: [local])
+      XCTFail("Restoring a skipped draft must also restore slug validation")
+    } catch WorkspaceExchangeError.invalidSlug(let slug) {
+      XCTAssertEqual(slug, "bad/slug")
+    }
+  }
+
   func testSameSlugOnAnotherSiteDoesNotWarn() throws {
     let siteA = SiteProfile(name: "A")
     let siteB = SiteProfile(name: "B")

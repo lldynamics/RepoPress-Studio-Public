@@ -49,6 +49,25 @@ struct WritingTabCappedTitleLayout: Layout {
   }
 }
 
+enum WritingTabPlacement {
+  static func usesInlineControls(
+    items: [WritingTabDisplayItem], isSplit: Bool, compactHeader: Bool
+  ) -> Bool {
+    !isSplit && !compactHeader && items.count == 1 && items[0].isActive && !items[0].isPinned
+  }
+}
+
+private enum WritingTabAccessoryKey: EnvironmentKey {
+  static let defaultValue: WritingWorkspaceTabBarView? = nil
+}
+
+extension EnvironmentValues {
+  var writingTabAccessory: WritingWorkspaceTabBarView? {
+    get { self[WritingTabAccessoryKey.self] }
+    set { self[WritingTabAccessoryKey.self] = newValue }
+  }
+}
+
 struct WritingWorkspaceTabBarView: View {
   @Environment(\.workbenchAccentColor) private var workbenchAccentColor
   let items: [WritingTabDisplayItem]
@@ -65,6 +84,7 @@ struct WritingWorkspaceTabBarView: View {
   let onSwapSplitPanes: () -> Void
   let onCloseSplit: () -> Void
   var onCreateNewDraft: (() -> Void)? = nil
+  var inline = false
 
   @State private var hoveredTabID: UUID?
 
@@ -87,6 +107,14 @@ struct WritingWorkspaceTabBarView: View {
   }
 
   var body: some View {
+    if inline {
+      trailingControls
+    } else {
+      tabBar
+    }
+  }
+
+  private var tabBar: some View {
     HStack(spacing: WorkbenchSpacing.icon) {
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: WorkbenchSpacing.tight) {
@@ -288,7 +316,14 @@ struct WritingWorkspaceTabBarView: View {
 
   private var splitComparisonMenu: some View {
     Menu {
+      if inline, let onCreateNewDraft {
+        Button("新建文章", action: onCreateNewDraft)
+          .accessibilityIdentifier("writing-tabbar-new-draft")
+      }
       if let activeItem {
+        if inline {
+          Button("关闭标签页") { onCloseTab(activeItem.id) }
+        }
         Button {
           onTogglePin(activeItem.id)
         } label: {

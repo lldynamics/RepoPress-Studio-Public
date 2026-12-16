@@ -30,6 +30,28 @@
     ],
     "script/test_sync_ui_localizations.py": [
       "localization-tests"
+    ],
+    "script/verify_cloud_signature.py": [
+      "cloud-signature-tests",
+      "direct-release-package-tests"
+    ],
+    "script/test_verify_cloud_signature.py": [
+      "cloud-signature-tests",
+      "direct-release-package-tests"
+    ],
+    "script/manage_build_cache.py": [
+      "build-cache-manager-tests",
+      "swift-coverage-tests",
+      "swift-tests-sharding-tests"
+    ],
+    "script/test_manage_build_cache.py": [
+      "build-cache-manager-tests"
+    ],
+    "script/stamp_article_version.py": [
+      "article-version-stamp-tests"
+    ],
+    "script/test_stamp_article_version.py": [
+      "article-version-stamp-tests"
     ]
   },
   "profiles": {
@@ -37,6 +59,10 @@
       "repository-source-boundary",
       "repository-source-boundary-tests",
       "shared-repopress-source-lock",
+      "signing-identity-consistency",
+      "cloud-signature-tests",
+      "build-cache-manager-tests",
+      "article-version-stamp-tests",
       "release-gate-selection-tests",
       "accessibility-static",
       "accessibility-field-tests",
@@ -101,6 +127,10 @@
     {"id":"typography-tests","title":"Typography gate behavior","source":["script/check_typography.py","script/test_typography_gate.py"],"evidence":["10pt caption, caption2, and footnote font-context, system secondary text, raw text style, mini-control, navigation scaling, and fixed-point text regressions"],"strictness":"always","command":["python3","script/test_typography_gate.py"]},
     {"id":"build-version","title":"Single-source build version","groups":["quick"],"source":["Packaging/BuildVersion.xcconfig"],"evidence":["validated marketing version and build number"],"strictness":"always","command":["bash","script/check_build_version.sh"]},
     {"id":"build-version-tests","title":"Build version gate behavior","source":["script/check_build_version.sh"],"evidence":["missing, invalid, placeholder, and mismatch regressions"],"strictness":"always","command":["bash","script/test_build_version_gate.sh"]},
+    {"id":"signing-identity-consistency","title":"Single-source signing identity consistency","groups":["quick"],"source":["Packaging/SigningIdentity.xcconfig","Packaging","ShareExtension","ShortcutExtension","Sources/PersonalSitePublisherMac/App/ExternalKnowledgeImportCoordinator.swift","script/verify_cloud_signature.py"],"evidence":["entitlements, extension Xcode projects, and Swift app-group constants match Packaging/SigningIdentity.xcconfig"],"strictness":"always","command":["python3","script/verify_cloud_signature.py","--check-repo-consistency"]},
+    {"id":"cloud-signature-tests","title":"Cloud signing and identity verification behavior","source":["script/verify_cloud_signature.py","script/test_verify_cloud_signature.py","Packaging/SigningIdentity.xcconfig"],"evidence":["profile signer, expiry, iCloud entitlement, custom root, and repository signing-identity drift regressions"],"strictness":"always","command":["python3","script/test_verify_cloud_signature.py"]},
+    {"id":"build-cache-manager-tests","title":"Build cache allow-list manager behavior","source":["script/manage_build_cache.py","script/test_manage_build_cache.py"],"evidence":["allow-listed build cache inventory, dry-run preview, and safe cleanup regressions"],"strictness":"always","command":["python3","script/test_manage_build_cache.py"]},
+    {"id":"article-version-stamp-tests","title":"Article HTML version stamping behavior","source":["script/stamp_article_version.py","script/test_stamp_article_version.py"],"evidence":["HTML version stamp binding to exact UTF-8 Markdown source digests"],"strictness":"always","command":["python3","script/test_stamp_article_version.py"]},
     {"id":"direct-release-package-path","title":"Developer ID direct-release workflow availability","source":["Packaging/DirectDistribution.entitlements","Packaging/ThirdPartyNotices/Sparkle-LICENSE.txt","ShareExtension/Distribution.entitlements","ShortcutExtension/Distribution.entitlements","script/build_and_run.sh","script/sign_sparkle_framework.sh","script/generate_direct_appcast.sh","script/package_direct_release.sh"],"evidence":["credential-free dry-run","explicit hardened nested signing","validated extension registration declarations and independently signed Share and Shortcuts extensions","Developer ID signed DMG","notarization and stapling workflow","bundled third-party notices","DMG, ZIP, signed appcast, manifest, and SHA-256 outputs"],"strictness":"always","command":["bash","script/package_direct_release.sh","--dry-run"]},
     {"id":"direct-release-package-tests","title":"Developer ID packaging behavior","source":["script/package_direct_release.sh","script/bundle_output_lock.sh","script/sign_sparkle_framework.sh","script/generate_direct_appcast.sh","script/verify_cloud_signature.py","script/test_package_direct_release.sh","script/test_verify_cloud_signature.py"],"evidence":["safe output boundary","extension registration declaration rejection before signing","credential-free prepare mode","Sparkle inside-out signing order","DMG signature, team and app content binding","third-party notice packaging","rejected rebuilds preserve the previous signed artifact set","stable-channel appcast semantics","artifact and signed source identity validation","cloud profile signer and expiry validation"],"strictness":"always","command":["bash","script/test_package_direct_release.sh"]},
     {"id":"direct-release-notarization-readiness","title":"Signed and notarized direct-release artifacts","source":["dist/direct","script/package_direct_release.sh","script/bundle_output_lock.sh"],"evidence":["Developer ID team","hardened runtime","stapled app and DMG tickets","Gatekeeper assessment","signed Sparkle appcast","ZIP and DMG app content identity","artifact SHA-256 manifest bound to the signed source revision"],"strictness":"strict","command":["bash","script/package_direct_release.sh","--validate"]},

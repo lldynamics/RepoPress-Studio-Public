@@ -241,3 +241,38 @@ struct ContentMigrationSupportingSections: View {
     }
   }
 }
+
+extension WorkspaceExchangeRestorePreviewSheet {
+  struct ReviewInput: Equatable {
+    let previewID: UUID
+    let mappings: [UUID: WorkspaceExchangeProfileMapping]
+    let slugs: [UUID: String]
+    let skipped: Set<UUID>
+    let profiles: [SiteProfile]
+    let revision: UInt64
+  }
+
+  struct PathReview {
+    let input: ReviewInput
+    let conflicts: [UUID: WorkspaceExchangePublishPathConflict]
+    let error: String?
+
+    static func evaluate(
+      input: ReviewInput, package: WorkspaceExchangePackage, drafts: [ArticleDraft]
+    ) async -> Self? {
+      do {
+        if !input.slugs.isEmpty { try await Task.sleep(for: .milliseconds(160)) }
+        let rows = try await WorkspaceExchangePathConflictService.previewConflicts(
+          package: package, profileMappings: input.mappings, slugOverrides: input.slugs,
+          skippedDraftIDs: input.skipped, existingProfiles: input.profiles, existingDrafts: drafts)
+        return Self(
+          input: input,
+          conflicts: Dictionary(uniqueKeysWithValues: rows.map { ($0.sourceDraftID, $0) }),
+          error: nil)
+      } catch {
+        guard !Task.isCancelled else { return nil }
+        return Self(input: input, conflicts: [:], error: error.localizedDescription)
+      }
+    }
+  }
+}

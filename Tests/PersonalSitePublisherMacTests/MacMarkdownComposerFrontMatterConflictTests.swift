@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import PublishingDomainContracts
 import PublishingMarkdownCore
+import PublishingTestSupport
 import SwiftUI
 import XCTest
 
@@ -647,12 +648,17 @@ final class MarkdownMetadataPillsInteractionTests: XCTestCase {
 
 @MainActor
 final class MarkdownComposerOutlineIntegrationTests: XCTestCase {
-  func testMountedComposerPinsSelectsAndClosesOutlineThenAppliesMetadata() async throws {
+  private func mountComposer(
+    body: String, analysisClock: any Clock<Duration> = ContinuousClock()
+  ) async throws -> (
+    EditorAccessibilityFixture, MarkdownComposerEditorSessionState, WorkbenchStore, ArticleDraft,
+    UserDefaults
+  ) {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(
       "MountedComposerOutline-\(UUID().uuidString)", isDirectory: true)
     let suite = "MountedComposerOutline-\(UUID().uuidString)"
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-    defer {
+    addTeardownBlock { @MainActor in
       defaults.removePersistentDomain(forName: suite)
       try? FileManager.default.removeItem(at: root)
     }
@@ -661,7 +667,6 @@ final class MarkdownComposerOutlineIntegrationTests: XCTestCase {
       persistence: WorkbenchPersistence(fileURL: root.appendingPathComponent("workbench.json")),
       safeMode: true, keychainTokenStore: .inMemoryAI(),
       repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
-    let body = "## First\nFirst section body\n\n### Child\nChild body\n\n## Last\nLast section body"
     let draft = ArticleDraft(
       siteProfileID: store.activeProfileID, scope: .general, title: "Mounted outline",
       bodyMarkdown: body)
@@ -676,7 +681,7 @@ final class MarkdownComposerOutlineIntegrationTests: XCTestCase {
       isFindReplacePresented: false, findQuery: "", replacementText: "",
       isFindCaseSensitive: false, isFindWholeWord: false, isFindRegularExpression: false,
       findMatchSnapshot: .empty, editorScrollRestorationUpdate: nil, editorScrollProgress: 0,
-      editorBodyRevision: buffer.revision)
+      editorBodyRevision: buffer.revision, analysisClock: analysisClock)
     var fallback = draft
     let router = WorkspaceSceneCommandRouter()
     let ui = EditorAccessibilityFixture(
@@ -689,8 +694,180 @@ final class MarkdownComposerOutlineIntegrationTests: XCTestCase {
           }),
         store: store, editorSessionState: session
       ).environmentObject(router).defaultAppStorage(defaults), width: 1100, height: 800)
-    defer { ui.tearDown() }
+    addTeardownBlock { @MainActor in ui.tearDown() }
     try await ui.wait { session.commandTarget.coordinator?.textView != nil }
+    return (ui, session, store, draft, defaults)
+  }
+
+  func testVisibleOutlineWaitsForLatestNativeEditBeforeRefreshing() async throws {
+    let clock = ManualClock()
+    let body = "## Start\nParagraph\n\n## End\n"
+    let (ui, session, _, _, _) = try await mountComposer(body: body, analysisClock: clock)
+    let view = try XCTUnwrap(session.commandTarget.coordinator?.textView)
+    let label = "2 级标题：Start"
+    // Let deferred mount restoration schedule its background diagnostics first.
+    try await ui.wait { clock.pendingSleepCount == 1 }
+    try ui.press(identifier: "markdown-outline-button")
+    try await ui.wait { ui.element(label: label)?.isAccessibilityEnabled() == true }
+    try ui.press(label: "固定大纲")
+    try await ui.wait {
+      ui.element(identifier: "markdown-outline-dock") != nil
+        && ui.element(label: label)?.isAccessibilityEnabled() == true
+        && clock.pendingSleepCount == 0
+    }
+    let location = NSMaxRange((view.string as NSString).range(of: "## Start"))
+    view.insertText("甲", replacementRange: NSRange(location: location, length: 0))
+    try await ui.wait {
+      session.editorBody.hasPrefix("## Start甲") && clock.pendingSleepCount == 1
+        && ui.element(label: label)?.isAccessibilityEnabled() == false
+    }
+    clock.advance(by: .milliseconds(159))
+    XCTAssertEqual(clock.pendingSleepCount, 1)
+
+    // Wake the previous request while AppKit is ahead of the published body.
+    view.insertText("乙", replacementRange: NSRange(location: location + 1, length: 0))
+    XCTAssertTrue(session.liveBodyMarkdown.hasPrefix("## Start甲乙"))
+    XCTAssertTrue(session.editorBody.hasPrefix("## Start甲\n"))
+    clock.advance(by: .milliseconds(1))
+    XCTAssertEqual(clock.pendingSleepCount, 0)
+    try await ui.wait {
+      session.editorBody.hasPrefix("## Start甲乙") && clock.pendingSleepCount == 1
+    }
+    XCTAssertNil(ui.element(label: label + "甲"))
+    XCTAssertEqual(ui.element(label: label)?.isAccessibilityEnabled(), false)
+    clock.advance(by: .milliseconds(159))
+    XCTAssertEqual(clock.pendingSleepCount, 1)
+    clock.advance(by: .milliseconds(1))
+    try await ui.wait { ui.element(label: label + "甲乙")?.isAccessibilityEnabled() == true }
+    try ui.press(label: "2 级标题：End")
+    let expected = (session.editorBody as NSString).range(of: "## End").location
+    try await ui.wait { session.selectedRange.location == expected }
+  }
+
+  func testClosingOutlineDuringDelayRestoresBackgroundCadence() async throws {
+    let clock = ManualClock()
+    let (ui, session, _, _, _) = try await mountComposer(
+      body: "## First\nFirst body\n\n## Last\n", analysisClock: clock)
+    try await ui.wait { clock.pendingSleepCount == 1 }
+    clock.advance(by: .milliseconds(1_199))
+    XCTAssertEqual(clock.pendingSleepCount, 1)
+    try ui.press(identifier: "markdown-outline-button")
+    try await ui.wait {
+      ui.element(label: "2 级标题：First")?.isAccessibilityEnabled() == true
+        && clock.pendingSleepCount == 0
+    }
+    let view = try XCTUnwrap(session.commandTarget.coordinator?.textView)
+    let location = NSMaxRange((view.string as NSString).range(of: "## First"))
+    view.insertText("X", replacementRange: NSRange(location: location, length: 0))
+    try await ui.wait {
+      session.editorBody.hasPrefix("## FirstX") && clock.pendingSleepCount == 1
+    }
+    try ui.press(label: "关闭文章大纲")
+    try await ui.wait { ui.element(identifier: "markdown-outline-dock") == nil }
+    clock.advance(by: .milliseconds(160))
+    try await ui.wait { clock.pendingSleepCount == 1 }
+    clock.advance(by: .milliseconds(1_039))
+    XCTAssertEqual(clock.pendingSleepCount, 1)
+    clock.advance(by: .milliseconds(1))
+    XCTAssertEqual(clock.pendingSleepCount, 0)
+    let first = try XCTUnwrap(MarkdownOutlineService().outline(in: session.editorBody).first)
+    let marker = "markdown-outline-minimap-\(first.id)"
+    try await ui.wait {
+      ui.element(identifier: marker)?.isAccessibilityEnabled() == true
+    }
+  }
+
+  func testTransientNativeInputReturningToBoundBodyKeepsOutlineRefresh() async throws {
+    let clock = ManualClock()
+    let (ui, session, _, _, _) = try await mountComposer(
+      body: "## Title\nBody\n", analysisClock: clock)
+    try await ui.wait { clock.pendingSleepCount == 1 }
+    try ui.press(identifier: "markdown-outline-button")
+    try await ui.wait { ui.element(label: "2 级标题：Title")?.isAccessibilityEnabled() == true }
+    let view = try XCTUnwrap(session.commandTarget.coordinator?.textView)
+    let location = NSMaxRange((view.string as NSString).range(of: "## Title"))
+    view.insertText("A", replacementRange: NSRange(location: location, length: 0))
+    try await ui.wait {
+      session.editorBody.hasPrefix("## TitleA") && clock.pendingSleepCount == 1
+    }
+    view.insertText("B", replacementRange: NSRange(location: location + 1, length: 0))
+    clock.advance(by: .milliseconds(160))
+    await Task.yield()
+    XCTAssertTrue(session.liveBodyMarkdown.hasPrefix("## TitleAB"))
+    view.insertText("", replacementRange: NSRange(location: location + 1, length: 1))
+    XCTAssertEqual(session.liveBodyMarkdown, session.editorBody)
+    try await ui.wait { ui.element(label: "2 级标题：TitleA")?.isAccessibilityEnabled() == true }
+    XCTAssertEqual(clock.pendingSleepCount, 0)
+  }
+
+  func testPinnedOutlineTracksContinuousTypingAndNavigatesToUpdatedHeading() async throws {
+    let measure = ProcessInfo.processInfo.environment["REPOPRESS_MEASURE_PINNED_OUTLINE"] == "1"
+    let paragraph = String(repeating: "一段正文，带有 Markdown 和 emoji 🌲。\n", count: measure ? 50 : 6)
+    let body = (0..<(measure ? 160 : 20)).map { "## Chapter \($0)\n\(paragraph)" }
+      .joined(separator: "\n")
+    let (ui, session, store, draft, _) = try await mountComposer(body: body)
+    let textView = try XCTUnwrap(session.commandTarget.coordinator?.textView)
+    let label = "2 级标题：Chapter 0"
+    let opened = ContinuousClock.now
+    try ui.press(identifier: "markdown-outline-button")
+    try await ui.wait(timeout: .seconds(30)) {
+      ui.element(label: label)?.isAccessibilityEnabled() == true
+    }
+    try ui.press(label: "固定大纲")
+    try await ui.wait(timeout: .seconds(30)) {
+      ui.element(identifier: "markdown-outline-dock") != nil
+        && ui.element(label: label)?.isAccessibilityEnabled() == true
+    }
+    let pinned = ContinuousClock.now
+    let initialTitle = "## Chapter 0"
+    let suffix = String(body.dropFirst(initialTitle.count))
+    var title = initialTitle
+    var starts: [ContinuousClock.Instant] = []
+    var inserts: [Duration] = []
+    var checks: [Duration] = []
+    let input = measure ? "持续输入测试大纲刷新状态" : "持续输入测试"
+    for character in input {
+      let location = NSMaxRange((textView.string as NSString).range(of: title))
+      guard location != NSNotFound else { return XCTFail("Missing edited heading") }
+      starts.append(.now)
+      textView.insertText(
+        String(character), replacementRange: NSRange(location: location, length: 0))
+      let inserted = ContinuousClock.now
+      inserts.append(starts[starts.count - 1].duration(to: inserted))
+      title.append(character)
+      XCTAssertTrue(textView.string.hasSuffix(title + suffix))
+      checks.append(inserted.duration(to: .now))
+      try await Task.sleep(for: .milliseconds(120))
+      XCTAssertEqual(store.draftBodyEditorBuffer(for: draft.id).bodyMarkdown, title + suffix)
+    }
+    let updated = title + suffix
+    try await ui.wait(timeout: .seconds(30)) { session.editorBody == updated }
+    let committed = ContinuousClock.now
+    try await ui.wait(timeout: .seconds(30)) {
+      session.editorBody == updated
+        && ui.element(label: label + input)?.isAccessibilityEnabled() == true
+    }
+    if measure {
+      let ready = ContinuousClock.now
+      let gaps = zip(starts, starts.dropFirst()).map { $0.duration(to: $1) }
+      print("Pinned outline utf16=\(body.utf16.count) openAndPin=\(opened.duration(to: pinned))")
+      print("Pinned outline editStartIntervals=\(gaps)")
+      print("Pinned outline inserts=\(inserts)")
+      print("Pinned outline documentChecks=\(checks)")
+      let last = try XCTUnwrap(starts.last)
+      print("Pinned outline lastToBody=\(last.duration(to: committed))")
+      print("Pinned outline bodyToOutline=\(committed.duration(to: ready))")
+    }
+    try ui.press(label: "2 级标题：Chapter 1")
+    let target = (updated as NSString).range(of: "## Chapter 1\n").location
+    try await ui.wait { session.selectedRange.location == target }
+    XCTAssertEqual(store.draftBodyEditorBuffer(for: draft.id).bodyMarkdown, updated)
+    XCTAssertTrue(session.editorDocument.hasSuffix(updated))
+  }
+
+  func testMountedComposerPinsSelectsAndClosesOutlineThenAppliesMetadata() async throws {
+    let body = "## First\nFirst section body\n\n### Child\nChild body\n\n## Last\nLast section body"
+    let (ui, session, store, draft, defaults) = try await mountComposer(body: body)
     try ui.press(identifier: "markdown-outline-button")
     let items = MarkdownOutlineService().outline(in: body)
     let rowLabel = String(localized: "\(items[2].level) 级标题：\(items[2].title)")

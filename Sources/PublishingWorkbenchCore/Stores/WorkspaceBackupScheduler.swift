@@ -12,10 +12,11 @@ public final class WorkspaceBackupScheduler: ObservableObject {
   public static let automaticRetentionTotalByteCount: Int64 = 4 * 1_024 * 1_024 * 1_024
   nonisolated public static let selectedDiskBackupMaximumByteCount: Int64 =
     20 * 1_024 * 1_024 * 1_024
-  public static let selectedDiskRecentInventoryLimit = 12
+  nonisolated public static let selectedDiskRecentInventoryLimit = 12
 
   @Published public private(set) var settings: WorkspaceBackupScheduleSettings
   @Published public private(set) var recentBackups: [WorkspaceBackupPreview] = []
+  @Published public private(set) var isRefreshingBackups = false
   @Published public private(set) var invalidRecentBackupCount = 0
   @Published public private(set) var isRunning = false
   @Published public private(set) var statusMessage: String?
@@ -111,11 +112,9 @@ public final class WorkspaceBackupScheduler: ObservableObject {
 
   public func stop() {
     hasStarted = false
-    inventoryGeneration &+= 1
+    invalidateInventory()
     startupTask?.cancel()
     startupTask = nil
-    inventoryTask?.cancel()
-    inventoryTask = nil
     backgroundActivity?.invalidate()
     backgroundActivity = nil
   }
@@ -151,9 +150,7 @@ public final class WorkspaceBackupScheduler: ObservableObject {
     persistSettings()
     scheduleBackgroundActivity()
     guard frequency != .off else {
-      inventoryGeneration &+= 1
-      inventoryTask?.cancel()
-      inventoryTask = nil
+      invalidateInventory()
       return
     }
     Task { @MainActor [weak self] in
@@ -220,6 +217,7 @@ public final class WorkspaceBackupScheduler: ObservableObject {
     updated.destinationIsICloud = destinationIsICloud
     updated.destinationVolumeUUID = selectedVolumeUUID
     updated.deferAutomaticBackupPruningUntilNextBackup = !isLocalDestination
+    invalidateInventory(clearHistory: true)
     settings = updated
     persistSettings()
     Task { @MainActor [weak self] in
@@ -235,6 +233,7 @@ public final class WorkspaceBackupScheduler: ObservableObject {
     updated.preserveAutomaticBackupHistoryOnSelectedDisk = false
     updated.destinationVolumeUUID = nil
     updated.deferAutomaticBackupPruningUntilNextBackup = true
+    invalidateInventory(clearHistory: true)
     settings = updated
     _ = persistSettings()
     Task { @MainActor [weak self] in await self?.refreshRecentBackups() }
@@ -252,22 +251,51 @@ public final class WorkspaceBackupScheduler: ObservableObject {
     }
   }
 
-  public func refreshRecentBackups() async {
-    await refreshLatestBackupStatus()
-    let folderURL = resolvedDestinationFolderURL()
+  private func invalidateInventory(clearHistory: Bool = false) {
     inventoryGeneration &+= 1
-    let generation = inventoryGeneration
     inventoryTask?.cancel()
     inventoryTask = nil
+    isRefreshingBackups = false
+    if clearHistory {
+      recentBackups = []
+      invalidRecentBackupCount = 0
+      statusMessage = nil
+      statusLevel = nil
+    }
+  }
+
+  public func isCurrentSnapshot(_ preview: WorkspaceBackupPreview) -> Bool {
+    !isRunning && !isRefreshingBackups && preview.manifestDigest != nil
+      && recentBackups.contains(preview)
+      && preview.backupURL.deletingLastPathComponent().standardizedFileURL.path
+        == resolvedDestinationFolderURL().standardizedFileURL.path
+  }
+
+  public func refreshRecentBackups() async {
+    guard !isRunning, !Task.isCancelled else { return }
+    invalidateInventory()
+    let generation = inventoryGeneration
+    isRefreshingBackups = true
+    defer {
+      if generation == inventoryGeneration {
+        inventoryTask = nil
+        isRefreshingBackups = false
+      }
+    }
+    await refreshLatestBackupStatus()
+    guard generation == inventoryGeneration, !Task.isCancelled else { return }
+    let folderURL = resolvedDestinationFolderURL()
     if settings.destinationPath != nil && !isICloudDestination {
       do {
-        try validateSelectedBackupVolume(folderURL)
+        try await validateSelectedBackupVolumeOffMain(folderURL)
       } catch {
+        guard generation == inventoryGeneration, !Task.isCancelled else { return }
         recentBackups = []
         invalidRecentBackupCount = 0
         setStatus(error.localizedDescription, level: .error)
         return
       }
+      guard generation == inventoryGeneration, !Task.isCancelled else { return }
     }
     let appVersion = currentApplicationVersion
     let inventoryFileManager = fileManagerDependency
@@ -279,9 +307,12 @@ public final class WorkspaceBackupScheduler: ObservableObject {
       )
     }
     inventoryTask = task
-    let result = await task.value
+    let result = await withTaskCancellationHandler {
+      await task.value
+    } onCancel: {
+      task.cancel()
+    }
     guard inventoryGeneration == generation, !Task.isCancelled else { return }
-    inventoryTask = nil
 
     switch result {
     case .cancelled:
@@ -328,19 +359,22 @@ public final class WorkspaceBackupScheduler: ObservableObject {
     guard hasStarted,
       settings.frequency != .off,
       !isRunning,
-      shouldRunNow
+      await shouldRunNow()
     else {
       return
     }
+    guard hasStarted, settings.frequency != .off, !isRunning else { return }
     await performBackup(isAutomatic: true)
   }
 
-  private var shouldRunNow: Bool {
+  private func shouldRunNow() async -> Bool {
     guard let interval = settings.frequency.interval else { return false }
-    if let lastBackupPath = settings.lastBackupPath,
-      Self.backupPathState(at: URL(fileURLWithPath: lastBackupPath)) == .missing
-    {
-      return true
+    if let lastBackupPath = settings.lastBackupPath {
+      let isMissing = await Task.detached(priority: .utility) {
+        WorkspaceBackupScheduler.backupPathState(at: URL(fileURLWithPath: lastBackupPath))
+          == .missing
+      }.value
+      if isMissing { return true }
     }
     guard let lastBackupAt = settings.lastBackupAt else { return true }
     return Date().timeIntervalSince(lastBackupAt) >= interval
@@ -356,22 +390,26 @@ public final class WorkspaceBackupScheduler: ObservableObject {
       return
     }
 
+    invalidateInventory()
     isRunning = true
     defer { isRunning = false }
 
     let folderURL = resolvedDestinationFolderURL()
+    let dependency = fileManagerDependency
     var transientCandidateURL: URL?
-    defer {
-      if let transientCandidateURL {
-        try? fileManager.removeItem(at: transientCandidateURL)
-      }
-    }
     do {
-      if settings.destinationPath != nil && !isICloudDestination {
-        try validateSelectedBackupVolume(folderURL)
-      }
-      try fileManager.createDirectory(at: folderURL, withIntermediateDirectories: true)
-      let preservesHistory = settings.preserveAutomaticBackupHistoryOnSelectedDisk
+      let initialRequiresVolume = settings.destinationPath != nil && !isICloudDestination
+      let initialVolumeUUID = settings.destinationVolumeUUID
+      try await Task.detached(priority: .utility) {
+        if initialRequiresVolume {
+          try WorkspaceBackupInventoryWorker.validateSelectedBackupVolume(
+            folderURL, expectedUUID: initialVolumeUUID, fileManager: dependency.value
+          )
+        }
+        try dependency.value.createDirectory(at: folderURL, withIntermediateDirectories: true)
+      }.value
+      let preservesHistory =
+        settings.preserveAutomaticBackupHistoryOnSelectedDisk
         && isLocalDiskDestination
       if preservesHistory {
         let estimatedCategories = selectedCategories
@@ -384,18 +422,29 @@ public final class WorkspaceBackupScheduler: ObservableObject {
           settings.preserveAutomaticBackupHistoryOnSelectedDisk, isLocalDiskDestination
         else { throw CancellationError() }
         // Settings or the mounted volume may have changed while estimation yielded.
-        try validateSelectedBackupVolume(folderURL)
-        try requireSelectedDiskBackupSpace(
-          estimatedBytes: estimate,
-          at: folderURL
+        let volumeUUID = settings.destinationVolumeUUID
+        try await Task.detached(priority: .utility) {
+          try WorkspaceBackupInventoryWorker.validateSelectedBackupVolume(
+            folderURL, expectedUUID: volumeUUID, fileManager: dependency.value
+          )
+          try WorkspaceBackupInventoryWorker.requireSelectedDiskBackupSpace(
+            estimatedBytes: estimate, at: folderURL, fileManager: dependency.value
+          )
+        }.value
+      }
+      let finalBackupURL = await Task.detached(priority: .utility) {
+        WorkspaceBackupScheduler.nextAvailableBackupURL(
+          in: folderURL, fileManager: dependency.value
+        ) {
+          WorkspaceBackupScheduler.makeAutomaticBackupFilename()
+        }
+      }.value
+      let backupURL =
+        isAutomatic
+        ? folderURL.appendingPathComponent(
+          ".candidate-\(UUID().uuidString).psworkspacebackup",
+          isDirectory: true
         )
-      }
-      let finalBackupURL = Self.nextAvailableBackupURL(in: folderURL, fileManager: fileManager) {
-        automaticBackupFilename()
-      }
-      let backupURL = isAutomatic
-        ? folderURL.appendingPathComponent(".candidate-\(UUID().uuidString).psworkspacebackup",
-          isDirectory: true)
         : finalBackupURL
       // This path is a package created by this operation. If final validation
       // fails (including a changed external-volume identity), clean only this
@@ -420,21 +469,27 @@ public final class WorkspaceBackupScheduler: ObservableObject {
         )
       }
       let appVersion = currentApplicationVersion
-      let inventoryFileManager = fileManagerDependency
-      let verifiedPreview = try await Task.detached(priority: .utility) {
-        try WorkspaceBackupService(fileManager: inventoryFileManager.value).inspectBackup(
+      let verifyRequiresVolume = settings.destinationPath != nil && !isICloudDestination
+      let verifyVolumeUUID = settings.destinationVolumeUUID
+      let (verifiedPreview, fingerprint) = try await Task.detached(priority: .utility) {
+        let preview = try WorkspaceBackupService(fileManager: dependency.value).inspectBackup(
           at: createdPreview.backupURL,
           currentApplicationVersion: appVersion
         )
+        if verifyRequiresVolume {
+          try WorkspaceBackupInventoryWorker.validateSelectedBackupVolume(
+            folderURL, expectedUUID: verifyVolumeUUID, fileManager: dependency.value
+          )
+        }
+        let digest = WorkspaceBackupService.manifestContentFingerprint(at: preview.backupURL)
+        return (preview, digest)
       }.value
-      if settings.destinationPath != nil && !isICloudDestination {
-        try validateSelectedBackupVolume(folderURL)
-      }
-      let fingerprint = manifestContentFingerprint(at: verifiedPreview.backupURL)
       if isAutomatic, let fingerprint,
         let existingURL = await reusableBackupURL(for: fingerprint, in: folderURL)
       {
-        try fileManager.removeItem(at: verifiedPreview.backupURL)
+        try await Task.detached(priority: .utility) {
+          try dependency.value.removeItem(at: verifiedPreview.backupURL)
+        }.value
         transientCandidateURL = nil
         cloudUploadStatus = await evaluatedCloudUploadStatus(for: existingURL)
         let removed = try await pruneAfterValidatedBackup(
@@ -449,10 +504,16 @@ public final class WorkspaceBackupScheduler: ObservableObject {
         return
       }
       if isAutomatic {
-        if settings.destinationPath != nil && !isICloudDestination {
-          try validateSelectedBackupVolume(folderURL)
-        }
-        try fileManager.moveItem(at: verifiedPreview.backupURL, to: finalBackupURL)
+        let commitRequiresVolume = settings.destinationPath != nil && !isICloudDestination
+        let commitVolumeUUID = settings.destinationVolumeUUID
+        try await Task.detached(priority: .utility) {
+          if commitRequiresVolume {
+            try WorkspaceBackupInventoryWorker.validateSelectedBackupVolume(
+              folderURL, expectedUUID: commitVolumeUUID, fileManager: dependency.value
+            )
+          }
+          try dependency.value.moveItem(at: verifiedPreview.backupURL, to: finalBackupURL)
+        }.value
       }
       transientCandidateURL = nil
       var committedPreview = verifiedPreview
@@ -461,22 +522,31 @@ public final class WorkspaceBackupScheduler: ObservableObject {
       cloudUploadStatus = await evaluatedCloudUploadStatus(for: finalBackupURL)
 
       if settings.destinationPath != nil && !isICloudDestination {
-        try validateSelectedBackupVolume(folderURL)
+        try await validateSelectedBackupVolumeOffMain(folderURL)
       }
       let removedURLs = try await pruneAfterValidatedBackup(
         in: folderURL, keeping: finalBackupURL, preservesHistory: preservesHistory
       )
       let removedPaths = Set(removedURLs.map { $0.standardizedFileURL.path })
+      let candidatePaths =
+        recentBackups
+        .map { $0.backupURL.standardizedFileURL.path }
+        .filter { !removedPaths.contains($0) }
+      let existingPaths: Set<String> =
+        candidatePaths.isEmpty
+        ? []
+        : await Task.detached(priority: .utility) {
+          Set(candidatePaths.filter { dependency.value.fileExists(atPath: $0) })
+        }.value
 
-      var cachedBackups = recentBackups.filter { preview in
-        let path = preview.backupURL.standardizedFileURL.path
-        return !removedPaths.contains(path) && fileManager.fileExists(atPath: path)
+      var cachedBackups = recentBackups.filter {
+        existingPaths.contains($0.backupURL.standardizedFileURL.path)
       }
       cachedBackups.removeAll {
         $0.backupURL.standardizedFileURL.path == committedPreview.backupURL.standardizedFileURL.path
       }
       cachedBackups.append(committedPreview)
-      recentBackups = cachedBackups.sorted { $0.createdAt > $1.createdAt }
+      recentBackups = WorkspaceBackupInventoryWorker.sortedHistory(cachedBackups)
 
       settings.lastBackupAt = Date()
       settings.lastValidationAt = Date()
@@ -498,6 +568,12 @@ public final class WorkspaceBackupScheduler: ObservableObject {
         level: .success
       )
     } catch {
+      if let candidateURL = transientCandidateURL {
+        transientCandidateURL = nil
+        await Task.detached(priority: .utility) {
+          do { try dependency.value.removeItem(at: candidateURL) } catch {}
+        }.value
+      }
       settings.lastError = backupErrorDescription(error)
       guard persistSettings() else { return }
       setStatus(
@@ -514,26 +590,26 @@ public final class WorkspaceBackupScheduler: ObservableObject {
       let path = settings.lastBackupPath
     else { return nil }
     let existingURL = URL(fileURLWithPath: path).standardizedFileURL
-    guard existingURL.deletingLastPathComponent().path == folderURL.standardizedFileURL.path,
-      Self.backupPathState(at: existingURL) == .available
-    else {
+    guard existingURL.deletingLastPathComponent().path == folderURL.standardizedFileURL.path else {
       return nil
     }
     let version = currentApplicationVersion
     let dependency = fileManagerDependency
-    let valid = await Task.detached(priority: .utility) {
+    let reusable = await Task.detached(priority: .utility) {
+      guard WorkspaceBackupScheduler.backupPathState(at: existingURL) == .available else {
+        return false
+      }
       do {
         _ = try WorkspaceBackupService(fileManager: dependency.value).inspectBackup(
           at: existingURL, currentApplicationVersion: version
         )
-        return true
       } catch {
         // Missing or corrupt older copies must never suppress a new backup.
         return false
       }
+      return WorkspaceBackupService.manifestContentFingerprint(at: existingURL) == fingerprint
     }.value
-    guard valid, manifestContentFingerprint(at: existingURL) == fingerprint else { return nil }
-    return existingURL
+    return reusable ? existingURL : nil
   }
 
   private func pruneAfterValidatedBackup(
@@ -545,58 +621,29 @@ public final class WorkspaceBackupScheduler: ObservableObject {
     if isICloudDestination, await evaluatedCloudUploadStatus(for: backupURL) != .uploadConfirmed {
       return []
     }
-    if settings.destinationPath != nil && !isICloudDestination {
-      try validateSelectedBackupVolume(folderURL)
-    }
+    let requiresVolumeValidation = settings.destinationPath != nil && !isICloudDestination
+    let expectedVolumeUUID = settings.destinationVolumeUUID
     let dependency = fileManagerDependency
-    return await Task.detached(priority: .utility) {
-      WorkspaceBackupInventoryWorker.pruneAutomaticBackups(
+    return try await Task.detached(priority: .utility) {
+      if requiresVolumeValidation {
+        try WorkspaceBackupInventoryWorker.validateSelectedBackupVolume(
+          folderURL, expectedUUID: expectedVolumeUUID, fileManager: dependency.value
+        )
+      }
+      return WorkspaceBackupRetentionWorker.pruneAutomaticBackups(
         in: folderURL, keeping: backupURL, now: Date(), fileManager: dependency.value
       )
     }.value
   }
 
-  private func requireSelectedDiskBackupSpace(estimatedBytes: Int64, at folderURL: URL) throws {
-    let attributes = try fileManager.attributesOfFileSystem(forPath: folderURL.path)
-    let available = (attributes[.systemFreeSize] as? NSNumber)?.int64Value ?? 0
-    let volumeCapacity = (attributes[.systemSize] as? NSNumber)?.int64Value ?? 0
-    let proportionalReserve = volumeCapacity > 0 ? volumeCapacity / 20 : 0
-    let reserve = min(
-      max(1 * 1_024 * 1_024 * 1_024, proportionalReserve),
-      2 * 1_024 * 1_024 * 1_024
-    )
-    let required = estimatedBytes.addingReportingOverflow(reserve)
-    guard !required.overflow else {
-      throw WorkspaceBackupError.insufficientDiskSpace(
-        requiredByteCount: Int64.max, availableByteCount: available
+  private func validateSelectedBackupVolumeOffMain(_ folderURL: URL) async throws {
+    let expectedUUID = settings.destinationVolumeUUID
+    let dependency = fileManagerDependency
+    try await Task.detached(priority: .utility) {
+      try WorkspaceBackupInventoryWorker.validateSelectedBackupVolume(
+        folderURL, expectedUUID: expectedUUID, fileManager: dependency.value
       )
-    }
-    guard available >= required.partialValue else {
-      throw WorkspaceBackupError.insufficientDiskSpace(requiredByteCount: required.partialValue, availableByteCount: available)
-    }
-  }
-
-  private func validateSelectedBackupVolume(_ folderURL: URL) throws {
-    let path = folderURL.standardizedFileURL.path
-    guard path == "/Volumes" || path.hasPrefix("/Volumes/") else { return }
-    guard path != "/Volumes" else {
-      throw WorkspaceBackupError.selectedBackupVolumeUnavailable(path)
-    }
-    let firstComponent = path.dropFirst("/Volumes/".count).split(separator: "/").first.map(String.init) ?? ""
-    let expectedMountPath = "/Volumes/\(firstComponent)"
-    let mounted = fileManager.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: []) ?? []
-    guard let mountedVolume = mounted.first(where: { volume in
-      let mountPath = volume.standardizedFileURL.path
-      return mountPath != "/" && mountPath == expectedMountPath
-    }) else {
-      throw WorkspaceBackupError.selectedBackupVolumeUnavailable(path)
-    }
-    guard let expectedUUID = settings.destinationVolumeUUID else {
-      throw WorkspaceBackupError.selectedBackupVolumeIdentityUnavailable(path)
-    }
-    guard let actualUUID = Self.volumeUUID(for: mountedVolume), actualUUID == expectedUUID else {
-      throw WorkspaceBackupError.selectedBackupVolumeChanged(path)
-    }
+    }.value
   }
 
   private func selectedVolumeUUIDForDestination(_ folderURL: URL) throws -> String? {
@@ -617,7 +664,7 @@ public final class WorkspaceBackupScheduler: ObservableObject {
     return uuid
   }
 
-  private static func volumeUUID(for url: URL) -> String? {
+  nonisolated static func volumeUUID(for url: URL) -> String? {
     try? url.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
   }
 
@@ -798,7 +845,7 @@ public final class WorkspaceBackupScheduler: ObservableObject {
     )
   }
 
-  private func automaticBackupFilename() -> String {
+  nonisolated static func makeAutomaticBackupFilename() -> String {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
     formatter.dateFormat = "yyyyMMdd-HHmmss"
@@ -808,7 +855,7 @@ public final class WorkspaceBackupScheduler: ObservableObject {
       "\(WorkspaceBackupService.automaticBackupFilePrefix)\(timestamp)-\(suffix).psworkspacebackup"
   }
 
-  static func nextAvailableBackupURL(
+  nonisolated static func nextAvailableBackupURL(
     in folderURL: URL,
     fileManager: FileManager,
     makeFilename: () -> String
@@ -819,164 +866,6 @@ public final class WorkspaceBackupScheduler: ObservableObject {
       let candidate = folderURL.appendingPathComponent(makeFilename(), isDirectory: true)
       guard fileManager.fileExists(atPath: candidate.path) else { return candidate }
     }
-  }
-
-}
-
-private enum WorkspaceBackupInventoryResult: Sendable {
-  case cancelled
-  case missingFolder
-  case success([WorkspaceBackupPreview], invalidCount: Int)
-  case failure(String)
-}
-
-/// All directory enumeration, package inspection, recursive sizing, and
-/// retention cleanup happen off the scheduler's MainActor. Results are value
-/// types and are published only after the caller's generation check.
-private enum WorkspaceBackupInventoryWorker {
-  private static let automaticRetentionCount = 12
-  private static let automaticRetentionAge: TimeInterval = 90 * 24 * 60 * 60
-  private static let automaticRetentionTotalByteCount: Int64 = 4 * 1_024 * 1_024 * 1_024
-  private static let selectedDiskRecentInventoryLimit = 12
-
-  static func refresh(
-    folderURL: URL,
-    applicationVersion: String,
-    fileManager: FileManager
-  ) -> WorkspaceBackupInventoryResult {
-    guard !Task.isCancelled else { return .cancelled }
-    guard fileManager.fileExists(atPath: folderURL.path) else { return .missingFolder }
-    guard !Task.isCancelled else { return .cancelled }
-    do {
-      let urls = try fileManager.contentsOfDirectory(
-        at: folderURL,
-        includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
-        options: [.skipsHiddenFiles]
-      ).filter { url in
-        url.pathExtension.lowercased() == "psworkspacebackup"
-          && url.lastPathComponent.hasPrefix(WorkspaceBackupService.automaticBackupFilePrefix)
-      }
-      let orderedURLs = urls.sorted { lhs, rhs in
-        let leftDate =
-          (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
-          ?? .distantPast
-        let rightDate =
-          (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
-          ?? .distantPast
-        return leftDate > rightDate
-      }
-      let inventoryURLs = Array(orderedURLs.prefix(selectedDiskRecentInventoryLimit))
-      var previews: [WorkspaceBackupPreview] = []
-      var invalidCount = 0
-      for url in inventoryURLs {
-        guard !Task.isCancelled else { return .cancelled }
-        do {
-          previews.append(
-            try WorkspaceBackupService(fileManager: fileManager).inspectBackup(
-              at: url,
-              currentApplicationVersion: applicationVersion
-            ))
-        } catch {
-          invalidCount += 1
-        }
-      }
-      return .success(previews.sorted { $0.createdAt > $1.createdAt }, invalidCount: invalidCount)
-    } catch {
-      return .failure(error.localizedDescription)
-    }
-  }
-
-  static func pruneAutomaticBackups(
-    in folderURL: URL,
-    keeping currentURL: URL,
-    now: Date,
-    fileManager: FileManager = .default
-  ) -> [URL] {
-    guard fileManager.fileExists(atPath: currentURL.path),
-      currentURL.deletingLastPathComponent().standardizedFileURL.path
-        == folderURL.standardizedFileURL.path,
-      let urls = try? fileManager.contentsOfDirectory(
-        at: folderURL,
-        includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
-        options: [.skipsHiddenFiles]
-      )
-    else { return [] }
-
-    let candidates = urls.filter { url in
-      url.pathExtension.lowercased() == "psworkspacebackup"
-        && url.lastPathComponent.hasPrefix(WorkspaceBackupService.automaticBackupFilePrefix)
-        && url.deletingLastPathComponent().standardizedFileURL.path
-          == folderURL.standardizedFileURL.path
-    }.sorted { lhs, rhs in
-      if lhs.standardizedFileURL.path == currentURL.standardizedFileURL.path {
-        return rhs.standardizedFileURL.path != currentURL.standardizedFileURL.path
-      }
-      if rhs.standardizedFileURL.path == currentURL.standardizedFileURL.path { return false }
-      let leftDate =
-        (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
-        ?? .distantPast
-      let rightDate =
-        (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
-        ?? .distantPast
-      return leftDate > rightDate
-    }
-
-    let cutoff = now.addingTimeInterval(-automaticRetentionAge)
-    let currentPath = currentURL.standardizedFileURL.path
-    var keptCount = 0
-    var keptByteCount: Int64 = 0
-    var removedURLs: [URL] = []
-    for url in candidates {
-      let isCurrent = url.standardizedFileURL.path == currentPath
-      let modifiedAt =
-        (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
-        ?? .distantPast
-      guard !Task.isCancelled else { return removedURLs }
-      let byteCount = directoryByteCount(url, fileManager: fileManager)
-      let exceedsCount = keptCount >= automaticRetentionCount
-      let exceedsAge = modifiedAt < cutoff
-      let totalAddition = keptByteCount.addingReportingOverflow(byteCount)
-      let exceedsTotal =
-        keptByteCount > 0
-        && (totalAddition.overflow || totalAddition.partialValue > automaticRetentionTotalByteCount)
-      if !isCurrent && (exceedsCount || exceedsAge || exceedsTotal) {
-        guard !Task.isCancelled else { return removedURLs }
-        // The scheduler owns only its explicit automatic-backup prefix. Keep
-        // manual/user-named packages outside this bounded cleanup scope.
-        do {
-          try fileManager.removeItem(at: url)
-          removedURLs.append(url)
-        } catch {
-          // A failed cleanup is left visible for the next maintenance pass.
-        }
-        continue
-      }
-      keptCount += 1
-      let addition = keptByteCount.addingReportingOverflow(byteCount)
-      keptByteCount = addition.overflow ? Int64.max : addition.partialValue
-    }
-    return removedURLs
-  }
-
-  private static func directoryByteCount(_ url: URL, fileManager: FileManager) -> Int64 {
-    guard
-      let enumerator = fileManager.enumerator(
-        at: url,
-        includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
-        options: []
-      )
-    else { return 0 }
-    var total: Int64 = 0
-    for case let fileURL as URL in enumerator {
-      guard !Task.isCancelled else { return total }
-      guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-        values.isRegularFile == true
-      else { continue }
-      let size = Int64(values.fileSize ?? 0)
-      let addition = total.addingReportingOverflow(size)
-      total = addition.overflow ? Int64.max : addition.partialValue
-    }
-    return total
   }
 
 }

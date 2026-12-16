@@ -79,8 +79,16 @@ struct MacMarkdownFormattingToolbar: View {
       }
     case .compact:
       formattingRow(items: MarkdownToolbarLayout.primaryFormattingItems)
+    case .essential:
+      formattingRow(items: MarkdownToolbarLayout.essentialItems)
     case .scrollable:
       scrollingFormattingRow
+    }
+  }
+
+  var overflowMenus: some View {
+    ForEach(MarkdownToolbarLayout.overflowMenus) { item in
+      formattingItem(item, showsTitle: true)
     }
   }
 
@@ -153,7 +161,7 @@ struct MacMarkdownFormattingToolbar: View {
         systemName: "plus.square",
         help: "插入代码块、表格、分隔线、视频、站内链接或组件",
         identifier: "markdown-insert-menu",
-        items: MarkdownToolbarLayout.insertMenuItems
+        items: MarkdownToolbarLayout.insertMenuItems, showsTitle: showsTitle
       )
     case .formatMenu:
       groupedMenu(
@@ -161,7 +169,7 @@ struct MacMarkdownFormattingToolbar: View {
         systemName: "paintbrush.pointed",
         help: "行内代码、引用、删除线与中英文排版",
         identifier: "markdown-format-menu",
-        items: MarkdownToolbarLayout.formatMenuItems
+        items: MarkdownToolbarLayout.formatMenuItems, showsTitle: showsTitle
       )
     default:
       secondaryFormattingItem(item, showsTitle: showsTitle)
@@ -235,14 +243,12 @@ struct MacMarkdownFormattingToolbar: View {
     }
   }
 
-  /// Icon-and-title menu so the two grouped entries read differently from
-  /// the single-command icon buttons beside them.
   private func groupedMenu(
     title: LocalizedStringKey,
     systemName: String,
     help: LocalizedStringKey,
     identifier: String,
-    items: [MarkdownToolbarFormattingItem]
+    items: [MarkdownToolbarFormattingItem], showsTitle: Bool
   ) -> some View {
     Menu {
       ForEach(items) { item in
@@ -251,15 +257,13 @@ struct MacMarkdownFormattingToolbar: View {
     } label: {
       HStack(spacing: 3) {
         Image(systemName: systemName)
-        Text(title)
-          .font(.workbenchButtonLabel)
-        Image(systemName: "chevron.down")
-          .font(.system(size: WorkbenchIconSize.indicator, weight: .bold))
-          .foregroundStyle(.workbenchSecondary)
+        if showsTitle || presentation == .standalone {
+          Text(title).font(.workbenchButtonLabel)
+        }
       }
       .fixedSize(horizontal: true, vertical: false)
       .padding(.horizontal, WorkbenchSpacing.tight)
-      .frame(minHeight: 28)
+      .frame(minWidth: 28, minHeight: 28)
       // Without this the icon, title and chevron each surface as a separate
       // menu button to VoiceOver and UI tests.
       .accessibilityElement(children: .ignore)

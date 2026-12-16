@@ -45,10 +45,158 @@ This selection is local artifact evidence, not authorization to distribute it.
 
 ## Bounded background and editor work
 
+Article search visits every draft in scope. Once the result list fills,
+fields whose best possible score is strictly below the cutoff can skip
+ranking. Equal scores still participate in tie breaking. Required terms and
+exclusions continue to determine eligibility across fields. Snippets are
+built only for the final list. To time title hits, sparse body hits and misses
+on 1,000 and 10,000 synthetic articles, run the following test. It reports
+three samples and their median in milliseconds, excluding fixture setup,
+debounce, live-buffer capture and rendering.
+
+```bash
+RUN_DRAFT_FULL_TEXT_SEARCH_BENCHMARK=1 swift test --filter DraftFullTextSearchBenchmarkTests
+```
+
+Within one JPEG compression batch, references to the same source path share
+an encoding result after a content digest check. Each attachment gets its own
+copy if the output is smaller. Count encodes separately from file reads and
+copies when profiling a batch with shared images.
+
+When profiling large workspaces, separate decoding from main-actor store
+installation. Opening an unchanged site leaves missing word counts for the
+next body edit. A guide upgrade compares only guide bodies for backfill.
+Draft recovery and project file reconciliation reuse the document ID index.
+An unbound, current-format snapshot can share its draft array with the store
+until a change requires a copy. Test bound articles separately because
+repository state still needs validation.
+
+Startup finishes workspace and knowledge-library restore checks before loading
+the workspace snapshot and the first RSS page concurrently. Both must finish
+before the coordinator installs the stores. Cancellation at this point leaves
+startup available for another attempt. When a selected directory contains
+multiple workspaces, probing stops at the second candidate. Directory listing
+itself still runs. The startup tests verify overlap and probe counts. Measure
+launch time separately on a representative workspace. First launch probes
+the default root once and checks the parent for ambiguity without decoding
+a lone child again. Manually selecting a parent still validates its child.
+
+While the launch progress view is visible, startup opens the workspace access
+lease off the main actor. Explicit runtimes may create their directory there.
+Demo and performance builds also seed the requested fixture under that lease,
+before restoration and store loading. A cancelled launch that has finished
+seeding reuses the prepared files on retry. Ordinary launches never seed a
+demo workspace.
+
+Measure window visibility separately from readiness. A visible progress window
+does not establish that the editor accepts input. For a slow-storage check,
+hold the record lock only in a new isolated fixture. Verify that the window
+appears while storage waits, then release the lock and verify that the correct
+article opens and accepts edits. Include any timeouts in the results. A
+controlled wait demonstrates responsiveness, not the cause of a past timeout.
+
+The recovery journal, per-article body commits and workspace autosave each
+reuse a timer for successive edits. The timer keeps the first pending edit's
+maximum wait while moving the idle deadline. Changes during a journal write
+form a new batch. Scheduling deadlines exclude time waiting for the main
+actor and disk I/O. Explicit saves still use the existing revision checks.
+
+The Markdown composer observes the active draft through its editor facade.
+Title and status controls keep their bindings. A live edit that restores the
+exact published source advances the revision without rebuilding the body
+index. Empty search state does not need another publication.
+
+Every accepted body change invalidates preflight inputs immediately. During
+continuous typing in one draft, the first change updates publish status on
+the next main-actor turn. With no cached or running check to retire, subsequent
+status notifications wait for 240 ms of idle time, bounded by 600 ms from the
+first deferred update. Switching drafts or receiving a normal buffer update
+supersedes the pending notification. Automatic checks revalidate their input
+identity after waiting.
+
+The ordinary writing list waits for a 240 ms typing pause before rebuilding
+row checks in response to status notifications. It rechecks the last live
+edit when waking, even if the body has been committed in the meantime.
+This keeps a maximum-wait save from running whole-document row preflight
+mid-burst. Review filters, explicit list actions and repository changes
+retain their direct refresh paths. The backlinks disclosure builds its graph
+only when expanded. It uses a background task and displays results only for
+the current article, profile, document revision and privacy setting.
+For regression coverage, run
+`MarkdownComposerPerformanceTests` and `DraftScopedPreflightSchedulingTests`.
+Compare `AutoTypingToDraw` and `AutoTypingStep` separately, including edits
+that restore the original text and the first edit after each restoration.
+
+For a committed insertion with a known edit range, the editor marks the
+visible insertion line for the next display cycle. TextKit can update glyphs
+before the editor draws its own decorations. Waiting for syntax highlighting
+can leave those decorations one debounce interval behind. The redraw uses
+the current TextKit viewport and clips the line to the visible rectangle.
+Marked text, inferred edits and offscreen insertions skip this extra work.
+`MarkdownEditorInitialLayoutTests` checks the dirty rectangle against the
+inserted glyphs before any deferred syntax work runs. The draw interval
+measures the view's draw callback, not the first appearance of native glyphs
+on the display.
+
+The Markdown scroll view sizes the document and centers its text column.
+The editor uses the current horizontal and vertical insets as the container
+origin from the start. Asking AppKit to derive the origin while attaching a
+populated view can lay out the entire manuscript. TextKit then updates the
+ranges of cached paragraphs after the insertion point on each length change.
+Other text views keep AppKit's default origin calculation.
+
+`MarkdownEditorInitialLayoutTests` counts paragraph requests while attaching a
+populated editor and editing at the top. It also checks the origin after an
+inset change and exact UTF-16 restoration after deletion. To measure input
+latency and drawing separately, use the Release typing scenario below.
+
+For first-edit refreshes, check the workspace separately from the editor.
+The window observes module preferences in `WorkspaceModuleVisibilityObserver`.
+Only a change to the effective flags should trigger module navigation and RSS
+refresh handling. Promoting a preview tab can still update the tab strip.
+When comparing root body counts, keep window focus and inspector visibility
+the same. An active window can also collapse its inspector on the first edit.
+
+During a typing burst, SwiftUI can send the last committed binding back to
+the native editor. The editor checks that value before comparing the pending
+AppKit text. A literal match of the body suffix avoids a new substring.
+Differences still go through Swift's Unicode comparison.
+
+For an incremental body edit outside marked-text composition, the coordinator
+shares a contiguous UTF-8 string with the live draft buffer. Native strings
+retain their storage. Bridged strings are copied from their UTF-8 view in
+bulk. The full document is converted only at binding flush. In particular,
+deleting a recent insertion can restore the original text and trigger several
+full-length equality checks. The mounted editor test verifies exact UTF-16
+contents and native storage after inserting and removing a combining sequence
+and an emoji. These checks run after the first-mount timers.
+
+The list checks the Markdown in the supplied drafts. An editor revision that
+has not changed those inputs can reuse the same link report. A change in
+UTF-8 spelling invalidates the match because link offsets use UTF-16.
+The publish badge also reuses the last non-private article's character count
+and H1 headings for exactly matching text and draft ID. It still evaluates
+metadata and theme rules on each read. See `SiteLinkAuditSnapshotStoreTests`,
+`SEOAuditServiceTests` and `MarkdownEditorAppKitInteractionCoordinatorTests`.
+
 Normalized editor scroll positions use the clip view's visible document rect.
 Folding Front Matter excludes its hidden prefix from both progress reporting and
 restoration, so an empty body stays at zero and cannot create a spurious change
 to the session after a safe-exit checkpoint.
+
+Preview scroll synchronization builds the body line index on first use.
+For validated edits near the previous change, the index scans the inserted
+UTF-16 units for line breaks and shares the unchanged offsets. Marked text,
+document switches and edits outside the bounded local window invalidate the
+index. `QualityEditorAcceptanceViewportTests` compares the resulting positions
+with a fresh index and checks the amount of text scanned on a long document.
+
+Content health groups link findings by source article and pending redirects
+by destination. Within an article, repeated targets share fingerprint evidence.
+Even on a cache hit, the current audit supplies the findings and redirect status.
+`ContentHealthIncrementalCacheTests` checks article isolation, ordering, evidence,
+and the size of each article's input. These checks measure work in the index
+and projection steps. Use a trace for end-to-end typing or audit latency.
 
 The shared RSS full-text broker records one diagnostic per extraction attempt, even
 when multiple callers share that request. Its fixed counters distinguish failures,
@@ -84,9 +232,18 @@ article content or search ranking:
   `WorkbenchAsyncCheckpointTests` verifies responsiveness with a blocked writer;
   record and exit tests verify durability and damaged-primary recovery. These
   contracts do not establish a Release latency or peak-memory improvement.
+- Checkpoint reconstruction groups rows by collection and reuses each
+  verified body by digest for that read. Every reference still consumes its
+  logical byte budget. Exit compares a decoded snapshot with a fresh primary
+  read. On-disk encoding is unchanged. To time reconstruction of 128 articles
+  sharing one body, run
+  `REPOPRESS_MEASURE_CHECKPOINT_REBUILD=1 swift test --filter WorkbenchCheckpointRebuildTests`.
+  This excludes storage I/O and the rest of the exit sequence.
 - Debounced analysis computes lightweight outline navigation for the chapter
   markers. Per-section public-risk scanning runs only while the full outline is
-  visible or explicitly requested; opening or pinning schedules current analysis.
+  visible or explicitly requested. Concurrent background requests share a
+  worker only for identical source spelling, context and output scope.
+  Each caller can cancel independently. The last cancellation stops the worker.
 - Optional live block previews retain Markdown source and paint snapshots only
   for visible, inactive blocks. The planner caps document size, block size and
   candidate count. Each rendering session serializes jobs through one reusable
@@ -121,24 +278,48 @@ article content or search ranking:
   a separate capture path below.
 - The long-document height estimator reads UTF-16 in bounded blocks. It keeps
   the same line and column accounting across block boundaries, including CRLF
-  and surrogate pairs. The editor builds the body line index on demand for
-  source-line scroll synchronization and navigation. Native body edits retire
-  that index before the coalesced model update, so line-based operations see
-  inserted and removed lines immediately.
+  and surrogate pairs. One estimate per layout observer can be reused when
+  the exact text, width, font size, line spacing, inset and calibration sample
+  still agree. Visible bounds and tail layout remain live.
+  The editor builds the body line index on demand for
+  source-line scroll synchronization and navigation. Native edits update or
+  invalidate that index before the coalesced model update, so line-based
+  operations see inserted and removed lines immediately.
+- When AppKit cannot supply a reliable edit range, `MarkdownTextEdit.inferred`
+  compares the common prefix and suffix in blocks of contiguous UTF-8 bytes,
+  then checks individual bytes near the edit. It
+  aligns both boundaries to Unicode scalars before converting the changed
+  range to UTF-16. The fallback still has linear worst-case cost. For a
+  focused measurement, compare a fixed document with independent edits at
+  the beginning, middle and end, including emoji. Measure plain Swift and
+  attributed-string inputs separately. Use the typing trace below for the
+  rest of the editing path.
+- Repository image scrolling publishes the visible path to the grid alone.
+  The inspector and keyboard navigation use separate path indexes for the
+  full inventory and the current filtered ordering. Count browser session
+  notifications while changing the scroll position, then measure keyboard
+  moves with an inspector lookup after each move. Include inventory refresh
+  cost when comparing the indexes. These measurements exclude decoding,
+  drawing and actual scroll frame times.
 - [`WorkbenchThumbnailCache`](../Sources/PersonalSitePublisherMac/Support/WorkbenchThumbnailView.swift)
   bounds utility-priority decodes and retained decoded bytes, keeps least-recently
   used entries within its budget, and shares requests between subscribers.
   Cancelling one subscriber preserves the others; a newly visible subscriber
   retries if the previous decode is already cancelling. The limits are owned by
-  that implementation. A large grid may show placeholders while work is queued;
-  original image files are not changed.
+  that implementation. Replacing an image retires earlier cached sizes of the
+  same path in the thumbnail and inline image caches. A late thumbnail decode
+  is checked against the current file version. Oversized thumbnails can still
+  be displayed without evicting useful cached images. The gallery indexes
+  cached sizes by file path. Gallery and RSS cover caches keep separate
+  linked recency lists, so a hit or eviction need not visit every other key.
 - RSS cover thumbnails also have a total retained-byte budget in addition to
   their entry limit. Hits refresh LRU order; a cover larger than the budget is
   delivered to its current consumers without being retained.
 - The application listens for macOS memory-pressure changes. Warning or critical
   pressure releases rebuildable RSS, workbench and inline-attachment image
-  caches and semantic-vector snapshots, and pauses retention until normal
-  pressure returns. Active and queued work still delivers its results; searches
+  caches, rendered RSS HTML, formatted formulas and semantic-vector snapshots.
+  These caches pause retention until normal pressure returns.
+  Active and queued work still delivers its results. Searches
   retain their ranking and permissions. A knowledge library opened later inherits
   the current policy without pressure handling opening a database itself.
   Monotonic policy generations reject stale asynchronous updates. These changes
@@ -259,9 +440,11 @@ article content or search ranking:
 
 Current and whole-document replacement plans run off the main actor in a cancellable task. Installation checks the draft, body revision and text, query, replacement, options, and selection scope again. A stale plan cannot replace newer text. The current replacement remains undoable; replace-all retains its preview. This changes where planning runs, without asserting a measured latency improvement.
 
-Repository content events still perform an authoritative scan. Skipping it would
-leave the visible Git change list stale, so path-only import is not a substitute
-for repository-state refresh.
+Repository content events still refresh the authoritative Git change list.
+The monitor resets its debounce timer at most once per system callback.
+Both the monitor and pending importer bound distinct path hints using
+`RepositoryContentChangeBatch.pathLimit`. Overflow and dropped events discard
+the hints and request full discovery, including articles beyond the limit.
 
 These are workload and correctness contracts, not a measured speedup claim.
 Collect comparable Release traces before assigning a latency or frame-rate gain.
@@ -322,6 +505,111 @@ These tests establish ordering and cancellation. The mounted editor still
 requires AppKit layout assertions, and a virtual clock alone does not measure
 typing latency or native input behavior.
 
+## Checking syntax highlighting during a typing burst
+
+Run the AppKit coordinator on an active Mac display. The measurement fixture
+uses the same 160 sections and 12 heading edits as the pinned outline test.
+
+```bash
+REPOPRESS_MEASURE_SYNTAX_BURST=1 swift test --configuration debug \
+  --filter MarkdownSyntaxBurstTests.testLongDocumentTypingPreviewsEachEditAndSynchronizesOnce
+```
+
+Each edit waits for its local highlight result before sending the next change.
+The last edit also waits for the idle Tree-sitter query. The test checks the
+preview heading, the accumulated edit hint and revision, and compares the final
+highlight snapshot with a fresh parse. The `Syntax burst` output includes the
+number of previews and incremental parses. `cpu` measures process CPU seconds
+during the burst, including editor callbacks and test assertions. `elapsed`
+includes scheduling delays. Both exclude initial parsing and the independent
+reference parse. This test does not measure keystroke-to-display latency.
+
+## First edit and incremental outline analysis
+
+Use a Mac with an active display for the first test. Both switches select a
+160-section document with Chinese text and emoji. Run each test in a fresh
+process and alternate the two builds on the same machine.
+
+```bash
+REPOPRESS_MEASURE_FIRST_MOUNT=1 swift test --configuration debug \
+  --filter MarkdownComposerPerformanceTests.testFirstMountAcceptsAnEditBeforeBackgroundAnalysis
+REPOPRESS_MEASURE_OUTLINE_REVISION=1 swift test --configuration debug \
+  --filter MarkdownEditorAnalysisServiceTests.testEditedHeadingAndShiftedSectionsMatchFreshAnalysis
+```
+
+`First mount` reports view construction (`construct`), time from the same
+start to an editable text view with a bound command target (`ready`), and
+the synchronous first insertion (`insert`). The test checks the native
+document and draft buffer again after binding flush. `rebuild30` times 30
+new SwiftUI view values without remounting the editor. These measurements
+exclude application launch and do not track the first displayed frame.
+
+`Outline revision` measures analysis after editing the first heading with a
+completed full analysis in the cache. The check against a fresh analysis
+runs outside the timer. It covers shifted section positions, diagnostics,
+risk summaries and available actions. For the delay a user experiences
+while typing, use the pinned-outline test below.
+
+## Typing with the outline pinned
+
+Run this on a Mac with an active display. The test opens the article outline,
+waits for an enabled heading, pins the panel, and types into the first heading
+through the mounted editor's `NSTextView`. It checks the live document and
+draft buffer after each edit, then waits for the renamed heading and navigates
+to the next section at its new UTF-16 position.
+
+```bash
+REPOPRESS_MEASURE_PINNED_OUTLINE=1 swift test --configuration debug \
+  --filter MarkdownComposerOutlineIntegrationTests.testPinnedOutlineTracksContinuousTypingAndNavigatesToUpdatedHeading
+```
+
+The environment switch expands the fixture to 160 sections and 12 edits.
+Compare each interval separately on the same machine. For the time from
+the last keystroke to an actionable outline, add `lastToBody` and
+`bodyToOutline` within each run before computing the median.
+
+The document binding coalesces native edits first. Automatic analysis uses
+the shorter `MarkdownEditorAutomationPolicy.visibleOutlineIdleDelay` while
+the outline is open. The shared background delay still applies to automatic
+diagnostics with the panel closed and to SSG data. Opening or pinning the
+outline explicitly requests an immediate analysis. The clock-driven tests
+in `MarkdownComposerOutlineIntegrationTests` check scheduling separately
+from the wall-clock measurement.
+
+| Field | Scope |
+| --- | --- |
+| `openAndPin` | Opening and pinning, including accessibility queries and background analysis |
+| `inserts` | Synchronous `NSTextView.insertText` calls, ending before the document assertion |
+| `documentChecks` | Per-edit verification of the document suffix in the test |
+| `editStartIntervals` | Time between insert starts, including the 120 ms pause, assertions and main-thread scheduling |
+| `lastToBody` | Last insert start to observation of the final bound body, after the last buffer check |
+| `bodyToOutline` | From that observation until the renamed heading is accessible and enabled, including the idle delay and polling |
+
+Keep other builds idle when comparing timings. Use the Release capture below
+to measure time to drawing or investigate a hang. Native input method testing
+requires a manual capture.
+
+## Repository image grid scrolling
+
+Use a Mac with an active display. Let other builds and captures finish first.
+The default test mounts the real browser with a small inventory. For the
+larger run, use the same test with the measurement flag set.
+
+```bash
+RUN_REPOSITORY_IMAGE_SCROLL_BENCHMARK=1 swift test --configuration debug \
+  --filter RepositoryImageBrowserPresentationTests.testMountedRepositoryGridScrollsAndDisplaysThumbnails
+```
+
+The test loads 5,000 temporary 640 × 432 PNG files with two solid colors.
+It checks visible thumbnail pixels before and after moving the native scroll
+view. Setup and pixel sampling are outside the timed section. The
+`REPOSITORY_IMAGE_SCROLL_BENCHMARK` line reports the distance in points and
+the intervals between main-thread display link callbacks while idle and
+while scrolling. Compare the scrolling distribution with the idle median on
+that display. This exercise covers UI responsiveness with simple thumbnails.
+Actual presented frames, physical trackpad input and the cost of decoding
+high-resolution photographs require separate observations.
+
 ## Markdown scenarios
 
 The Markdown migration has three fixture contracts and two interaction drivers:
@@ -347,6 +635,24 @@ Programmatic `markdown-typing` is not native IME composition. Its report records
 through the native text input system. The trace still cannot identify the input
 source or prove that a candidate window appeared, so operator review remains
 required.
+
+In a programmatic typing capture, `automaticTyping.stepP95Milliseconds`
+measures the synchronous AppKit insertion call. The separate
+`automaticTyping.editToDraw` summary starts just before insertion and ends
+after the first subsequent draw of the visible text view. It includes
+time waiting for AppKit but does not measure physical keyboard events,
+IME candidate selection or presentation on the display. If another edit
+arrives first, the earlier interval can remain unpaired. Report the sample
+count and `unmatchedBeginCount` with the percentiles. A missing probe in an
+older trace yields a null summary. The drawing observations do not change
+the existing performance thresholds.
+
+For a before-and-after comparison, keep the Release configuration, document,
+edit sequence, start delay and typing interval fixed. In Time Profiler, inspect
+main-thread samples between the end of each `AutoTypingStep` and its matching
+`AutoTypingToDraw` end. Inspect the gap to the next edit separately for list
+refreshes or preflight work. Report total interaction duration too, since
+delayed timers can make the actual edit cadence slower than requested.
 
 For every Markdown trace, the analyzer requires the configured sample,
 frame-budget, hang, overlay, and fallback conditions. Query the current

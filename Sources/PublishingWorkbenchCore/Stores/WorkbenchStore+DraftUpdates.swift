@@ -28,23 +28,9 @@ extension PublishingStore {
       updated.recordLocalUpdate(replacing: previous)
     }
     let hasUnsavedDraftChange = previous.map { $0 != updated } ?? true
-    if let previous, previous.slug.trimmedForPublishing != updated.slug.trimmedForPublishing {
-      let profile = store.profile(for: previous)
-      let resolver = SiteArticleURLResolver()
-      let previousRoute = resolver.relativeWebPath(
-        from: profile.markdownPath(for: previous),
-        profile: profile,
-        permalink: previous.permalink
-      )
-      let nextRoute = resolver.relativeWebPath(
-        from: profile.markdownPath(for: updated),
-        profile: profile,
-        permalink: updated.permalink
-      )
-      if previousRoute != nextRoute {
-        updated.recordPendingSlugRedirectPath(previousRoute)
-        updated.pendingSlugRedirectPaths.removeAll { $0 == nextRoute }
-      }
+    if let previous, hasUnsavedDraftChange {
+      SlugChangeRedirectService.recordRouteChange(
+        from: previous, to: &updated, profile: store.profile(for: previous))
     }
     if hasUnsavedDraftChange, let previous,
       previous.softwareGuideID != nil,
@@ -100,6 +86,44 @@ extension PublishingStore {
 }
 
 extension WorkbenchStore {
+  /// SwiftUI metadata bindings can carry an older copy of the body even
+  /// when the metadata revision is current. Body edits use the revisioned
+  /// editor buffer, including edits that are still waiting for autosave.
+  @discardableResult
+  public func updateDraftMetadataFromEditor(_ draft: ArticleDraft) -> Bool {
+    applyEditorUpdate(draft, metadataOnly: true)
+  }
+
+  /// Whole-document callers such as template creation supply body content.
+  @discardableResult
+  public func updateDraftFromEditor(_ draft: ArticleDraft) -> Bool {
+    applyEditorUpdate(draft, metadataOnly: false)
+  }
+
+  private func applyEditorUpdate(_ draft: ArticleDraft, metadataOnly: Bool) -> Bool {
+    guard let current = drafts.first(where: { $0.id == draft.id }) else {
+      setPublishActionMessage(
+        CoreL10n.text("这篇文章已被删除或下线，旧编辑器的更改未写入。"),
+        status: .warning
+      )
+      persistenceStore.markStatus("编辑冲突：已拒绝写入不存在的文章")
+      return false
+    }
+    guard draft.editorMetadataRevision == current.editorMetadataRevision else {
+      setPublishActionMessage(
+        CoreL10n.text("另一窗口已更新这篇文章，刚才的陈旧元数据未写入；编辑器已同步到最新版本。"),
+        status: .warning
+      )
+      persistenceStore.markStatus("编辑冲突：已保留另一窗口的最新版本")
+      return false
+    }
+    var contentUpdate = draft
+    if metadataOnly { contentUpdate.preserveEditorBodyState(from: current) }
+    contentUpdate.preserveRepositoryState(from: current)
+    updateDraft(contentUpdate)
+    return true
+  }
+
   public func updateDraft(_ draft: ArticleDraft) {
     let buffer = draftBodyEditorBuffer(for: draft.id)
     var bufferedDraft = draft

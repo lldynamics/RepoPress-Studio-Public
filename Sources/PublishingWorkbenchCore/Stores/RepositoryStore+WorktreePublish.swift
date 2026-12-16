@@ -90,7 +90,7 @@ extension RepositoryStore {
       )
       return nil
     } catch {
-      store.setGitActionMessage(error.localizedDescription, status: .failure)
+      store.setGitActionFailure(error)
       return nil
     }
   }
@@ -195,13 +195,13 @@ extension RepositoryStore {
       } else {
         status = .failure
       }
-      store.setGitActionMessage(error.localizedDescription, status: status)
+      store.setGitActionFailure(error, status: status)
       if store.activeProfileID == profile.id {
         await scanRepositoryAsync(store: store)
       }
       return nil
     } catch {
-      store.setGitActionMessage(error.localizedDescription, status: .failure)
+      store.setGitActionFailure(error)
       return nil
     }
   }

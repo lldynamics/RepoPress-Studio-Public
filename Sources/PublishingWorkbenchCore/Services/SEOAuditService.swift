@@ -74,15 +74,43 @@ public struct SEOAuditReport: Codable, Hashable, Sendable {
 public struct SEOAuditService: Sendable {
   private let frontMatterRenderer: FrontMatterRenderer
 
+  /// Only these two values depend solely on the Markdown. Keep one immutable
+  /// analysis for repeated badge reads, never a complete report or profile.
+  final class BodyAnalysis: Sendable {
+    fileprivate let input: DraftMarkdownSnapshot
+    fileprivate let characterCount: Int
+    fileprivate let headings: [String]
+
+    fileprivate init(input: DraftMarkdownSnapshot) {
+      self.input = input
+      characterCount = input.markdown.trimmedForPublishing.count
+      headings = SEOAuditService.h1Headings(in: input.markdown)
+    }
+  }
+
   public init(frontMatterRenderer: FrontMatterRenderer = FrontMatterRenderer()) {
     self.frontMatterRenderer = frontMatterRenderer
   }
 
   public func report(draft: ArticleDraft, profile: SiteProfile) -> SEOAuditReport {
+    var analysis: BodyAnalysis?
+    return report(draft: draft, profile: profile, reusing: &analysis)
+  }
+
+  func report(
+    draft: ArticleDraft, profile: SiteProfile, reusing previous: inout BodyAnalysis?
+  ) -> SEOAuditReport {
+    let input = DraftMarkdownSnapshot(id: draft.id, markdown: draft.bodyMarkdown)
+    let analysis: BodyAnalysis
+    if !draft.isPrivate, let cached = previous, cached.input == input {
+      analysis = cached
+    } else {
+      analysis = BodyAnalysis(input: input)
+      previous = draft.isPrivate ? nil : analysis
+    }
     let title = draft.title.trimmedForPublishing
     let summary = draft.summary.trimmedForPublishing
-    let body = draft.bodyMarkdown.trimmedForPublishing
-    let h1Headings = h1Headings(in: draft.bodyMarkdown)
+    let h1Headings = analysis.headings
     let sharingImage = profile.seoSharingImageResolution(for: draft)
     let hasCover = sharingImage.path != nil
 
@@ -109,7 +137,7 @@ public struct SEOAuditService: Sendable {
     return SEOAuditReport(
       titleCharacterCount: title.count,
       summaryCharacterCount: summary.count,
-      bodyCharacterCount: body.count,
+      bodyCharacterCount: analysis.characterCount,
       h1Count: h1Headings.count,
       hasPublishableCoverImage: hasCover,
       markdownPath: profile.markdownPath(for: draft),
@@ -404,7 +432,7 @@ public struct SEOAuditService: Sendable {
     ]
   }
 
-  private func h1Headings(in markdown: String) -> [String] {
+  private static func h1Headings(in markdown: String) -> [String] {
     markdown.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
       .compactMap { line -> String? in
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)

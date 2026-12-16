@@ -1,9 +1,9 @@
 'use strict';
 
 (() => {
-  function matchCommands(commands, rawQuery, articlesOnly) {
+  function matchCommands(commands, rawQuery, articlesOnly, commandsOnly = false) {
     const trimmed = (rawQuery || '').trim();
-    const isCommandMode = !articlesOnly && (trimmed === '' || trimmed.startsWith('>'));
+    const isCommandMode = !articlesOnly && (commandsOnly || trimmed === '' || trimmed.startsWith('>'));
     const commandFilter = (isCommandMode ? trimmed.slice(trimmed.startsWith('>') ? 1 : 0) : trimmed).trim().toLowerCase();
     const matched = (articlesOnly ? [] : commands).filter(cmd => {
       if (!cmd.available()) return false;
@@ -27,6 +27,10 @@
   function connect(ctx) {
     const { $, ui, areas, api, stored, remember } = ctx;
     const globalDialog = $('global-dialog');
+    const shortcut = document.createElement('kbd');
+    shortcut.textContent = /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || '') ? '⌘K' : 'Ctrl+K';
+    $('global-search').append(shortcut);
+    $('global-search').title = ui('打开统一搜索与快捷命令') + ' · ' + shortcut.textContent;
     let globalEpoch = 0;
     let globalTimer = null;
 
@@ -137,11 +141,36 @@
           run: () => $('new').click()
         },
         {
+          label: ui('新建仅本地草稿'),
+          keywords: ['local', 'draft', 'new'],
+          available: () => fullWorkbench && cap('localDrafts') && areas.writing && !$('new').disabled,
+          run: () => ctx.createLocalDraft()
+        },
+        {
+          label: ui('对照文章'),
+          keywords: ['compare', 'split', 'reference', '并排', '译文'],
+          available: () => canEdit && ctx.isSplitViewport() && !$('compare-article').disabled,
+          run: () => $('compare-article').click()
+        },
+        ...['compact-heading', 'pin-article', 'article-history', 'show-calendar'].map(id => ({
+          label: $(id).textContent,
+          keywords: [id],
+          available: () => areas.writing && !$(id).hidden && !$(id).disabled &&
+            (id === 'show-calendar' ? fullWorkbench : Boolean(article)),
+          run: () => $(id).click()
+        })),
+        {
           label: ui("页内查找与替换"),
           shortcut: mod + 'F',
           keywords: ['find', 'replace', 'search', '查找', '替换'],
           available: () => canEdit && typeof ctx.openFindBar === 'function',
           run: () => ctx.openFindBar()
+        },
+        {
+          label: ui("可视化插入 Markdown 块"),
+          keywords: ['insert', 'table', 'code', 'callout', 'footnote', 'details', '表格', '代码块', '提示框', '脚注'],
+          available: () => canEdit && Boolean($('insert-block-btn')) && !$('insert-block-btn').disabled,
+          run: () => $('insert-block-btn').click()
         },
         {
           label: ui("编辑文章标题"),
@@ -153,13 +182,13 @@
           label: ui("并排预览"),
           shortcut: mod + shift + 'P',
           keywords: ['split', 'preview', '预览'],
-          available: () => fullWorkbench && canEdit && ctx.isSplitViewport(),
+          available: () => fullWorkbench && cap('preview') && canEdit && ctx.isSplitViewport(),
           run: () => ctx.toggleSplitPreview()
         },
         {
           label: ui("正文预览"),
           keywords: ['preview', 'markdown'],
-          available: () => fullWorkbench && areas.writing && !$('preview').disabled,
+          available: () => fullWorkbench && cap('preview') && areas.writing && !$('preview').disabled,
           run: () => $('preview').click()
         },
         {
@@ -171,7 +200,7 @@
         {
           label: ui("文章大纲"),
           keywords: ['outline', 'toc', 'headings', '目录'],
-          available: () => fullWorkbench && areas.writing && !$('show-outline').disabled,
+          available: () => fullWorkbench && cap('outline') && areas.writing && !$('show-outline').disabled,
           run: () => {
             if ($('outlinePanel')) void ctx.toggleOutlinePanel();
             else $('show-outline').click();
@@ -279,7 +308,7 @@
         {
           label: ui("显示本地草稿"),
           keywords: ['local', 'drafts'],
-          available: () => fullWorkbench && areas.writing && Boolean($('includeLocalToggle')) && !$('includeLocalToggle').disabled,
+          available: () => fullWorkbench && cap('localDrafts') && areas.writing && !$('includeLocalToggle').disabled,
           run: () => $('includeLocalToggle').click()
         },
         {
@@ -313,11 +342,21 @@
           run: () => { void areas.select('site'); }
         },
         {
-          label: ui("站点体检"),
-          keywords: ['health', 'audit', 'check'],
-          available: () => areas.available('site'),
-          run: () => { void areas.select('site', { section: "health" }); }
+          label: ui('任务中心'),
+          keywords: ['tasks', 'activity'],
+          available: () => true,
+          run: () => $('taskCenterBtn').click()
         },
+        ...[
+          ['health', ui('站点体检'), ['health', 'audit', 'check']],
+          ['history', ui('近期发布'), ['deploy', 'history', '发布记录']],
+          ['settings', ui('发布设置'), ['settings', 'publish']],
+          ['migration', ui('内容迁移'), ['migration', 'import']]
+        ].map(([section, label, keywords]) => ({
+          label, keywords,
+          available: () => areas.available('site'),
+          run: () => { void areas.select('site', { section }); }
+        })),
         {
           label: ui("键盘快捷键一览"),
           shortcut: mod + '/',
@@ -335,10 +374,14 @@
       const results = $('global-results');
       results.replaceChildren();
       const articlesOnly = $('search-scope').value === 'writing';
-      $('search-sites').hidden = articlesOnly;
-      $('global-query').placeholder = articlesOnly ? ui('当前站点全文搜索') : ui('搜索文章、资料和订阅');
+      const commandsOnly = $('search-scope').value === 'commands';
+      $('search-sites').hidden = articlesOnly || commandsOnly || !rawQuery || rawQuery.startsWith('>') || !areas.available('site');
+      $('save-query').hidden = commandsOnly || !rawQuery;
+      $('saved-queries').hidden = commandsOnly;
+      $('global-query').placeholder = commandsOnly ? ui('输入命令名称') :
+        articlesOnly ? ui('当前站点全文搜索') : ui('搜索文章、资料和订阅');
       if (articlesOnly && !rawQuery) return;
-      const { isCommandMode, matched: matchedCommands } = matchCommands(quickCommandsList(), rawQuery, articlesOnly);
+      const { isCommandMode, matched: matchedCommands } = matchCommands(quickCommandsList(), rawQuery, articlesOnly, commandsOnly);
       if (matchedCommands.length) {
         const cmdSection = document.createElement('section');
         if (isCommandMode) {
@@ -540,7 +583,7 @@
 
     window.visualViewport?.addEventListener('resize', sizeSearchViewport);
     window.visualViewport?.addEventListener('scroll', sizeSearchViewport);
-    $('global-search').onclick = () => openSearch(areas.writing ? 'writing' : 'workspace');
+    $('global-search').onclick = () => openSearch('workspace');
     $('search-scope').onchange = searchWorkspace;
     $('global-query').oninput = searchWorkspace;
     globalDialog.addEventListener('keydown', event => {

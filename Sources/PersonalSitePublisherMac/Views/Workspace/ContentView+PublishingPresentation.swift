@@ -347,7 +347,7 @@ extension ContentView {
             section: .writing,
             draft: Binding(
               get: { store.draft(for: request.draftID) ?? initialDraft },
-              set: { store.updateDraftFromEditor($0) }
+              set: { store.updateDraftMetadataFromEditor($0) }
             ),
             store: store,
             rssStore: rssStore,

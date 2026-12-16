@@ -270,6 +270,8 @@ extension MacMarkdownTextView.Coordinator {
       return current.content != desired.content || current.documentRange != desired.documentRange
         || current.minimumLineHeight != desired.minimumLineHeight
     }
+    let storage = textView.textStorage
+    storage?.beginEditing()
     for key in obsoleteKeys {
       let currentRange =
         inlineAttachmentDrawingDescriptors[key]?.documentRange
@@ -293,6 +295,7 @@ extension MacMarkdownTextView.Coordinator {
     }
 
     var didMutateDrawings = !obsoleteKeys.isEmpty
+    var newlyInstalledKeys: Set<String> = []
     for (key, candidate) in desiredCandidates {
       if let current = inlineAttachmentDrawingDescriptors[key],
         current.content == candidate.content,
@@ -308,39 +311,46 @@ extension MacMarkdownTextView.Coordinator {
         }
         continue
       }
-      installInlineAttachmentDrawing(
+      if installInlineAttachmentDrawing(
         candidate: candidate,
         key: key,
         in: textView,
         rangeResolver: rangeResolver
-      )
-      if inlineAttachmentDrawingDescriptors[key] != nil {
-        didMutateDrawings = true
+      ) {
+        newlyInstalledKeys.insert(key)
       }
     }
+    storage?.endEditing()
     // A newly expanded card can shift every following card. Measure only
     // after all visible paragraph styles are installed, independent of the
     // dictionary iteration order used above.
     rangeResolver.manager.ensureLayout(for: rangeResolver.baseTextRange)
     for (key, candidate) in desiredCandidates {
-      guard let current = inlineAttachmentDrawingDescriptors[key],
-        let frame = inlineAttachmentDrawingFrame(
-          for: candidate, in: textView, rangeResolver: rangeResolver),
-        frame != current.frame
-      else { continue }
-      inlineAttachmentDrawingDescriptors[key] = MarkdownInlineAttachmentDrawing(
-        key: current.key,
-        content: current.content,
-        documentRange: current.documentRange,
-        sourceText: current.sourceText,
-        frame: frame,
-        renderingAttributesSnapshots: current.renderingAttributesSnapshots,
-        originalParagraphStyle: current.originalParagraphStyle,
-        minimumLineHeight: current.minimumLineHeight,
-        image: current.image,
-        isImageLoading: current.isImageLoading
-      )
-      didMutateDrawings = true
+      guard let current = inlineAttachmentDrawingDescriptors[key] else { continue }
+      let frame = inlineAttachmentDrawingFrame(
+        for: candidate, in: textView, rangeResolver: rangeResolver)
+      let isNewlyInstalled = newlyInstalledKeys.contains(key)
+      guard let frame else {
+        if isNewlyInstalled {
+          inlineAttachmentDrawingDescriptors.removeValue(forKey: key)
+          inlineAttachmentGeometryReservations.removeValue(forKey: key)
+          restoreInlineAttachmentRendering(
+            in: current.documentRange,
+            textView: textView,
+            renderingAttributesSnapshots: current.renderingAttributesSnapshots,
+            originalParagraphStyle: current.originalParagraphStyle
+          )
+        }
+        continue
+      }
+      if isNewlyInstalled || frame != current.frame {
+        inlineAttachmentDrawingDescriptors[key] = current.withFrame(frame)
+        didMutateDrawings = true
+      }
+      if isNewlyInstalled, let sourceURL = candidate.sourceURL {
+        loadInlineAttachmentImage(
+          from: sourceURL, content: candidate.content, key: key, in: textView)
+      }
     }
     inlineAttachmentPaintedRanges = inlineAttachmentDrawingDescriptors.values
       .map(\.documentRange)
@@ -366,10 +376,10 @@ extension MacMarkdownTextView.Coordinator {
     key: String,
     in textView: NSTextView,
     rangeResolver: MarkdownTextKit2RangeAdapter.RangeResolver
-  ) {
+  ) -> Bool {
     // Resolve once before changing rendering attributes so an unsafe inline
-    // source span remains visible. The final frame is deliberately measured
-    // again after the attachment line-height takes part in TextKit layout.
+    // source span remains visible. The final frame is measured once after
+    // all visible attachment line-heights take part in TextKit layout.
     guard
       inlineAttachmentDrawingFrame(
         for: candidate,
@@ -377,7 +387,7 @@ extension MacMarkdownTextView.Coordinator {
         rangeResolver: rangeResolver
       ) != nil
     else {
-      return
+      return false
     }
 
     let renderingAttributesSnapshots = captureRenderingAttributes(
@@ -413,38 +423,8 @@ extension MacMarkdownTextView.Coordinator {
       isImageLoading: candidate.sourceURL != nil
     )
     applyInlineAttachmentDrawingRendering(provisionalDrawing, in: textView)
-    rangeResolver.manager.ensureLayout(for: rangeResolver.baseTextRange)
-    guard
-      let frame = inlineAttachmentDrawingFrame(
-        for: candidate,
-        in: textView,
-        rangeResolver: rangeResolver
-      )
-    else {
-      restoreInlineAttachmentRendering(
-        in: candidate.documentRange,
-        textView: textView,
-        renderingAttributesSnapshots: renderingAttributesSnapshots,
-        originalParagraphStyle: originalParagraphStyle
-      )
-      return
-    }
-    let drawing = MarkdownInlineAttachmentDrawing(
-      key: key,
-      content: candidate.content,
-      documentRange: candidate.documentRange,
-      sourceText: sourceText,
-      frame: frame,
-      renderingAttributesSnapshots: renderingAttributesSnapshots,
-      originalParagraphStyle: originalParagraphStyle,
-      minimumLineHeight: candidate.minimumLineHeight,
-      image: candidate.renderedImage,
-      isImageLoading: candidate.sourceURL != nil
-    )
-    inlineAttachmentDrawingDescriptors[key] = drawing
-
-    guard let sourceURL = candidate.sourceURL else { return }
-    loadInlineAttachmentImage(from: sourceURL, content: candidate.content, key: key, in: textView)
+    inlineAttachmentDrawingDescriptors[key] = provisionalDrawing
+    return true
   }
 
   private func applyInlineAttachmentDrawingRendering(
@@ -819,7 +799,7 @@ extension MacMarkdownTextView.Coordinator {
       length: reservation.documentRange.length
     )
     guard bodyRange.location >= 0,
-      let item = plan.items.first(where: { $0.range == bodyRange })
+      let item = plan.item(matching: bodyRange)
     else { return false }
     switch (reservation.content, item.kind) {
     case (.liveBlock(let rendered, _, _, _), .liveBlock(let planned)):
@@ -841,6 +821,9 @@ extension MacMarkdownTextView.Coordinator {
     plan: MarkdownInlineAttachmentPlan,
     textView: NSTextView
   ) {
+    let storage = textView.textStorage
+    storage?.beginEditing()
+    defer { storage?.endEditing() }
     for key in Array(inlineAttachmentGeometryReservations.keys) {
       guard !inlineAttachmentGeometryIsCurrent(forKey: key, in: document, plan: plan),
         let reservation = inlineAttachmentGeometryReservations[key]

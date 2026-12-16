@@ -398,6 +398,8 @@ struct MacMarkdownEditorSaveStatusIcon: View {
   @StateObject private var saveStatus: WorkbenchMarkdownEditorSaveStatusFeatureFacade
   @State private var isDetailPresented = false
   @State private var didCopyPath = false
+  @FocusedValue(\.markdownEditorVersionHistoryCommandAction)
+  private var versionHistory: MarkdownEditorVersionHistoryCommandAction?
 
   init(
     store: WorkbenchStore,
@@ -471,9 +473,23 @@ struct MacMarkdownEditorSaveStatusIcon: View {
             Button("重新保存") { saveStatus.retrySave() }
           }
         } else {
+          if !saveStatus.hasUnsavedChanges {
+            ArticlePublicationStatusView(
+              store: store, selectedDraftID: draftID,
+              statusIdentifier: "markdown-save-publication-status")
+          }
           Text("发布进度请在右侧“发布检查”中查看。")
             .font(.workbenchBody)
             .foregroundStyle(.workbenchSecondary)
+        }
+        if let versionHistory, versionHistory.draftID == draftID {
+          Button {
+            isDetailPresented = false
+            versionHistory.open()
+          } label: {
+            Label("历史版本", systemImage: "clock.arrow.circlepath")
+          }
+          .accessibilityIdentifier("markdown-save-version-history")
         }
         if let draft = store.draft(for: draftID), !draft.isGeneralDraft {
           let markdownPath = store.profile(for: draft).markdownPath(for: draft)

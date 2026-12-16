@@ -156,8 +156,15 @@ final class StorageRestorePreview: Identifiable, Sendable {
   }
 
   @MainActor static func inspect(
-    _ url: URL, target: URL, data: WorkbenchDataManagementFeatureFacade? = nil
+    _ url: URL, target: URL, data: WorkbenchDataManagementFeatureFacade? = nil,
+    history: (scheduler: WorkspaceBackupScheduler, snapshot: WorkspaceBackupPreview)? = nil
   ) async throws -> StorageRestorePreview {
+    let changed = WorkspaceBackupError.stagingFailed(
+      String(localized: "自动快照已变化，请刷新列表后重新选择。"))
+    if let history {
+      guard history.snapshot.backupURL == url, history.scheduler.isCurrentSnapshot(history.snapshot)
+      else { throw changed }
+    }
     var downloadDirectory: URL?
     do {
       var local = url
@@ -183,6 +190,15 @@ final class StorageRestorePreview: Identifiable, Sendable {
         current = await RestoreContentCounts.read(for: content, from: data)
       } else {
         current = nil
+      }
+      try Task.checkCancellation()
+      if let history {
+        // iCloud downloads use a different local URL. Compare the verified
+        // manifest bytes, including all file digests, against the selected row.
+        guard case .workspace(let reviewed) = content,
+          history.scheduler.isCurrentSnapshot(history.snapshot),
+          reviewed.backupPreview.manifestDigest == history.snapshot.manifestDigest
+        else { throw changed }
       }
       return StorageRestorePreview(
         content: content, target: target, current: current, downloadDirectory: downloadDirectory)

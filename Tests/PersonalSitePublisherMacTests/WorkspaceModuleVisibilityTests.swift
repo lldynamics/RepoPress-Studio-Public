@@ -1,4 +1,6 @@
-import Foundation
+import AppKit
+import PublishingDomainContracts
+import SwiftUI
 import XCTest
 
 @testable import PersonalSitePublisherMac
@@ -46,6 +48,50 @@ final class WorkspaceModuleVisibilityTests: XCTestCase {
     XCTAssertFalse(defaults.bool(forKey: WorkspaceModuleVisibility.rssEnabledKey))
     XCTAssertTrue(defaults.bool(forKey: WorkspaceModuleVisibility.libraryEnabledKey))
     XCTAssertFalse(defaults.bool(forKey: WorkspaceModuleVisibility.imagesEnabledKey))
+  }
+
+  func testMountedObserverForwardsOnlyEffectiveModuleChanges() throws {
+    let defaults = try isolatedDefaults()
+    let session = WorkspaceWindowSession(selectedSection: .rss)
+    session.setKeyWindow(true) { _, _ in }
+    var updates: [WorkspaceModuleVisibility] = []
+    var activations: [WorkspaceSection] = []
+    let view = Color.clear
+      .modifier(
+        WorkspaceModuleVisibilityObserver(session: session) { value in
+          updates.append(value)
+          session.updateModuleVisibility(value) { activations.append($0) }
+        }
+      )
+      .defaultAppStorage(defaults)
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 160, height: 100),
+      styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    window.contentView = NSHostingView(rootView: view)
+    func render() {
+      window.layoutIfNeeded()
+      RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+      window.displayIfNeeded()
+    }
+    render()
+    defaults.set(true, forKey: "workspace.markdownCompactHeader")
+    defaults.set(true, forKey: WorkspaceModuleVisibility.rssEnabledKey)
+    render()
+    XCTAssertTrue(updates.isEmpty)
+    XCTAssertEqual(session.selectedSection, .rss)
+
+    defaults.set(false, forKey: WorkspaceModuleVisibility.rssEnabledKey)
+    render()
+    XCTAssertEqual(updates, [.init(rssEnabled: false)])
+    XCTAssertEqual(session.selectedSection, .writing)
+    XCTAssertEqual(activations, [.writing])
+
+    defaults.removeObject(forKey: WorkspaceModuleVisibility.rssEnabledKey)
+    render()
+    XCTAssertEqual(updates, [.init(rssEnabled: false), .init()])
+    XCTAssertEqual(activations, [.writing])
   }
 
   private func isolatedDefaults() throws -> UserDefaults {

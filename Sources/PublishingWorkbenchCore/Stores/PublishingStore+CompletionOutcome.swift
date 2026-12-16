@@ -20,7 +20,7 @@ struct RemotePublishCompletionOutcome: Sendable {
     return PublishActionFeedback(
       message: [remoteFeedback.message, recoveryMessage].joined(separator: "\n"),
       status: remoteFeedback.status == .failure ? .failure : .warning,
-      source: remoteFeedback.source
+      source: remoteFeedback.source, diagnosis: remoteFeedback.diagnosis
     )
   }
 
@@ -107,10 +107,10 @@ extension PublishingStore {
       remoteFeedback: PublishActionFeedback(
         message: previousFailure.map { [message, $0.message].joined(separator: "\n") } ?? message,
         status: previousFailure == nil ? status : .failure,
-        source: .publishing),
+        source: .publishing, diagnosis: previousFailure?.diagnosis),
       remoteProgressMessage: message
     )
-    setPublishingActionMessage(outcome.feedback.message, status: outcome.feedback.status)
+    publishActionFeedback = outcome.feedback
     if result != nil {
       store.setRemoteRepositoryPublishProgress(
         .init(

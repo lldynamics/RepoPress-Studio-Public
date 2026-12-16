@@ -10,6 +10,23 @@ import XCTest
 
 @MainActor
 final class WritingTabsAndSplitPreviewTests: XCTestCase {
+  func testOnlyAnActiveSingleUnpinnedArticleCanShareTheToolbar() {
+    func tab(pinned: Bool = false, active: Bool = true) -> WritingTabDisplayItem {
+      WritingTabDisplayItem(
+        id: UUID(), title: "Title", isPinned: pinned, isPreview: !pinned,
+        isPrimaryPane: active, isSecondaryPane: false, isActive: active)
+    }
+    let single = [tab()]
+    let inline = WritingTabPlacement.usesInlineControls
+    XCTAssertTrue(inline(single, false, false))
+    XCTAssertFalse(inline([], false, false))
+    XCTAssertFalse(inline([tab(pinned: true)], false, false))
+    XCTAssertFalse(inline([tab(active: false)], false, false))
+    XCTAssertFalse(inline(single + [tab(active: false)], false, false))
+    XCTAssertFalse(inline(single, true, false))
+    XCTAssertFalse(inline(single, false, true))
+  }
+
   func testPreviewTabReplacementAndPinnedTabOrdering() {
     let first = UUID()
     let second = UUID()

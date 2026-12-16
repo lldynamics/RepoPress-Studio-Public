@@ -72,17 +72,18 @@ environment_calls = (
     if environment_log.exists()
     else []
 )
-environment_calls.append(
-    {
-        key: os.environ.get(key)
-        for key in (
-            "HOME",
-            "XDG_CACHE_HOME",
-            "CLANG_MODULE_CACHE_PATH",
-            "SWIFT_MODULE_CACHE_PATH",
-        )
-    }
-)
+entry = {
+    key: os.environ.get(key)
+    for key in (
+        "HOME",
+        "XDG_CACHE_HOME",
+        "CLANG_MODULE_CACHE_PATH",
+        "SWIFT_MODULE_CACHE_PATH",
+    )
+}
+if "LLVM_PROFILE_FILE" in os.environ:
+    entry["LLVM_PROFILE_FILE"] = os.environ["LLVM_PROFILE_FILE"]
+environment_calls.append(entry)
 environment_log.write_text(json.dumps(environment_calls), encoding="utf-8")
 
 inventory = [line for line in Path(os.environ["SWIFT_INVENTORY"]).read_text(encoding="utf-8").splitlines() if line]
@@ -978,6 +979,8 @@ def test_coverage_is_opt_in_and_merges_each_shard_profile(configuration: str = "
         assert calls[1][0] == "test" and calls[1][-1] == "list"
         assert "--skip-build" in calls[1]
         assert "--enable-code-coverage" not in calls[1]
+        env_calls = read_environment_calls(paths)
+        assert env_calls[1].get("LLVM_PROFILE_FILE") == os.devnull, env_calls[1]
         assert all(
             call[0:2] == ["test", "--build-system"]
             and "--skip-build" in call

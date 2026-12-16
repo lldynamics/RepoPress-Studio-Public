@@ -43,7 +43,10 @@ public enum MarkdownColdStartHeightEstimator {
       while offset < end {
         let count = min(buffer.count, end - offset)
         source.getCharacters(pointer, range: NSRange(location: offset, length: count))
-        for unit in buffer.prefix(count) {
+        var index = 0
+        while index < count {
+          let unit = pointer[index]
+          index += 1
           if unit == 10 {
             physicalLines += 1
             wrappedLines += max(1, (currentColumns + wrapColumns - 1) / wrapColumns)

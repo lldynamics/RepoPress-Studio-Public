@@ -407,6 +407,8 @@ final class WorkbenchStoreRemotePublishingBatchTests: WorkbenchStoreRemotePublis
     XCTAssertFalse(store.publishActionMessage?.contains("部分完成后失败") == true)
     let record = try XCTUnwrap(store.releaseRecords.first)
     XCTAssertEqual(record.kind, .remotePublishFailure)
+    XCTAssertEqual(record.failureDiagnosis, .waitForService)
+    XCTAssertEqual(store.publishDrawerFeedback?.diagnosis, record.failureDiagnosis)
     XCTAssertEqual(
       record.changedPaths, ["content/posts/partial-failure.md", "static/images/partial-cover.png"])
     XCTAssertNil(record.commitSHA)

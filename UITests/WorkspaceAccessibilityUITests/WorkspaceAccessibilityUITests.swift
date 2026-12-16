@@ -488,10 +488,7 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
     application.activate()
     let helpMenu = application.menuBars.menuBarItems["帮助"]
     XCTAssertTrue(helpMenu.waitForExistence(timeout: 10))
-    helpMenu.click()
-    let wizard = application.menuItems["打开设置向导…"]
-    XCTAssertTrue(wizard.waitForExistence(timeout: 5))
-    wizard.click()
+    clickMenuCommand("打开设置向导…", in: helpMenu)
     XCTAssertTrue(application.buttons["连接已有仓库"].waitForExistence(timeout: 10))
   }
 
@@ -688,23 +685,74 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
       .matching(NSPredicate(format: "label BEGINSWITH %@", "\(title) ·")).firstMatch
   }
 
+  // Capture windows can overlap exactly. Select their distinct titles in the
+  // Window menu and verify identity instead of relying on the system shortcut.
+  func activateWindow(_ window: XCUIElement) {
+    application.activate()
+    if application.windows.firstMatch.identifier != window.identifier {
+      let windowTitle = window.title
+      XCTAssertFalse(windowTitle.isEmpty)
+      clickMenuCommand(windowTitle, in: application.menuBars.menuBarItems["窗口"])
+    }
+    let frontmost = XCTNSPredicateExpectation(
+      predicate: NSPredicate { _, _ in
+        self.application.windows.firstMatch.identifier == window.identifier
+      }, object: application)
+    XCTAssertEqual(
+      XCTWaiter.wait(for: [frontmost], timeout: 5), .completed,
+      "The presenting window must be frontmost before interacting with its controls.")
+  }
+
+  func selectInspectorTab(_ title: String, in tabs: XCUIElement) {
+    XCTAssertTrue(tabs.waitForExistence(timeout: 5))
+    // Large interface text replaces the segmented control with a native
+    // menu. Exercise the actual control without changing the saved scale.
+    if tabs.elementType == .popUpButton {
+      tabs.click()
+      let item = application.menuItems[title].firstMatch
+      XCTAssertTrue(item.waitForExistence(timeout: 5))
+      item.click()
+    } else {
+      let option = tabs.radioButtons[title]
+      XCTAssertTrue(option.waitForExistence(timeout: 5))
+      option.click()
+    }
+  }
+
   func openAssistantFromMenu() {
     application.activate()
-    application.menuBars.menuBarItems["AI"].click()
-    let openAssistant = application.menuItems["打开 AI 助手"]
-    XCTAssertTrue(openAssistant.waitForExistence(timeout: 5))
-    XCTAssertTrue(openAssistant.isEnabled, "The active window must expose its AI command.")
-    openAssistant.click()
+    let menu = application.menuBars.menuBarItems["AI"]
+    clickMenuCommand("打开 AI 助手", in: menu)
+  }
+
+  func clickMenuCommand(
+    _ title: String, in menu: XCUIElement, file: StaticString = #filePath, line: UInt = #line
+  ) {
+    let matches = menu.menuItems.matching(NSPredicate(format: "title == %@", title))
+    let action = matches.firstMatch
+    XCTAssertTrue(action.waitForExistence(timeout: 5), title, file: file, line: line)
+    XCTAssertEqual(matches.count, 1, title, file: file, line: line)
+    XCTAssertTrue(action.isEnabled, title, file: file, line: line)
+    action.click()
   }
 
   /// Opens 发布检查 from the publish menu; narrow windows show it as a sheet.
   func showPublishChecks() {
     let menu = element(identifier: "workspace-publish-menu")
     XCTAssertTrue(menu.waitForExistence(timeout: 10))
-    menu.click()
-    let item = application.menuItems["查看发布检查"]
-    XCTAssertTrue(item.waitForExistence(timeout: 5))
-    item.click()
+    // A native popup may be attached to the app or its toolbar button.
+    // Reopen only when no menu appeared, never after dispatching the action.
+    let item = application.menuItems["查看发布检查"].firstMatch
+    for _ in 0..<3 {
+      application.activate()
+      menu.click()
+      if item.waitForExistence(timeout: 2) {
+        XCTAssertTrue(item.isEnabled)
+        item.click()
+        return
+      }
+    }
+    XCTFail("The publish menu did not present the article checks command.")
   }
 
   /// Both publish actions open one sheet: a confirmation, the blocking

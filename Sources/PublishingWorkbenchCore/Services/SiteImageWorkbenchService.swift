@@ -168,13 +168,15 @@ public struct SiteImageWorkbenchService: Sendable {
       let sourceURL = attachment.sourceFilePath.map { URL(fileURLWithPath: $0) }
       let fileExists = sourceURL.map { fileManager.fileExists(atPath: $0.path) } ?? false
       let actualByteSize = sourceURL.flatMap { fileByteSize(at: $0) } ?? attachment.byteSize
-      let dimensions = sourceURL.flatMap { imageDimensions(at: $0) }
+      let details = sourceURL.flatMap { imageDetails(at: $0) }
+      let dimensions = details?.dimensions
       let missingAltText = attachment.altText.trimmedForPublishing.isEmpty
       let missingCaption = attachment.caption.trimmedForPublishing.isEmpty
       let isReferenced = markdownImagePaths.contains(attachment.relativePublishPath)
       let isCover = draft.coverAttachmentID == attachment.id
       let isJPEG = isJPEGFilename(sourceURL?.lastPathComponent ?? attachment.originalFilename)
-      let canOptimizeJPEG = fileExists && isJPEG && actualByteSize > 0
+      let canOptimizeJPEG =
+        fileExists && isJPEG && details?.isSingleJPEG == true && actualByteSize > 0
       let canConvertToWebP =
         fileExists
         && isWebPConvertibleFilename(sourceURL?.lastPathComponent ?? attachment.originalFilename)

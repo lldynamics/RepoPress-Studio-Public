@@ -10,7 +10,11 @@ public final class DocumentSessionStore {
   public internal(set) var markdownEditorSessionStates: [UUID: MarkdownEditorSessionState]
   public internal(set) var draftBodyEditorBuffers: [UUID: DraftBodyEditorBuffer] = [:]
   let draftBodyEditorBufferWillChange = PassthroughSubject<UUID, Never>()
-  let draftBodyEditorBufferDidChange = PassthroughSubject<UUID, Never>()
+  let bodyBufferUpdates = PassthroughSubject<(draftID: UUID, isLiveEdit: Bool), Never>()
+  private(set) var lastLiveBodyEdit: (draftID: UUID, time: ContinuousClock.Instant)?
+  var draftBodyEditorBufferDidChange: AnyPublisher<UUID, Never> {
+    bodyBufferUpdates.map(\.draftID).eraseToAnyPublisher()
+  }
   public internal(set) var activeEditorSelection: ActiveEditorSelection?
   let activeEditorSelectionDidChange = PassthroughSubject<UUID, Never>()
 
@@ -32,13 +36,20 @@ public final class DocumentSessionStore {
       draftBodyEditorBufferWillChange.send(draftID)
     }
     draftBodyEditorBuffers[draftID] = buffer
-    draftBodyEditorBufferDidChange.send(draftID)
+    let isLiveEdit = !notifyObservers && buffer.isDirty
+    if isLiveEdit {
+      lastLiveBodyEdit = (draftID, .now)
+    } else if buffer.isDirty && lastLiveBodyEdit?.draftID == draftID {
+      lastLiveBodyEdit = nil
+    }
+    bodyBufferUpdates.send((draftID, isLiveEdit))
   }
 
   func removeDraftBodyEditorBuffer(for draftID: UUID) {
     guard draftBodyEditorBuffers[draftID] != nil else { return }
     draftBodyEditorBufferWillChange.send(draftID)
     draftBodyEditorBuffers.removeValue(forKey: draftID)
-    draftBodyEditorBufferDidChange.send(draftID)
+    if lastLiveBodyEdit?.draftID == draftID { lastLiveBodyEdit = nil }
+    bodyBufferUpdates.send((draftID, false))
   }
 }

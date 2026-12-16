@@ -8,7 +8,10 @@ extension WorkbenchStore {
     guard profiles.contains(profile) else { return false }
     let currentByID = Dictionary(uniqueKeysWithValues: self.drafts.map { ($0.id, $0) })
     return drafts.allSatisfy { snapshot in
-      currentByID[snapshot.id]?.hasSamePreflightInput(as: snapshot) == true
+      guard let current = currentByID[snapshot.id] else { return false }
+      return DraftMarkdownSnapshot(id: current.id, markdown: current.bodyMarkdown)
+        == DraftMarkdownSnapshot(id: snapshot.id, markdown: snapshot.bodyMarkdown)
+        && current.hasSamePreflightInput(as: snapshot)
     }
   }
 
@@ -19,14 +22,7 @@ extension WorkbenchStore {
     SiteLinkAuditSnapshotKey(
       profile: profile,
       inputGeneration: siteLinkAuditSnapshotStore.inputGeneration,
-      drafts: drafts,
-      bodyRevisions: drafts.map { draft in
-        DraftExecutionContext(
-          draftID: draft.id,
-          profileID: profile.id,
-          bodyRevision: publishingStore.draftBodyEditorBuffers[draft.id]?.revision ?? 0
-        )
-      }
+      drafts: drafts
     )
   }
 

@@ -231,6 +231,7 @@ public struct PreflightCheckService: Sendable {
     }
 
     issues.append(contentsOf: shortcodeIssues(body: draft.bodyMarkdown, profile: profile))
+    issues.append(contentsOf: EditorialPreflight.issues(in: draft.bodyMarkdown))
 
     issues.append(contentsOf: publicRiskScanner.scan(draft: draft))
 

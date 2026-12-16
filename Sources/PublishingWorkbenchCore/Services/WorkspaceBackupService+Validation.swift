@@ -324,6 +324,8 @@ extension WorkspaceBackupService {
     preview.knowledgeDocumentCount = knowledgeDocumentCount
     preview.rssFeedCount = rssInspection?.feedCount
     preview.rssArticleCount = rssInspection?.articleCount
+    preview.manifestDigest = Data(SHA256.hash(data: manifestData))
+    preview.verifiedCategories = availableCategories(in: manifest)
     return ValidatedBackup(
       manifest: manifest, filesByPath: filesByPath, snapshot: snapshot, preview: preview)
   }

@@ -6,6 +6,7 @@ struct MetadataBatchMaintenancePanel: View {
   let store: WorkbenchStore
   let initialDraftIDs: Set<UUID>
   @ObservedObject private var publishing: WorkbenchPublishingFeatureFacade
+  @ObservedObject private var settingsState: WorkbenchSettingsFeatureFacade
   @State private var field: MetadataBatchMaintenanceField = .tags
   @State private var operationKind: OperationKind = .add
   @State private var sourceValue = ""
@@ -17,6 +18,7 @@ struct MetadataBatchMaintenancePanel: View {
 
   private enum OperationKind: String, CaseIterable, Hashable, Identifiable {
     case add
+    case fillEmpty
     case remove
     case rename
 
@@ -24,6 +26,7 @@ struct MetadataBatchMaintenancePanel: View {
     var title: String {
       switch self {
       case .add: String(localized: "添加")
+      case .fillEmpty: String(localized: "仅补空白")
       case .remove: String(localized: "移除")
       case .rename: String(localized: "重命名或合并")
       }
@@ -34,16 +37,18 @@ struct MetadataBatchMaintenancePanel: View {
     self.store = store
     self.initialDraftIDs = initialDraftIDs
     _publishing = ObservedObject(wrappedValue: store.publishing)
+    _settingsState = ObservedObject(wrappedValue: store.settings)
   }
 
   var body: some View {
-    NavigationStack {
+    let review = plan.map { store.reviewMetadataBatch($0) }
+    return NavigationStack {
       VStack(spacing: 0) {
         controls
         Divider()
-        previews
+        previews(review: review)
         Divider()
-        footer
+        footer(review: review)
       }
       .navigationTitle(String(localized: "批量维护标签与分类"))
     }
@@ -53,6 +58,12 @@ struct MetadataBatchMaintenancePanel: View {
     .onChange(of: operationKind) { _, _ in invalidatePlan() }
     .onChange(of: sourceValue) { _, _ in invalidatePlan() }
     .onChange(of: destinationValue) { _, _ in invalidatePlan() }
+    .onChange(of: initialDraftIDs) { _, _ in invalidatePlan() }
+    .onChange(of: publishing.activeProfileID) { _, _ in invalidatePlan() }
+    .onChange(of: store.privacySettings.masksPrivateContent) { _, masked in
+      if masked { sourceValue = "" }
+      invalidatePlan()
+    }
     .accessibilityIdentifier("metadata-batch-maintenance-panel")
   }
 
@@ -73,7 +84,7 @@ struct MetadataBatchMaintenancePanel: View {
       .pickerStyle(.segmented)
 
       HStack(spacing: 10) {
-        if operationKind != .add {
+        if operationKind == .remove || operationKind == .rename {
           TextField(
             operationKind == .rename
               ? String(localized: "原标签或分类")
@@ -109,36 +120,53 @@ struct MetadataBatchMaintenancePanel: View {
           )
           .accessibilityLabel(String(localized: "新标签或分类（已有值会合并）"))
         }
-        Button(String(localized: "生成修改预览"), action: generatePlan)
-          .workbenchProminentActionStyle()
-          .keyboardShortcut(.return, modifiers: [.command])
-          .disabled(!hasValidInput)
+        Button(
+          plan == nil ? String(localized: "生成修改预览") : String(localized: "刷新预览"),
+          action: generatePlan
+        )
+        .workbenchProminentActionStyle()
+        .keyboardShortcut(.return, modifiers: [.command])
+        .disabled(!hasValidInput)
       }
-      Text(String(localized: "修改仅作用于目标字段，保存前会自动核对最新变动。正文和其它 Front Matter 字段不会修改。"))
-        .font(.workbenchMetadata)
-        .foregroundStyle(.workbenchSecondary)
+      Text(
+        operationKind == .fillEmpty
+          ? String(localized: "只补全未填写的字段。已有标签或分类会保留，多个值用逗号分隔。")
+          : String(localized: "修改仅作用于目标字段，保存前会自动核对最新变动。正文和其它 Front Matter 字段不会修改。")
+      )
+      .font(.workbenchMetadata)
+      .foregroundStyle(.workbenchSecondary)
     }
     .padding(WorkbenchSpacing.content)
   }
 
   @ViewBuilder
-  private var previews: some View {
-    if let plan {
-      if plan.applicablePreviews.isEmpty {
+  private func previews(review: MetadataBatchReview?) -> some View {
+    if let plan, let review {
+      let applicable = plan.applicablePreviews
+      if !review.unavailable.isEmpty {
+        EmptyStateView(
+          title: "可编辑的文章已变化",
+          message: "请刷新预览后再应用修改。",
+          systemImage: "arrow.clockwise",
+          density: .compactPane
+        )
+      } else if applicable.isEmpty {
         EmptyStateView(
           title: "没有需要修改的文章",
-          message: "所选文章中没有匹配的目标字段。",
+          message: "已跳过无变化、内容被遮挡或不可用的文章。",
           systemImage: "checkmark.circle",
           density: .compactPane
         )
       } else {
-        let applicableCountText = plan.applicablePreviews.count.formatted()
-        let selectedAllApplicable =
-          !plan.applicablePreviews.isEmpty
-          && plan.applicablePreviews.allSatisfy { selectedDraftIDs.contains($0.documentID) }
+        let applicableCountText = applicable.count.formatted()
+        let skipped = max(0, initialDraftIDs.count - applicable.count)
+        let conflicts = Set(review.conflicts)
+        let selectedAllApplicable = applicable.allSatisfy {
+          selectedDraftIDs.contains($0.documentID)
+        }
         List {
           Section {
-            ForEach(plan.applicablePreviews) { preview in
+            ForEach(applicable) { preview in
               HStack(alignment: .top, spacing: 10) {
                 Toggle(
                   isOn: Binding(
@@ -154,11 +182,16 @@ struct MetadataBatchMaintenancePanel: View {
                 ) { EmptyView() }
                 .toggleStyle(.checkbox)
                 .labelsHidden()
-                .accessibilityLabel(preview.title)
+                .accessibilityLabel(preview.title.nilIfEmpty ?? String(localized: "未命名文章"))
 
                 VStack(alignment: .leading, spacing: 6) {
                   Text(preview.title.nilIfEmpty ?? String(localized: "未命名文章"))
                     .font(.workbenchHeadline)
+                  if conflicts.contains(preview.documentID) {
+                    Label("字段已变化，请刷新预览或取消勾选此文。", systemImage: "exclamationmark.triangle")
+                      .font(.workbenchMetadata)
+                      .foregroundStyle(WorkbenchTheme.warning)
+                  }
                   HStack(alignment: .top, spacing: 8) {
                     metadataValueColumn(
                       title: String(localized: "原值"), values: preview.originalValues)
@@ -175,12 +208,17 @@ struct MetadataBatchMaintenancePanel: View {
           } header: {
             HStack {
               Text("共 \(applicableCountText) 篇可修改")
+              if skipped > 0 {
+                Text("跳过 \(skipped.formatted()) 篇")
+                  .foregroundStyle(.workbenchSecondary)
+                  .help("已跳过无变化、内容被遮挡或不可用的文章。")
+              }
               Spacer()
               Button(selectedAllApplicable ? "取消全选" : "选择全部") {
                 if selectedAllApplicable {
                   selectedDraftIDs.removeAll()
                 } else {
-                  selectedDraftIDs = Set(plan.applicablePreviews.map(\.documentID))
+                  selectedDraftIDs = Set(applicable.map(\.documentID))
                 }
               }
               .buttonStyle(.borderless)
@@ -214,7 +252,7 @@ struct MetadataBatchMaintenancePanel: View {
       in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
   }
 
-  private var footer: some View {
+  private func footer(review: MetadataBatchReview?) -> some View {
     let selectedCountText = selectedDraftIDs.count.formatted()
     return HStack {
       Button(String(localized: "关闭"), action: dismiss.callAsFunction)
@@ -233,14 +271,17 @@ struct MetadataBatchMaintenancePanel: View {
       }
       Button(String(localized: "应用已选变化"), action: applyPlan)
         .workbenchProminentActionStyle()
-        .disabled(plan == nil || selectedDraftIDs.isEmpty)
+        .disabled(
+          selectedDraftIDs.isEmpty || review?.unavailable.isEmpty != true
+            || !selectedDraftIDs.isDisjoint(with: review?.conflicts ?? [])
+        )
         .accessibilityIdentifier("metadata-batch-maintenance-apply")
     }
     .padding(WorkbenchSpacing.content)
   }
 
   private var existingSourceCandidates: [(value: String, count: Int)] {
-    let selected = publishing.drafts.filter { initialDraftIDs.contains($0.id) }
+    let selected = store.metadataBatchCandidates(in: initialDraftIDs)
     return Self.existingFieldValues(in: selected, field: field)
   }
 
@@ -265,32 +306,34 @@ struct MetadataBatchMaintenancePanel: View {
   }
 
   private var hasValidInput: Bool {
-    switch operationKind {
-    case .add: !destinationValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    case .remove: !sourceValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let service = MetadataBatchMaintenanceService()
+    return switch operationKind {
+    case .add, .fillEmpty: !service.normalizedInputValues(destinationValue).isEmpty
+    case .remove: !service.normalizedInputValues(sourceValue).isEmpty
     case .rename:
-      !sourceValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        && !destinationValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      !service.normalizedInputValues(sourceValue).isEmpty
+        && !service.normalizedInputValues(destinationValue).isEmpty
     }
   }
 
   private var operation: MetadataBatchMaintenanceOperation {
     switch operationKind {
     case .add: .add(destinationValue)
+    case .fillEmpty: .fillEmpty(destinationValue)
     case .remove: .remove(sourceValue)
     case .rename: .rename(source: sourceValue, destination: destinationValue)
     }
   }
 
   private func generatePlan() {
-    let selected = publishing.drafts.filter { initialDraftIDs.contains($0.id) }
+    let selected = store.metadataBatchCandidates(in: initialDraftIDs)
     let nextPlan = MetadataBatchMaintenanceService().plan(
       drafts: selected,
       field: field,
       operation: operation
     )
+    selectedDraftIDs = nextPlan.selection(refreshing: plan, selectedDraftIDs: selectedDraftIDs)
     plan = nextPlan
-    selectedDraftIDs = Set(nextPlan.applicablePreviews.map(\.documentID))
     message = nil
   }
 
@@ -304,6 +347,7 @@ struct MetadataBatchMaintenancePanel: View {
     guard let plan else { return }
     switch store.applyMetadataBatchMaintenance(plan, selectedDraftIDs: selectedDraftIDs) {
     case .applied(let changedCount, let versionCount):
+      invalidatePlan()
       message = String(
         format: String(localized: "已更新 %d 篇文章，并保存 %d 个恢复版本。"),
         changedCount,

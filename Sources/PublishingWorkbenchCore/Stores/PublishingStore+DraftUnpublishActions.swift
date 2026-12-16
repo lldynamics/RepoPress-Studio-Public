@@ -176,6 +176,7 @@ extension PublishingStore {
     } catch {
       guard remoteRepositoryMutationIsCurrent(operation, store: store) else { return nil }
       let partialFailure = partialRemoteRepositoryPublishFailure(from: error)
+      let diagnosis = PublishFailureDiagnosis.classify(error)
       let message = CoreL10n.format("远端下线失败：%@", error.localizedDescription)
       _ = recordRemoteRepositoryCleanupFailure(
         requestIDs: Set([request.id]),
@@ -186,7 +187,7 @@ extension PublishingStore {
           package: package,
           profile: profile,
           mode: mode,
-          errorMessage: message,
+          errorMessage: message, diagnosis: diagnosis,
           changedPaths: partialFailure?.changedPaths,
           commitSHA: partialFailure?.commitSHA
         )
@@ -201,7 +202,7 @@ extension PublishingStore {
       )
       finishRepositoryCleanupAttempt(
         requests: [request],
-        remoteFailureMessage: message,
+        remoteFailureMessage: message, diagnosis: diagnosis,
         store: store
       )
       return nil
@@ -228,6 +229,7 @@ extension PublishingStore {
   private func finishRepositoryCleanupAttempt(
     requests: [DraftRepositoryCleanupRequest],
     remoteFailureMessage: String,
+    diagnosis: PublishFailureDiagnosis? = nil,
     performLocalCleanup: Bool = true,
     store: WorkbenchStore
   ) {
@@ -248,7 +250,7 @@ extension PublishingStore {
       : CoreL10n.text("本地 Markdown 仍在待清理队列")
     setPublishingActionMessage(
       CoreL10n.format("%@；%@。可在发布抽屉重试，图片资源未删除。", remoteFailureMessage, localSummary),
-      status: .warning
+      status: .warning, diagnosis: diagnosis
     )
     store.save()
   }

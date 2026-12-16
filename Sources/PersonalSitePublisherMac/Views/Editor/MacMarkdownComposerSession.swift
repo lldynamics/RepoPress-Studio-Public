@@ -402,8 +402,8 @@ extension MacMarkdownComposerView {
     let text = editorBody
     let query = findQuery
     guard !query.isEmpty else {
-      cancelFindMatchRefresh()
-      findMatchSnapshot = .empty
+      if findMatchRefreshCoordinator.isPending { cancelFindMatchRefresh() }
+      if findMatchSnapshot != .empty { findMatchSnapshot = .empty }
       return
     }
     let options = findOptions
@@ -479,11 +479,18 @@ extension MacMarkdownComposerView {
     guard let checkpoint = editorSessionState.commandTarget.saveCheckpoint(for: draftID) else {
       return
     }
+    let savedBody = editorBody
+    let savedCaret = selectedRange.location
+    let savedSite = store.activeProfileID
     editorSessionSaveCoordinator.saveExplicitly(for: draftID) {
       await store.saveDraft(draftID: draftID)
     } completion: { succeeded in
       guard editorSessionState.commandTarget.saveCheckpoint(for: draftID) == checkpoint else {
         return
+      }
+      if succeeded, store.activeProfileID == savedSite {
+        store.makeBrowserWorkbenchSession().recordNativeHandoff(
+          draftID: draftID, body: savedBody, caret: savedCaret)
       }
       let status = WorkbenchMarkdownEditorSaveStatusFeatureFacade(store: store, draftID: draftID)
       let message =

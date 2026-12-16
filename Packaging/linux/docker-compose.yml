@@ -14,12 +14,24 @@ services:
       REPOPRESS_ANTHROPIC_API_KEY: "${REPOPRESS_ANTHROPIC_API_KEY:-}"
       REPOPRESS_GEMINI_API_KEY: "${REPOPRESS_GEMINI_API_KEY:-}"
     volumes:
+      # Copy workbench.example.json to ./workbench.json and update container paths:
+      # dataDir -> "/data", controlSocket -> "/data/workbench.sock", repoPath -> "/sites/<site>".
       - ./workbench.json:/config/workbench.json:ro
       - repopress_data:/data
       # Mount your static site Git repository (and SSH deploy key / gitconfig if pushing).
       - /srv/sites:/sites
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=128m
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
 
 volumes:
   repopress_data:

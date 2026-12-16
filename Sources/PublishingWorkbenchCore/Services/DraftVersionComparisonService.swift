@@ -69,7 +69,10 @@ public struct DraftVersionLineDiff: Identifiable, Hashable, Sendable {
 public struct DraftVersionComparison: Hashable, Sendable {
   public var fieldChanges: [DraftVersionFieldChange]
   public var bodyLineDiffs: [DraftVersionLineDiff]
-  public var alignedBodyRows: [DraftVersionAlignedRow]
+  public var alignedBodyRows: [DraftVersionAlignedRow] {
+    didSet { suggestedMergeRowIDs = [] }
+  }
+  public internal(set) var suggestedMergeRowIDs: Set<Int> = []
   public var addedLineCount: Int
   public var removedLineCount: Int
 
@@ -106,7 +109,7 @@ public struct DraftVersionComparisonService: Sendable {
     let addedLineCount = allBodyLines.count { $0.kind == .added }
     let removedLineCount = allBodyLines.count { $0.kind == .removed }
 
-    return DraftVersionComparison(
+    var comparison = DraftVersionComparison(
       fieldChanges: fieldChanges,
       bodyLineDiffs: collapsed(
         allBodyLines,
@@ -121,6 +124,12 @@ public struct DraftVersionComparisonService: Sendable {
           currentBody: current.bodyMarkdown
         ) : []
     )
+    if includeAlignedBodyRows, previous.id == current.id, removedLineCount > 0 {
+      comparison.suggestedMergeRowIDs = DraftVersionMergeSuggestion.rowIDs(
+        in: comparison.alignedBodyRows, previous: previous.bodyMarkdown,
+        current: current.bodyMarkdown)
+    }
+    return comparison
   }
 
   static func canRestoreExchangeMetadata(from snapshot: ArticleDraft, into current: ArticleDraft)
@@ -187,7 +196,7 @@ public struct DraftVersionComparisonService: Sendable {
     return restored
   }
 
-  private func editableFieldChanges(
+  func editableFieldChanges(
     previous: ArticleDraft,
     current: ArticleDraft
   ) -> [DraftVersionFieldChange] {

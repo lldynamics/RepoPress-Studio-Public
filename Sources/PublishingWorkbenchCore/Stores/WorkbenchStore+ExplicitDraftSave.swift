@@ -67,21 +67,30 @@ extension WorkbenchStore {
       scheduleDraftWordCountRefresh(for: draftID, bodyMarkdown: savedDraft.bodyMarkdown)
     }
     await draftWordCountRefreshTasks[draftID]?.value
-    let currentBuffer = draftBodyEditorBuffer(for: draftID)
-    guard !Task.isCancelled, !isPreparingSafeTermination, !isRetryingProjectFileWrites,
-      let currentDraft = draft(for: draftID),
-      currentDraft.bodyMarkdown == savedDraft.bodyMarkdown,
-      currentDraft.hasSameEditorMetadata(as: savedDraft),
-      currentDraft.siteProfileID == savedDraft.siteProfileID,
-      currentDraft.repositoryBinding == savedBinding,
-      !currentBuffer.isDirty, currentBuffer.revision == savedBufferRevision
-    else {
-      return finishExplicitDraftSave(
-        siteFilesSucceeded: siteFilesSucceeded, snapshotSucceeded: false)
+    func stillSavingSameDraft() -> Bool {
+      guard !Task.isCancelled, acceptsDraftEditorWrites,
+        let current = draft(for: draftID),
+        DraftMarkdownSnapshot.sameSource(current.bodyMarkdown, savedDraft.bodyMarkdown),
+        current.hasSameEditorMetadata(as: savedDraft),
+        current.siteProfileID == savedDraft.siteProfileID,
+        current.repositoryBinding == savedBinding
+      else { return false }
+      let buffer = draftBodyEditorBuffer(for: draftID)
+      return !buffer.isDirty && buffer.revision == savedBufferRevision
     }
-    let snapshotSucceeded = await persistenceStore.flushInBackground(
-      input: persistenceStore.persistence.snapshotInput(from: self)
-    )
+
+    // Other workspace activity can supersede a frozen snapshot while this
+    // article remains unchanged. Refresh the snapshot once, without repeating
+    // the file write or treating an actual I/O failure as a successful save.
+    var snapshotSucceeded = false
+    for _ in 0..<2 {
+      guard stillSavingSameDraft() else { break }
+      let result = await persistenceStore.checkpointInBackground(
+        input: persistenceStore.persistence.snapshotInput(from: self))
+      if result == .superseded && siteFilesSucceeded { continue }
+      snapshotSucceeded = result == .saved && stillSavingSameDraft()
+      break
+    }
     return finishExplicitDraftSave(
       siteFilesSucceeded: siteFilesSucceeded, snapshotSucceeded: snapshotSucceeded)
   }

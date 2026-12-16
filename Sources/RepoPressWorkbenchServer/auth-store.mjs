@@ -196,8 +196,9 @@ export class AuthStore {
       throw new WorkbenchError(403, 'Remembering devices requires a persistent --data-dir.');
     }
     this.prune({ forceDB: true });
+    const replacingExisting = Boolean(auth.remembered && auth.tokenHash);
     const countRow = this.database.db.prepare('SELECT COUNT(*) AS cnt FROM devices').get();
-    if ((countRow?.cnt ?? 0) >= MAX_REMEMBERED_DEVICES) {
+    if (!replacingExisting && (countRow?.cnt ?? 0) >= MAX_REMEMBERED_DEVICES) {
       throw new WorkbenchError(429, 'Maximum number of remembered devices reached. Revoke an unused device first.');
     }
     let secretMaterial;
@@ -226,10 +227,20 @@ export class AuthStore {
     const expiresAt = nowMs + ttl;
     const shortID = auth.shortID && SHORT_ID_RE.test(auth.shortID) ? auth.shortID : shortDeviceID(`device:${tokenHash}`);
     const name = auth.name || '';
-    this.database.db.prepare(`
-      INSERT INTO devices (token_hash, short_id, name, origin, plain_http, created_at, expires_at, last_seen_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(tokenHash, shortID, name, auth.origin, auth.plainHTTP ? 1 : 0, nowISO, expiresAt, nowISO);
+    this.database.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (replacingExisting) {
+        this.database.db.prepare('DELETE FROM devices WHERE token_hash = ?').run(auth.tokenHash);
+      }
+      this.database.db.prepare(`
+        INSERT INTO devices (token_hash, short_id, name, origin, plain_http, created_at, expires_at, last_seen_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(tokenHash, shortID, name, auth.origin, auth.plainHTTP ? 1 : 0, nowISO, expiresAt, nowISO);
+      this.database.db.exec('COMMIT');
+    } catch (error) {
+      try { this.database.db.exec('ROLLBACK'); } catch {}
+      throw error;
+    }
 
     // Drop the temporary bearer session now that the browser switches to its remembered device key.
     if (!auth.remembered) {
@@ -329,17 +340,24 @@ export class AuthStore {
     return list;
   }
 
-  revoke({ id, all = false }) {
+  revoke({ id, all = false, excludeKey = null }) {
     this.prune();
     const revokedKeys = [];
     if (all) {
-      for (const hash of this.sessions.keys()) revokedKeys.push(`session:${hash}`);
-      this.sessions.clear();
-      this.pairings.clear();
+      for (const [hash, grant] of [...this.sessions.entries()]) {
+        if (excludeKey && grant.key === excludeKey) continue;
+        revokedKeys.push(`session:${hash}`);
+        this.sessions.delete(hash);
+      }
+      if (!excludeKey) this.pairings.clear();
       if (this.database?.persistent) {
         const rows = this.database.db.prepare('SELECT token_hash FROM devices').all();
-        for (const row of rows) revokedKeys.push(`device:${row.token_hash}`);
-        this.database.db.prepare('DELETE FROM devices').run();
+        for (const row of rows) {
+          const key = `device:${row.token_hash}`;
+          if (excludeKey && key === excludeKey) continue;
+          revokedKeys.push(key);
+          this.database.db.prepare('DELETE FROM devices WHERE token_hash = ?').run(row.token_hash);
+        }
       }
       return revokedKeys;
     }

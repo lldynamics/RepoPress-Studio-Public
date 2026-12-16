@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  closeSync, constants, createReadStream, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, opendirSync,
-  openSync, readSync, realpathSync, renameSync, statfsSync, unlinkSync, writeFileSync
+  closeSync, constants, createReadStream, createWriteStream, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, opendirSync,
+  openSync, readdirSync, readSync, realpathSync, renameSync, statfsSync, unlinkSync, writeFileSync
 } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
 import { basename, dirname, extname, join, relative as pathRelative } from 'node:path';
 import { crc32 } from 'node:zlib';
 import { promisify } from 'node:util';
@@ -12,6 +13,7 @@ import { WorkbenchError } from './errors.mjs';
 import { buildArticleFrontMatter, parseMarkdownDocument, quickExtractTitle, serializeMarkdownDocument } from './front-matter.mjs';
 import { renderMarkdownPreview } from './markdown-preview.mjs';
 import { fileID, maximumMarkdownBytes } from './markdown-store.mjs';
+import { safeRemoteFetch } from './ssrf-fetch.mjs';
 
 const execFileAsync = promisify(execFile);
 const MAX_MIGRATION_BYTES = 6 * 1024 * 1024;
@@ -489,24 +491,24 @@ export class SiteService {
 
       if (!String(doc.title || '').trim()) {
         issues.push({
-          severity: 'error', category: 'title', draftID: id, draftTitle: rel,
+          severity: 'error', category: 'title', draftID: id, draftTitle: rel, draftVersion: doc.version,
           title: '缺少文章标题', detail: `${rel} 未设置标题。`
         });
       } else if ([...doc.title].length > 60) {
         issues.push({
-          severity: 'info', category: 'seo', draftID: id, draftTitle: doc.title,
+          severity: 'info', category: 'seo', draftID: id, draftTitle: doc.title, draftVersion: doc.version,
           title: 'SEO 标题偏长', detail: `当前 ${[...doc.title].length} 字符，建议 ≤ 60 字符。`
         });
       }
       if (!String(doc.summary || '').trim()) {
         issues.push({
-          severity: 'warning', category: 'summary', draftID: id, draftTitle: doc.title,
+          severity: 'warning', category: 'summary', draftID: id, draftTitle: doc.title, draftVersion: doc.version,
           title: '缺少文章摘要', detail: '补充摘要可改善搜索结果和分享卡片展示。'
         });
       }
       if (!String(doc.date || '').trim()) {
         issues.push({
-          severity: 'warning', category: 'date', draftID: id, draftTitle: doc.title,
+          severity: 'warning', category: 'date', draftID: id, draftTitle: doc.title, draftVersion: doc.version,
           title: '缺少发布日期', detail: '建议在文章信息中设置明确的发布日期。'
         });
       }
@@ -516,7 +518,7 @@ export class SiteService {
       let altMatch;
       while ((altMatch = missingAltRe.exec(doc.body)) !== null) {
         issues.push({
-          severity: 'warning', category: 'missingMediaAlt', draftID: id, draftTitle: doc.title,
+          severity: 'warning', category: 'missingMediaAlt', draftID: id, draftTitle: doc.title, draftVersion: doc.version,
           title: '图片缺少替代文字（alt）', detail: `图片 ${altMatch[1]} 未填写替代文字。`
         });
       }
@@ -527,7 +529,7 @@ export class SiteService {
           if (rule.re.test(doc.body)) {
             publicRisks++;
             issues.push({
-              severity: 'error', category: 'publicRisk', draftID: id, draftTitle: doc.title,
+              severity: 'error', category: 'publicRisk', draftID: id, draftTitle: doc.title, draftVersion: doc.version,
               title: `疑似包含敏感凭据（${rule.name}）`,
               detail: '正式文章中检测到疑似私钥或 API Token，请在发布前清理或转为草稿。'
             });
@@ -552,9 +554,36 @@ export class SiteService {
       }
     }
 
-    const errorCount = issues.filter(i => i.severity === 'error').length;
-    const warningCount = issues.filter(i => i.severity === 'warning').length;
-    const infoCount = issues.filter(i => i.severity === 'info').length;
+    // Content-fingerprinted suppressions (publishing preflight remains unaffected; publicRisk is never suppressible)
+    const suppressionSet = this.loadHealthSuppressions();
+    const visibleIssues = [];
+    const suppressedIssues = [];
+    for (const issue of issues) {
+      const suppressible = issue.category !== 'publicRisk';
+      const fingerprint = digest(JSON.stringify([
+        issue.category || '',
+        issue.draftID || '',
+        issue.title || '',
+        issue.detail || '',
+        issue.draftVersion || ''
+      ])).slice(0, 24);
+      const enriched = {
+        ...issue,
+        ruleID: issue.category || 'site',
+        fingerprint,
+        suppressible
+      };
+      delete enriched.draftVersion;
+      if (suppressible && suppressionSet.has(fingerprint)) {
+        suppressedIssues.push(enriched);
+      } else {
+        visibleIssues.push(enriched);
+      }
+    }
+
+    const errorCount = visibleIssues.filter(i => i.severity === 'error').length;
+    const warningCount = visibleIssues.filter(i => i.severity === 'warning').length;
+    const infoCount = visibleIssues.filter(i => i.severity === 'info').length;
     const score = Math.max(0, Math.min(100, 100 - errorCount * 15 - warningCount * 5 - infoCount * 2));
     return {
       score,
@@ -564,6 +593,7 @@ export class SiteService {
         : (warningCount ? `无阻断错误，有 ${warningCount} 项可优化提醒。` : '站点内容、链接与媒体状态均正常。'),
       errorCount,
       warningCount,
+      suppressedCount: suppressedIssues.length,
       counts: {
         drafts: allPaths.length,
         errors: errorCount,
@@ -574,7 +604,130 @@ export class SiteService {
       repository: {
         status: this.gitService?.lastScan?.status || (this.gitService?.hasIsolatedGitRepo() ? '已识别 Git 仓库' : '未初始化 Git')
       },
-      issues
+      issues: visibleIssues,
+      suppressedIssues
+    };
+  }
+
+  loadHealthSuppressions() {
+    if (!this.database) return new Set();
+    try {
+      const raw = this.database.getState(`healthSuppressions:${this.siteConfig.id}`);
+      const arr = raw ? JSON.parse(raw) : [];
+      return new Set(Array.isArray(arr) ? arr.filter(x => typeof x === 'string') : []);
+    } catch {
+      return new Set();
+    }
+  }
+
+  manageHealthSuppression({ action, fingerprint, category }) {
+    if (!this.database) throw new WorkbenchError(503, 'Health suppressions require a configured database.');
+    const set = this.loadHealthSuppressions();
+    if (action === 'clear') {
+      set.clear();
+    } else if (action === 'suppress') {
+      if (category === 'publicRisk') {
+        throw new WorkbenchError(400, 'Public risk findings cannot be suppressed.');
+      }
+      if (typeof fingerprint !== 'string' || !/^[0-9a-f]{16,64}$/u.test(fingerprint)) {
+        throw new WorkbenchError(400, 'Specify a valid issue fingerprint.');
+      }
+      if (set.size >= 500) throw new WorkbenchError(400, 'Too many suppressed health findings.');
+      set.add(fingerprint);
+    } else if (action === 'restore') {
+      if (typeof fingerprint !== 'string' || !fingerprint) throw new WorkbenchError(400, 'Specify a valid issue fingerprint.');
+      set.delete(fingerprint);
+    } else {
+      throw new WorkbenchError(400, 'Unsupported suppression action.');
+    }
+    this.database.setState(`healthSuppressions:${this.siteConfig.id}`, JSON.stringify([...set]));
+    return { ok: true, count: set.size };
+  }
+
+  async auditLinks({ checkExternal = false, confirmed = false, maxExternal = 40, allowLoopbackForTest = false } = {}) {
+    const allPaths = this.markdownStore.paths();
+    const internalBroken = this.mediaStore ? this.mediaStore.auditMedia().brokenReferences.filter(r => r.isLink) : [];
+    const externalMap = new Map();
+
+    for (const rel of allPaths) {
+      const id = fileID(rel);
+      let doc;
+      try { doc = this.markdownStore.open(id); } catch { continue; }
+      const lines = String(doc.body || '').split('\n');
+      let fence = null;
+      for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i];
+        const marker = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+        if (fence) {
+          if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = null;
+          continue;
+        }
+        if (marker) { fence = marker[1]; continue; }
+        const stripped = line.replace(/(`+)([^`]*?)\1/gu, '');
+        for (const m of stripped.matchAll(/(?<!!)\[[^\]]*\]\((https?:\/\/[^)\s]+)\)/giu)) {
+          const url = m[1].replace(/[.,;!?]+$/u, '');
+          if (!externalMap.has(url)) externalMap.set(url, []);
+          const refs = externalMap.get(url);
+          if (refs.length < 10 && !refs.some(r => r.id === id && r.line === i + 1)) {
+            refs.push({ id, title: doc.title || rel, line: i + 1 });
+          }
+        }
+      }
+    }
+
+    const allExternal = [...externalMap.entries()].map(([url, articles]) => ({ url, articles }));
+    const externalResults = [];
+    if (checkExternal) {
+      if (!confirmed) throw new WorkbenchError(400, 'Confirm probing external links from this server.');
+      const cap = Math.max(1, Math.min(60, Number(maxExternal) || 40));
+      const targets = allExternal.slice(0, cap);
+      let nextIdx = 0;
+      const worker = async () => {
+        while (nextIdx < targets.length) {
+          const entry = targets[nextIdx++];
+          let status = 0;
+          let outcome = 'ok';
+          let error = '';
+          try {
+            let res = await safeRemoteFetch(entry.url, {
+              method: 'HEAD',
+              allowHttp: true,
+              allowErrorStatus: true,
+              maxBytes: 16 * 1024,
+              timeoutMs: 8000,
+              allowLoopbackForTest
+            });
+            if (res.status === 405 || res.status === 501 || res.status === 403) {
+              res = await safeRemoteFetch(entry.url, {
+                method: 'GET',
+                allowHttp: true,
+                allowErrorStatus: true,
+                maxBytes: 32 * 1024,
+                timeoutMs: 8000,
+                allowLoopbackForTest
+              });
+            }
+            status = res.status;
+            if (status >= 400) outcome = 'broken';
+            else outcome = 'ok';
+          } catch (err) {
+            outcome = err?.status === 403 ? 'blocked' : 'unreachable';
+            error = err?.message || 'Request failed.';
+          }
+          externalResults.push({ url: entry.url, status, outcome, error, articles: entry.articles });
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, targets.length) }, worker));
+    }
+
+    const brokenExternal = externalResults.filter(r => r.outcome === 'broken' || r.outcome === 'unreachable');
+    return {
+      scannedArticles: allPaths.length,
+      internalBroken,
+      externalTotal: allExternal.length,
+      externalChecked: externalResults.length,
+      brokenExternal,
+      externalResults
     };
   }
 
@@ -752,8 +905,8 @@ export class SiteService {
       } catch {}
     }
     if (this.database?.trashDir) countedPaths.add(this.database.trashDir);
-    if (this.database?.persistent) {
-      for (const suffix of ['', '-wal', '-shm']) countedPaths.add(this.database.path + suffix);
+    if (this.database?.persistent && this.database.dbPath) {
+      for (const suffix of ['', '-wal', '-shm']) countedPaths.add(this.database.dbPath + suffix);
     }
     const contentStats = measureDirBytes(this.markdownStore.root, countedPaths);
     breakdown.push({ id: 'content', label: '站点文章目录', bytes: contentStats.bytes, files: contentStats.files });
@@ -763,10 +916,10 @@ export class SiteService {
     let dbFiles = 0;
     let trashBytes = 0;
     let trashFiles = 0;
-    if (this.database?.persistent && this.database.path && this.database.path !== ':memory:') {
+    if (this.database?.persistent && this.database.dbPath && this.database.dbPath !== ':memory:') {
       for (const suffix of ['', '-wal', '-shm']) {
         try {
-          const st = lstatSync(this.database.path + suffix);
+          const st = lstatSync(this.database.dbPath + suffix);
           if (st.isFile()) { dbBytes += st.size; dbFiles++; }
         } catch {}
       }
@@ -850,5 +1003,82 @@ export class SiteService {
         summary: `导出在线数据库备份 ${filename} (${length} B)` });
       return result;
     });
+  }
+
+  scheduledBackupsDir() {
+    const base = this.dataDir || (this.database?.trashDir ? dirname(this.database.trashDir) : null);
+    return base ? join(base, 'backups') : null;
+  }
+
+  listScheduledBackups() {
+    const dir = this.scheduledBackupsDir();
+    if (!dir || !existsSync(dir)) return [];
+    const items = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile() || !/^repopress-backup-[a-z0-9._-]+\.zip$/u.test(entry.name)) continue;
+      const full = join(dir, entry.name);
+      try {
+        const st = lstatSync(full);
+        if (!st.isFile() || st.isSymbolicLink()) continue;
+        items.push({
+          filename: entry.name,
+          size: st.size,
+          createdAt: st.mtime.toISOString()
+        });
+      } catch {}
+    }
+    items.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.filename.localeCompare(a.filename));
+    return items;
+  }
+
+  async runScheduledBackup({ maxRetained = 7, reason = 'scheduled' } = {}) {
+    const dir = this.scheduledBackupsDir();
+    if (!dir || !this.database?.persistent) {
+      throw new WorkbenchError(503, 'Scheduled backups require a persistent --data-dir.');
+    }
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    return this.exportWorkspaceBackup(async (meta, byteStream) => {
+      const stamp = meta.exportedAt.replace(/[:T.]/gu, '-').replace(/Z$/u, '');
+      const filename = `repopress-backup-${slugify(this.siteConfig.name)}-${stamp}-${randomUUID().slice(0, 6)}.zip`;
+      const tempPath = join(dir, `.${filename}.${randomUUID().slice(0, 8)}.tmp`);
+      const finalPath = join(dir, filename);
+      try {
+        await pipeline(byteStream, createWriteStream(tempPath, { mode: 0o600 }));
+        renameSync(tempPath, finalPath);
+      } catch (err) {
+        try { unlinkSync(tempPath); } catch {}
+        throw err;
+      }
+      const keep = Math.max(1, Math.min(60, Number(maxRetained) || 7));
+      const all = this.listScheduledBackups();
+      let pruned = 0;
+      for (const old of all.slice(keep)) {
+        try {
+          unlinkSync(join(dir, old.filename));
+          pruned += 1;
+        } catch {}
+      }
+      const record = { filename, size: meta.size, sha256: meta.sha256, exportedAt: meta.exportedAt, reason, pruned };
+      this.database.setState('backupSchedule:lastRun', JSON.stringify(record));
+      this.database.logOperation({
+        siteID: this.siteConfig.id,
+        category: 'system',
+        action: reason === 'scheduled' ? 'backup-scheduled' : 'backup-snapshot',
+        summary: `保存本地备份快照 ${filename} (${meta.size} B)`
+      });
+      return record;
+    });
+  }
+
+  openScheduledBackup(filename) {
+    const dir = this.scheduledBackupsDir();
+    if (!dir || typeof filename !== 'string' || !/^repopress-backup-[a-z0-9._-]+\.zip$/u.test(filename) || filename.includes('..')) {
+      throw new WorkbenchError(400, 'Specify a valid backup snapshot filename.');
+    }
+    const full = join(dir, filename);
+    let st;
+    try { st = lstatSync(full); } catch { throw new WorkbenchError(404, 'Backup snapshot not found.'); }
+    if (!st.isFile() || st.isSymbolicLink()) throw new WorkbenchError(404, 'Backup snapshot not found.');
+    return { filename, size: st.size, mimeType: 'application/zip', stream: createReadStream(full) };
   }
 }

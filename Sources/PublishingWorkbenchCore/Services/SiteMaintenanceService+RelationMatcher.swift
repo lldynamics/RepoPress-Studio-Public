@@ -1,7 +1,8 @@
 import Foundation
+import PublishingMarkdownCore
 
-/// Single-pass Aho-Corasick matcher over ASCII target paths so relation scans avoid
-/// O(D^2 * BodyLen) repeated `String.contains` checks across shared taxonomy labels.
+/// Aho-Corasick over UTF-8 bytes. Historical path scans keep their exact
+/// non-ASCII fallback, while normalized article names can use the full trie.
 struct SiteRelationPathMatcher {
   private struct Node {
     var next: [UInt8: Int] = [:]
@@ -10,15 +11,15 @@ struct SiteRelationPathMatcher {
   }
 
   private var nodes: [Node] = [Node()]
-  private let isASCIIPattern: [Bool]
+  private let indexedPatterns: [Bool]
   private let patternCount: Int
 
-  init(patterns: [String]) {
-    var asciiFlags = [Bool](repeating: false, count: patterns.count)
+  init(patterns: [String], includeUnicode: Bool = false) {
+    var indexed = [Bool](repeating: false, count: patterns.count)
     for (patternIndex, pattern) in patterns.enumerated() {
       let bytes = Array(pattern.utf8)
-      guard !bytes.isEmpty, bytes.allSatisfy({ $0 < 0x80 }) else { continue }
-      asciiFlags[patternIndex] = true
+      guard !bytes.isEmpty, includeUnicode || bytes.allSatisfy({ $0 < 0x80 }) else { continue }
+      indexed[patternIndex] = true
       var state = 0
       for byte in bytes {
         if let child = nodes[state].next[byte] {
@@ -32,7 +33,7 @@ struct SiteRelationPathMatcher {
       }
       nodes[state].outputs.append(patternIndex)
     }
-    self.isASCIIPattern = asciiFlags
+    self.indexedPatterns = indexed
     self.patternCount = patterns.count
 
     var queue: [Int] = []
@@ -86,11 +87,92 @@ struct SiteRelationPathMatcher {
   }
 
   func requiresExactFallback(patternIndex: Int) -> Bool {
-    !isASCIIPattern[patternIndex]
+    !indexedPatterns[patternIndex]
   }
 }
 
 extension SiteMaintenanceService {
+  /// Evaluate only the open article. The maintenance report intentionally
+  /// omits drafts and has no access to the uncommitted editor buffer.
+  func articleLinkRecommendations(
+    sourceID: UUID, body: String, drafts: [ArticleDraft], profile: SiteProfile
+  ) throws -> [ArticleLinkRecommendation] {
+    try Task.checkCancellation()
+    let siteDrafts = drafts.filter { $0.belongs(toSiteProfileID: profile.id) }
+    guard let source = siteDrafts.first(where: { $0.id == sourceID }),
+      ArticleLinkRecommendation.supports(source, in: profile)
+    else { return [] }
+
+    let labels = taxonomyLabels(for: source)
+    var candidates: [ArticleLinkRecommendation] = []
+    var names: [(candidate: Int, name: String)] = []
+    var seen: Set<UUID> = [sourceID]
+    for draft in siteDrafts where seen.insert(draft.id).inserted {
+      try Task.checkCancellation()
+      guard var item = ArticleLinkRecommendation(target: draft, profile: profile) else { continue }
+      let targetLabels = Set(taxonomyLabels(for: draft).map(\.normalizedName))
+      item.sharedLabels = labels.filter { targetLabels.contains($0.normalizedName) }.map(
+        \.displayName)
+      for rawName in [draft.title] + draft.aliases {
+        let name = rawName.trimmedForPublishing
+        guard !name.contains("/"), name.utf8.count <= 512,
+          name.count >= (name.utf8.allSatisfy { $0 < 0x80 } ? 4 : 2)
+        else { continue }
+        names.append((candidates.count, name))
+      }
+      candidates.append(item)
+    }
+
+    if !names.isEmpty, !body.isEmpty {
+      let prose = proseForArticleMentions(in: body)
+      try Task.checkCancellation()
+      let matcher = SiteRelationPathMatcher(
+        patterns: names.map { normalizedTaxonomyName($0.name) }, includeUnicode: true)
+      let flags = try matcher.matchedPatternFlags(
+        in: normalizedTaxonomyName(prose), cancellationCheck: Task.checkCancellation)
+      for (index, name) in names.enumerated() where flags[index] {
+        if candidates[name.candidate].mentionedName == nil {
+          candidates[name.candidate].mentionedName = name.name
+        }
+      }
+    }
+
+    candidates.removeAll { $0.sharedLabels.isEmpty && $0.mentionedName == nil }
+    guard !candidates.isEmpty else { return [] }
+    let available = try SiteLinkAuditService().unlinkedArticleIDs(
+      source: source, body: body, siteDrafts: siteDrafts, profile: profile,
+      destinations: Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, $0.destination) }))
+    let ranked = candidates.filter { available.contains($0.id) }.sorted { left, right in
+      if left.sharedLabels.count != right.sharedLabels.count {
+        return left.sharedLabels.count > right.sharedLabels.count
+      }
+      if (left.mentionedName != nil) != (right.mentionedName != nil) {
+        return left.mentionedName != nil
+      }
+      let order = left.title.localizedStandardCompare(right.title)
+      return order == .orderedSame
+        ? left.id.uuidString < right.id.uuidString : order == .orderedAscending
+    }
+    return Array(ranked.prefix(5))
+  }
+
+  private func proseForArticleMentions(in body: String) -> String {
+    let literals = MarkdownCodeRangeScanner.literalRangesForLinkAudit(in: body)
+    guard !literals.isEmpty else { return body }
+    // Copy each visible slice once, even for documents with many code spans.
+    let source = body as NSString
+    var offset = 0
+    var prose = ""
+    for range in literals.sorted(by: { $0.location < $1.location }) {
+      if range.location > offset {
+        prose += source.substring(with: NSRange(location: offset, length: range.location - offset))
+        prose += " "
+      }
+      offset = max(offset, NSMaxRange(range))
+    }
+    return prose + source.substring(from: offset)
+  }
+
   func relationSuggestionScan(
     drafts: [ArticleDraft],
     profile: SiteProfile

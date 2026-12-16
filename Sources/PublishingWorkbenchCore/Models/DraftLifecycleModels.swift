@@ -29,6 +29,9 @@ public struct DraftVersionSnapshot: Identifiable, Codable, Hashable, Sendable {
   public var capturedAt: Date
   public var reason: DraftVersionReason
   public var draft: ArticleDraft
+  /// Present only on the target's recovery version for the last link update
+  /// in this site. Trimming that version automatically retires the batch.
+  var slugReferenceCheckpoint: SlugReferenceCheckpoint?
 
   public init(
     id: UUID = UUID(),

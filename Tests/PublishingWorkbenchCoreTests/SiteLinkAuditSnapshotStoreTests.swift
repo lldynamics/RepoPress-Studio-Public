@@ -4,6 +4,159 @@ import XCTest
 
 @MainActor
 final class SiteLinkAuditSnapshotStoreTests: XCTestCase {
+  func testTypingReusesCommittedAuditUntilAnEqualLengthBodyIsFlushed() async throws {
+    let store = makeAuditStore()
+    let profile = store.activeProfile
+    let source = ArticleDraft(
+      siteProfileID: profile.id, title: "Source", slug: "source",
+      bodyMarkdown: "[Link](/old-path/)")
+    store.setDrafts([source])
+    _ = store.draftTaskQueueStates(for: [source])
+    let initial = try XCTUnwrap(store.siteLinkAuditRefreshTask)
+    _ = await initial.value
+    let committed = store.draftTaskQueueStates(for: [source])
+    let taskVersion = store.draftList.taskQueueStateVersion
+    let replacementCount = store.siteLinkAuditSnapshotStore.replacementCount
+    XCTAssertEqual(replacementCount, 1)
+
+    for path in ["draft", "partial", "new-path"] {
+      let result = try XCTUnwrap(
+        store.stageDraftBody(
+          "[Link](/\(path)/)", for: source.id,
+          baseRevision: store.draftBodyEditorBuffer(for: source.id).revision,
+          notifyEditorObservers: false))
+      XCTAssertTrue(result.wasAccepted)
+      XCTAssertTrue(result.buffer.isDirty)
+      XCTAssertEqual(store.draftTaskQueueStates(for: [source]), committed)
+      XCTAssertNil(store.siteLinkAuditRefreshTask)
+      XCTAssertEqual(store.draftList.taskQueueStateVersion, taskVersion)
+      XCTAssertEqual(store.siteLinkAuditSnapshotStore.replacementCount, replacementCount)
+      let live = store.draftsIncludingPendingBodyEdits(for: [source.id])
+      XCTAssertNil(store.cachedSiteLinkAuditReport(drafts: live, profile: profile))
+      XCTAssertEqual(
+        store.cachedSiteLinkAuditReport(drafts: store.drafts, profile: profile)?
+          .references.first?.target, "/old-path/")
+    }
+
+    store.flushDraftBodyEditorBuffer(for: source.id)
+    XCTAssertEqual(store.draft(for: source.id)?.bodyMarkdown, "[Link](/new-path/)")
+    _ = store.draftTaskQueueStates(for: [source])
+    let changed = try XCTUnwrap(store.siteLinkAuditRefreshTask)
+    _ = await changed.value
+    XCTAssertEqual(store.siteLinkAuditSnapshotStore.replacementCount, replacementCount + 1)
+    let report = try XCTUnwrap(
+      store.cachedSiteLinkAuditReport(drafts: store.drafts, profile: profile))
+    XCTAssertEqual(report.references.map(\.target), ["/new-path/"])
+    XCTAssertEqual(report.references.first?.resolution, .brokenInternal)
+
+    let revision = store.draftBodyEditorBuffer(for: source.id).revision
+    XCTAssertTrue(
+      store.stageDraftBody("discard me", for: source.id, baseRevision: revision)?.wasAccepted
+        == true)
+    store.discardDraftBodyEditorBuffer(for: source.id)
+    _ = store.draftTaskQueueStates(for: [source])
+    XCTAssertNil(store.siteLinkAuditRefreshTask)
+    XCTAssertEqual(
+      store.cachedSiteLinkAuditReport(drafts: store.drafts, profile: profile)?
+        .references.first?.target, "/new-path/")
+  }
+
+  func testPendingEditorDoesNotBlockColdAuditOrNewSiblingAndOtherSiteLinks() async throws {
+    let store = makeAuditStore()
+    let profile = store.activeProfile
+    var otherProfile = profile
+    otherProfile.id = UUID()
+    otherProfile.name = "Other site"
+    store.setProfiles([profile, otherProfile])
+    let source = ArticleDraft(
+      siteProfileID: profile.id, title: "Editing", slug: "editing", bodyMarkdown: "[A](/a/)")
+    let sibling = ArticleDraft(
+      siteProfileID: profile.id, title: "Sibling", slug: "sibling", bodyMarkdown: "[B](/b/)")
+    let other = ArticleDraft(
+      siteProfileID: otherProfile.id, title: "Other", slug: "other", bodyMarkdown: "[C](/c/)")
+    store.setDrafts([source, sibling, other])
+    let staged = try XCTUnwrap(
+      store.stageDraftBody(
+        "[D](/d/)", for: source.id, baseRevision: 0, notifyEditorObservers: false))
+    XCTAssertTrue(staged.wasAccepted)
+    _ = store.draftTaskQueueStates(for: [source, sibling])
+    let inFlight = try XCTUnwrap(store.siteLinkAuditRefreshTask)
+    XCTAssertTrue(
+      store.stageDraftBody(
+        "[E](/e/)", for: source.id, baseRevision: staged.buffer.revision,
+        notifyEditorObservers: false)?.wasAccepted == true)
+    // Hold this editor open across the unrelated writes below.
+    store.draftBodyCommitTasks[source.id]?.cancel()
+    defer { store.discardDraftBodyEditorBuffer(for: source.id) }
+    _ = await inFlight.value
+    XCTAssertEqual(
+      store.cachedSiteLinkAuditReport(drafts: [sibling, source], profile: profile)?
+        .references.map(\.target).sorted(), ["/a/", "/b/"])
+
+    XCTAssertTrue(
+      store.stageDraftBody("[F](/f/)", for: sibling.id, baseRevision: 0)?.wasAccepted == true)
+    store.flushDraftBodyEditorBuffer(for: sibling.id)
+    _ = store.draftTaskQueueStates(for: [source, sibling])
+    let refreshed = try XCTUnwrap(store.siteLinkAuditRefreshTask)
+    _ = await refreshed.value
+    let activeDrafts = store.drafts.filter { $0.siteProfileID == profile.id }
+    XCTAssertEqual(
+      store.cachedSiteLinkAuditReport(drafts: activeDrafts, profile: profile)?
+        .references.map(\.target).sorted(), ["/a/", "/f/"])
+
+    let otherDrafts = store.drafts.filter { $0.siteProfileID == otherProfile.id }
+    let report = try await store.localSiteLinkAuditReportAsync(
+      drafts: otherDrafts, profile: otherProfile)
+    XCTAssertEqual(report.references.map(\.target), ["/c/"])
+    XCTAssertNil(store.cachedSiteLinkAuditReport(drafts: otherDrafts, profile: profile))
+    XCTAssertTrue(
+      store.stageDraftBody("[G](/g/)", for: other.id, baseRevision: 0)?.wasAccepted == true)
+    store.flushDraftBodyEditorBuffer(for: other.id)
+    let updated = try await store.localSiteLinkAuditReportAsync(
+      drafts: store.drafts.filter { $0.siteProfileID == otherProfile.id }, profile: otherProfile)
+    XCTAssertEqual(updated.references.map(\.target), ["/g/"])
+    XCTAssertTrue(store.draftBodyEditorBuffer(for: source.id).isDirty)
+    XCTAssertEqual(store.draft(for: source.id)?.bodyMarkdown, source.bodyMarkdown)
+  }
+
+  func testAuditKeyAndCurrentInputCheckPreserveExactMarkdownSpellingForLinkRanges() async throws {
+    let store = makeAuditStore()
+    let profile = store.activeProfile
+    store.setDrafts([
+      ArticleDraft(
+        siteProfileID: profile.id, title: "Unicode", slug: "unicode",
+        bodyMarkdown: "é before a link [A](/a/)")
+    ])
+    let current = try XCTUnwrap(store.drafts.first)
+    let original = store.siteLinkAuditKey(drafts: [current], profile: profile)
+    var copy = current
+    copy.bodyMarkdown = String(decoding: Array(current.bodyMarkdown.utf8), as: UTF8.self)
+    XCTAssertEqual(original, store.siteLinkAuditKey(drafts: [copy], profile: profile))
+    copy.bodyMarkdown = "e\u{301} before a link [A](/a/)"
+    XCTAssertEqual(current.bodyMarkdown, copy.bodyMarkdown)
+    XCTAssertNotEqual(original, store.siteLinkAuditKey(drafts: [copy], profile: profile))
+    do {
+      _ = try await store.localSiteLinkAuditReportAsync(drafts: [copy], profile: profile)
+      XCTFail("An equivalent spelling with different link offsets must be rejected")
+    } catch is CancellationError {
+      XCTAssertEqual(store.siteLinkAuditSnapshotStore.replacementCount, 0)
+    }
+
+    let report = try await store.localSiteLinkAuditReportAsync(drafts: [current], profile: profile)
+    XCTAssertEqual(
+      report.references.first?.targetUTF16Range,
+      (current.bodyMarkdown as NSString).range(of: "/a/"))
+    XCTAssertNil(store.cachedSiteLinkAuditReport(drafts: [copy], profile: profile))
+  }
+
+  private func makeAuditStore() -> WorkbenchStore {
+    WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: temporaryPersistenceURL()),
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
+    )
+  }
+
   func testTaskQueueRefreshesBrokenLinkAfterBodyChangeDespiteWordCountBackfill() async throws {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: temporaryPersistenceURL()),

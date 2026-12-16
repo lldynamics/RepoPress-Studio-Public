@@ -22,7 +22,7 @@ final class EditorAccessibilityFixture {
     client.arguments = [
       "-c",
       """
-      import ctypes, os, sys
+      import ctypes, os, sys, time
       parent = int(sys.argv[1])
       if parent != os.getppid():
           sys.exit(2)
@@ -37,10 +37,19 @@ final class EditorAccessibilityFixture {
           ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
       app = ax.AXUIElementCreateApplication(parent)
       key = cf.CFStringCreateWithCString(None, b'AXChildren', 0x08000100)
-      value = ctypes.c_void_p()
-      status = ax.AXUIElementCopyAttributeValue(app, key, ctypes.byref(value))
-      if value.value:
-          cf.CFRelease(value)
+      # The AX client can arrive before the first AppKit event. Retry
+      # cannotComplete/noValue only, within the original parent deadline.
+      ax.AXUIElementSetMessagingTimeout.argtypes = [ctypes.c_void_p, ctypes.c_float]
+      ax.AXUIElementSetMessagingTimeout(app, 0.35)
+      deadline = time.monotonic() + 2
+      while True:
+          value = ctypes.c_void_p()
+          status = ax.AXUIElementCopyAttributeValue(app, key, ctypes.byref(value))
+          if value.value:
+              cf.CFRelease(value)
+          if status not in (-25204, -25212) or time.monotonic() >= deadline:
+              break
+          time.sleep(0.04)
       cf.CFRelease(key)
       cf.CFRelease(app)
       sys.exit(0 if status == 0 else 1)

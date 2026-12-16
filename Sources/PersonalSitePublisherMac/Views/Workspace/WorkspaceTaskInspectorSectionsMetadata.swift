@@ -44,44 +44,42 @@ struct WorkspaceTaskMetadataSection: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
-      articleInfoPickerButton
+      ArticleStatePicker(draft: $draft, store: store)
+        .id(PublishMetadataFieldAnchor.id(for: "draft"))
+      TaxonomySuggestionField(
+        title: "分类",
+        addPrompt: "添加分类…",
+        values: $draft.categories,
+        suggestions: categorySuggestions
+      )
+      .id(draft.id)
+      TaxonomySuggestionField(
+        title: "标签",
+        addPrompt: "添加标签…",
+        values: $draft.tags,
+        suggestions: tagSuggestions
+      )
+      .id(draft.id)
+      .id(PublishMetadataFieldAnchor.id(for: "tags"))
+
+      Divider()
       summaryField
         .id(PublishMetadataFieldAnchor.id(for: "summary"))
         .id(PublishMetadataFieldAnchor.id(for: "title"))
-
-      InspectorSection("标签与分类") {
-        TaxonomySuggestionField(
-          title: "标签",
-          addPrompt: "添加标签…",
-          values: $draft.tags,
-          suggestions: tagSuggestions
-        )
-        .id(draft.id)
-        .id(PublishMetadataFieldAnchor.id(for: "tags"))
-
-        TaxonomySuggestionField(
-          title: "分类",
-          addPrompt: "添加分类…",
-          values: $draft.categories,
-          suggestions: categorySuggestions
-        )
-        .id(draft.id)
+      if !store.privateContentDisplay(for: draft).isMasked {
+        ArticleCoverPicker(draft: $draft) {
+          store.scheduleImageWorkbenchCachesRefresh(for: draft, force: true)
+        }
       }
 
-      InspectorSection("发布") {
-        metadataField("发布时间") {
-          DatePicker(
-            "发布时间", selection: $draft.date, displayedComponents: [.date, .hourAndMinute]
-          )
+      Divider()
+      metadataField("发布时间") {
+        DatePicker("发布时间", selection: $draft.date, displayedComponents: [.date, .hourAndMinute])
           .labelsHidden()
           .accessibilityLabel("文章发布时间")
           .accessibilityValue(draft.date.formatted(date: .abbreviated, time: .shortened))
-        }
-        .id(PublishMetadataFieldAnchor.id(for: "date"))
-        ArticleStatePicker(draft: $draft, store: store)
-          .id(PublishMetadataFieldAnchor.id(for: "draft"))
       }
-
+      .id(PublishMetadataFieldAnchor.id(for: "date"))
       if !draft.isGeneralDraft, draft.repositoryPath?.nilIfEmpty == nil {
         addDraftToProjectButton
       }
@@ -94,6 +92,8 @@ struct WorkspaceTaskMetadataSection: View {
         }
       }
       .accessibilityIdentifier("article-metadata-advanced")
+      LocalArticleRecommendationSection(draft: draft, store: store)
+        .id(draft.id)
       ArticleBacklinksSection(draft: draft, store: store)
       if remoteSyncState.hasSyncProblem || draft.translationLink != nil {
         InspectorDisclosureSection("状态与归属", isExpanded: $isOwnershipExpanded) {
@@ -309,10 +309,11 @@ struct WorkspaceTaskMetadataSection: View {
     VStack(alignment: .leading, spacing: 5) {
       HStack(alignment: .center, spacing: 8) {
         Text("摘要")
-          .font(.workbenchBody)
-          .foregroundStyle(.workbenchSecondary)
-
+          .font(.workbenchBody.weight(.semibold))
         Spacer(minLength: 0)
+        articleInfoPickerButton
+          .labelStyle(.iconOnly)
+          .buttonStyle(.borderless)
 
         Button(action: summaryAIButtonAction) {
           if articleInfoAssist.isGenerating {
@@ -325,7 +326,7 @@ struct WorkspaceTaskMetadataSection: View {
             Label(summaryAIButtonTitle, systemImage: "sparkles")
           }
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(.borderless)
         .controlSize(.small)
         .disabled(articleInfoAssist.isGenerating)
         .help(summaryAIUnavailableReason ?? summaryAIButtonHelp)
@@ -345,7 +346,7 @@ struct WorkspaceTaskMetadataSection: View {
 
       TextField("输入用于列表和搜索的文章摘要", text: $draft.summary, axis: .vertical)
         .textFieldStyle(.plain)
-        .lineLimit(2...5)
+        .lineLimit(3...5)
         .fixedSize(horizontal: false, vertical: true)
         .padding(WorkbenchSpacing.control)
         .background(

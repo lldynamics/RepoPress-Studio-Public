@@ -73,7 +73,7 @@ extension MacMarkdownComposerView {
       .disabled(editorEditRequest != nil)
       .help("仅删除正文开头重复的标题，可撤销恢复。")
       .accessibilityIdentifier("markdown-remove-duplicate-body-title")
-      let keepButton = Button("保留，不再提示") {
+      let keepButton = Button("此站点不再提示") {
         guard draft.id == requestedDraftID,
           draft.belongs(toSiteProfileID: activeProfile.id)
         else { return }
@@ -229,8 +229,9 @@ struct MacMarkdownArticleInformationToggle: View {
     Button {
       isExpanded.toggle()
     } label: {
-      Label("文章信息", systemImage: isExpanded ? "chevron.down" : "chevron.right")
-        .labelStyle(.titleAndIcon)
+      Label("文章信息", systemImage: isExpanded ? "chevron.up" : "doc.text")
+        .labelStyle(.iconOnly)
+        .frame(width: 28, height: 28)
     }
     .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
     .font(.workbenchMetadata)
@@ -538,7 +539,8 @@ extension MacMarkdownComposerView {
         articleInformationToggle: articleInformationToggle
       )
     }
-    .padding(.vertical, WorkbenchSpacing.control)
+    .padding(.top, WorkbenchSpacing.content)
+    .padding(.bottom, WorkbenchSpacing.tight)
     .background(WorkbenchWritingSurface.color(usesWarmPaper: isWarmPaperBackgroundEnabled))
     .environmentObject(zenModeController)
     .onKeyPress(.tab) {

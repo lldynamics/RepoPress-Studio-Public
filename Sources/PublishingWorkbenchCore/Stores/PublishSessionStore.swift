@@ -59,6 +59,10 @@ public final class PublishSessionStore: ObservableObject {
   var draftPreflightInputCancellables = Set<AnyCancellable>()
   let draftPublishStatusDidChange = PassthroughSubject<Void, Never>()
   private var draftPublishStatusNotificationTask: Task<Void, Never>?
+  private static let liveEditIdle: Duration = .milliseconds(240)
+  private let liveStatusRefresh = WorkbenchSaveDebouncer(
+    idle: PublishSessionStore.liveEditIdle, maximumWait: .milliseconds(600))
+  private var lastLiveEdit: (draftID: UUID, time: ContinuousClock.Instant)?
   var draftPublishPreviewInputBaselines: [UUID: DraftPublishPreviewInputBaseline] = [:]
   var draftPublishPreviewRefreshTasks: [UUID: Task<Void, Never>] = [:]
   var draftPublishPreviewRefreshGenerations: [UUID: UInt64] = [:]
@@ -73,6 +77,12 @@ public final class PublishSessionStore: ObservableObject {
   /// chain has committed its input. Background windows can then read the
   /// draft-scoped values without observing another window's selection.
   func scheduleDraftPublishStatusNotification() {
+    liveStatusRefresh.cancel()
+    lastLiveEdit = nil
+    enqueueDraftPublishStatusNotification()
+  }
+
+  private func enqueueDraftPublishStatusNotification() {
     guard draftPublishStatusNotificationTask == nil else { return }
     draftPublishStatusNotificationTask = Task { [weak self] in
       guard let self else { return }
@@ -101,18 +111,32 @@ public final class PublishSessionStore: ObservableObject {
     }
   }
 
-  func invalidateDraftPreflightInputs() {
+  func invalidateDraftPreflightInputs(liveDraftID: UUID? = nil) {
     draftPreflightDraftInputGeneration &+= 1
-    clearDraftPreflightState()
+    clearDraftPreflightState(liveDraftID: liveDraftID)
   }
 
-  func clearDraftPreflightState() {
+  func clearDraftPreflightState(liveDraftID: UUID? = nil) {
+    // Invalidate every revision synchronously. Only repeated presentation
+    // updates with no result or running check to retire can wait for idle.
+    let now = ContinuousClock.now
+    let canCoalesce =
+      liveDraftID != nil && lastLiveEdit?.draftID == liveDraftID
+      && lastLiveEdit.map { now - $0.time < Self.liveEditIdle } == true
+      && draftPreflightRefreshTasks.isEmpty && draftPreflightSnapshots.isEmpty
     for operation in draftPreflightRefreshTasks.values { operation.cancel() }
     draftPreflightRefreshTasks.removeAll(keepingCapacity: true)
     draftPreflightSnapshots.removeAll(keepingCapacity: true)
     draftPreflightGenerations.removeAll(keepingCapacity: true)
     draftPreflightAccessOrder.removeAll(keepingCapacity: true)
-    scheduleDraftPublishStatusNotification()
+    if canCoalesce {
+      liveStatusRefresh.schedule(at: now) { [weak self] in
+        self?.enqueueDraftPublishStatusNotification()
+      }
+    } else {
+      scheduleDraftPublishStatusNotification()
+    }
+    lastLiveEdit = liveDraftID.map { ($0, now) }
   }
 
   /// Suppresses only the synchronous document publication of derived counts.

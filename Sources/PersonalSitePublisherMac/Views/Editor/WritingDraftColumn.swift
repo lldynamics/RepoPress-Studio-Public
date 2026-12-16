@@ -4,6 +4,7 @@ import PublishingWorkbenchCore
 import SwiftUI
 
 struct WritingDraftColumn: View {
+  @Environment(\.workbenchProminentActionFill) var workbenchProminentActionFill
   @Environment(\.workbenchAccentColor) var workbenchAccentColor
   @Environment(\.locale) var locale
   let store: WorkbenchStore
@@ -52,6 +53,7 @@ struct WritingDraftColumn: View {
   @State var isAIBatchMaintenancePresented = false
   @State var isTemplatePickerPresented = false
   @State var isWritingCalendarPresented = false
+  @State var browserHandoff: WritingHandoff?
   @State var pagesRoot: URL?
   @State var pagesProfile: SiteProfile?
   @State var isGeneralFolderNamePresented = false
@@ -60,7 +62,7 @@ struct WritingDraftColumn: View {
   @State var generalFolderRenameSource: String?
   @State private var pendingHeadlessInboxEntries: [WorkbenchHeadlessInboxEntry] = []
   @State private var isImportingHeadlessInbox = false
-  @State private var headlessInboxStatusMessage: String?
+  @State private var sidebarStatusMessage: String?
   @Environment(\.undoManager) var undoManager
   @EnvironmentObject var sceneCommandRouter: WorkspaceSceneCommandRouter
   @State private var sceneCommandOwnerID = UUID()
@@ -102,16 +104,30 @@ struct WritingDraftColumn: View {
   }
 
   var contentScopePicker: some View {
-    Picker("内容范围", selection: contentScopeSelection) {
-      Text("当前站点").tag(DraftListContentScope.currentSite)
-      Text(String(localized: "仅本地草稿", comment: "草稿范围：仅本地草稿")).tag(DraftListContentScope.general)
+    let scope =
+      store.draftListContentScope == .general
+      ? String(localized: "仅本地草稿", comment: "草稿范围：仅本地草稿") : String(localized: "当前站点")
+    return Menu {
+      Picker("内容范围", selection: contentScopeSelection) {
+        Text("当前站点").tag(DraftListContentScope.currentSite)
+        Text(String(localized: "仅本地草稿", comment: "草稿范围：仅本地草稿")).tag(DraftListContentScope.general)
+      }
+      .pickerStyle(.inline)
+    } label: {
+      HStack(spacing: 2) {
+        Text(scope)
+          .lineLimit(1)
+        Image(systemName: "chevron.down")
+          .font(.workbenchMetadata)
+      }
     }
-    .pickerStyle(.segmented)
-    .labelsHidden()
-    .controlSize(.regular)
-    .font(.workbenchButtonLabel)
-    .frame(maxWidth: .infinity)
+    .menuStyle(.borderlessButton)
+    .menuIndicator(.hidden)
+    .fixedSize(horizontal: false, vertical: true)
+    .help(scope)
     .accessibilityLabel("内容范围")
+    .accessibilityValue(scope)
+    .accessibilityIdentifier("writing-content-scope")
   }
 
   var displayMode: WritingDraftListDisplayMode {
@@ -132,10 +148,6 @@ struct WritingDraftColumn: View {
         .padding(.horizontal, WorkspaceSidebarMetrics.horizontalPadding)
         .padding(.vertical, WorkspaceSidebarMetrics.headerVerticalPadding)
 
-      Divider()
-
-      sitePagesEntry
-
       headlessInboxBanner
 
       draftListToolbar
@@ -148,6 +160,7 @@ struct WritingDraftColumn: View {
     }
     .onAppear {
       applyWindowListState()
+      refreshBrowserHandoff()
       refreshHeadlessInboxEntries()
       sceneCommandRouter.registerWritingDrafts(
         writingDraftCommandActions,
@@ -162,7 +175,11 @@ struct WritingDraftColumn: View {
     .onDisappear {
       sceneCommandRouter.unregisterWritingDrafts(owner: sceneCommandOwnerID)
     }
+    .onReceive(NotificationCenter.default.publisher(for: WritingHandoff.didChange, object: store)) {
+      _ in refreshBrowserHandoff()
+    }
     .onChange(of: store.activeProfileID) { _, _ in
+      refreshBrowserHandoff()
       synchronizeFolderExpansionState()
       synchronizePublicationDateExpansionState(reset: true, revealSelection: true)
     }
@@ -324,6 +341,39 @@ struct WritingDraftColumn: View {
     }
   }
 
+  private func refreshBrowserHandoff() {
+    let item = store.makeBrowserWorkbenchSession().writingHandoff()
+    browserHandoff = item?.fromBrowser == true ? item : nil
+  }
+
+  @ViewBuilder
+  var browserHandoffEntry: some View {
+    if let item = browserHandoff, let draft = store.draft(for: item.draftID),
+      !store.privateContentDisplay(for: draft).isMasked
+    {
+      Button {
+        guard store.makeBrowserWorkbenchSession().writingHandoff() == item else {
+          refreshBrowserHandoff()
+          sidebarStatusMessage = String(localized: "文章或续写位置已更新，请重新查看。")
+          return
+        }
+        onFocusDraft(item.draftID, .writing)
+        store.requestEditorFocus(draftID: item.draftID, field: "handoff", query: item.version)
+        if let request = store.editorFocusRequest {
+          workspaceWindowSession?.registerEditorFocusRequest(request.id)
+        }
+      } label: {
+        Label("继续浏览器写作", systemImage: "laptopcomputer.and.iphone")
+      }
+      .help(
+        [store.privateContentDisplay(for: draft).title, item.deviceName, item.savedAt.formatted()]
+          .filter { !$0.isEmpty }.joined(separator: " · ")
+      )
+      .accessibilityIdentifier("writing-resume-browser")
+      Divider()
+    }
+  }
+
   private func applyWindowListState() {
     searchText = writingListState.searchText
     filter = writingListState.filter
@@ -430,7 +480,7 @@ private struct WritingSitePagesSheet: View {
 extension WritingDraftColumn {
   @ViewBuilder
   var headlessInboxBanner: some View {
-    if !pendingHeadlessInboxEntries.isEmpty || headlessInboxStatusMessage != nil {
+    if !pendingHeadlessInboxEntries.isEmpty || sidebarStatusMessage != nil {
       VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
         if !pendingHeadlessInboxEntries.isEmpty {
           HStack(spacing: WorkbenchSpacing.tight) {
@@ -457,14 +507,14 @@ extension WritingDraftColumn {
             .accessibilityIdentifier("writing-headless-inbox-import")
           }
         }
-        if let headlessInboxStatusMessage {
+        if let sidebarStatusMessage {
           HStack(spacing: WorkbenchSpacing.tight) {
-            Text(headlessInboxStatusMessage)
+            Text(sidebarStatusMessage)
               .font(.workbenchMetadata)
               .foregroundStyle(.workbenchSecondary)
             Spacer(minLength: 4)
             Button(String(localized: "关闭")) {
-              self.headlessInboxStatusMessage = nil
+              self.sidebarStatusMessage = nil
             }
             .buttonStyle(.borderless)
             .font(.workbenchMetadata)
@@ -486,7 +536,7 @@ extension WritingDraftColumn {
   private func importPendingHeadlessInbox() {
     guard !isImportingHeadlessInbox else { return }
     isImportingHeadlessInbox = true
-    headlessInboxStatusMessage = nil
+    sidebarStatusMessage = nil
     Task { @MainActor in
       let summary = await store.importAllPendingHeadlessInboxEntries { url, title, tags in
         let metadata = SharedInboxMetadata(title: title, tags: tags)
@@ -502,13 +552,13 @@ extension WritingDraftColumn {
         onFocusDraft(firstDraftID, .writing)
       }
       if summary.failedCount > 0 {
-        headlessInboxStatusMessage = String(
+        sidebarStatusMessage = String(
           format: String(localized: "已导入 %@ 项，%@ 项导入失败并保留在暂存区。"),
           summary.totalImported.formatted(),
           summary.failedCount.formatted()
         )
       } else if summary.totalImported > 0 {
-        headlessInboxStatusMessage = String(
+        sidebarStatusMessage = String(
           format: String(localized: "已导入 %lld 项外部暂存内容。"),
           Int64(summary.totalImported)
         )

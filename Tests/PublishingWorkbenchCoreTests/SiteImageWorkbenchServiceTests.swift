@@ -293,6 +293,77 @@ final class SiteImageWorkbenchServiceTests: XCTestCase {
     XCTAssertTrue(result.draft.bodyMarkdown.contains("![](/images/2026/excluded-image.jpg)"))
   }
 
+  func testJPEGPreviewMatchesDefaultBatchAndKeepsOnlyBoundedThumbnails() async throws {
+    let root = try makeTemporaryDirectory()
+    addTeardownBlock { try FileManager.default.removeItem(at: root) }
+    let source = root.appendingPathComponent("compare.jpg")
+    try writeTestImage(at: source, width: 1_200, height: 240, type: .jpeg, quality: 1)
+    let bytes = try Data(contentsOf: source)
+    let renderer = JPEGCompressionPreviewRenderer(scratchRoot: root)
+    let trial = try await renderer.render(source: source)
+    let preview = try XCTUnwrap(trial)
+    XCTAssertEqual(preview.originalBytes, Int64(bytes.count))
+    XCTAssertGreaterThan(preview.savedBytes, 0)
+    XCTAssertLessThanOrEqual(preview.original.width, 960)
+    XCTAssertEqual(preview.compressed.width, preview.original.width)
+    XCTAssertEqual(preview.compressed.height, preview.original.height)
+    XCTAssertEqual(try Data(contentsOf: source), bytes)
+    XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["compare.jpg"])
+
+    let attachment = DraftAttachment(
+      originalFilename: "compare.jpg", relativePublishPath: "/compare.jpg",
+      repositoryPath: "static/compare.jpg", sourceFilePath: source.path)
+    let draft = ArticleDraft(
+      siteProfileID: SiteProfile.defaultProfile.id, title: "Preview", attachments: [attachment])
+    let batch = try SiteImageWorkbenchService().optimizeJPEGAttachments(
+      draft: draft, destinationDirectory: root.appendingPathComponent("batch"))
+    XCTAssertEqual(batch.optimizedCount, 1)
+    XCTAssertEqual(batch.savedBytes, preview.savedBytes)
+    XCTAssertEqual(batch.draft.attachments.first?.byteSize, preview.compressedBytes)
+    let larger = JPEGCompressionPreview(
+      original: preview.original, compressed: preview.compressed,
+      originalBytes: 40, compressedBytes: 50)
+    XCTAssertEqual(larger.savedBytes, 0)
+  }
+
+  func testJPEGPreviewRejectsMisnamedAndOversizedImagesWithoutLeavingFiles() async throws {
+    let root = try makeTemporaryDirectory()
+    addTeardownBlock { try FileManager.default.removeItem(at: root) }
+    let renderer = JPEGCompressionPreviewRenderer(scratchRoot: root)
+    let source = root.appendingPathComponent("cover.jpeg")
+    try writeTestImage(at: source, width: 10, height: 10, type: .png)
+    let unsupported = try await renderer.render(source: source)
+    XCTAssertNil(unsupported)
+    try writeJPEGWithPatchedDimensions(at: source, width: 10_000, height: 10_000)
+    let original = try Data(contentsOf: source)
+    do {
+      _ = try await renderer.render(source: source)
+      XCTFail("Oversized JPEG headers should be rejected before decoding")
+    } catch ImageWorkbenchError.unsafeImageDimensions(let name, let width, let height) {
+      XCTAssertEqual(name, "cover.jpeg")
+      XCTAssertEqual(width, 10_000)
+      XCTAssertEqual(height, 10_000)
+    }
+    XCTAssertEqual(try Data(contentsOf: source), original)
+    XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["cover.jpeg"])
+  }
+
+  func testCancelledJPEGPreviewStopsBeforeOpeningSource() async throws {
+    let root = try makeTemporaryDirectory()
+    addTeardownBlock { try FileManager.default.removeItem(at: root) }
+    let renderer = JPEGCompressionPreviewRenderer(scratchRoot: root)
+    let task = Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      return try await renderer.render(source: root.appendingPathComponent("missing.jpg"))
+    }
+    do {
+      _ = try await task.value
+      XCTFail("A cancelled preview must not publish a result")
+    } catch is CancellationError {
+      XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
+    }
+  }
+
   func testOptimizeJPEGCreatesSmallerCopyWithoutOverwritingOriginal() throws {
     let directory = try makeTemporaryDirectory()
     let sourceURL = directory.appendingPathComponent("noisy.jpg")

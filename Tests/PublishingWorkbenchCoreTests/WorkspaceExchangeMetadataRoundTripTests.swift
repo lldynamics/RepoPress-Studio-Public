@@ -711,3 +711,416 @@ final class WorkspaceExchangeSharedFixtureTests: XCTestCase {
     XCTAssertTrue(rendered.contains("名称: 原样字段"))
   }
 }
+
+@MainActor
+final class WorkspaceExchangeNASInteropTests: XCTestCase {
+  private static let tinyPNG = Data([
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+    0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+    0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41,
+    0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+    0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+    0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+    0x44, 0xAE, 0x42, 0x60, 0x82,
+  ])
+
+  private func repositoryRootURL() -> URL {
+    URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+  }
+
+  private func resolveNodeExecutableURL() -> URL? {
+    let envPath = ProcessInfo.processInfo.environment["PATH"] ?? ""
+    var candidates =
+      envPath
+      .split(separator: ":")
+      .map { URL(fileURLWithPath: String($0)).appendingPathComponent("node") }
+    candidates.append(URL(fileURLWithPath: "/opt/homebrew/bin/node"))
+    candidates.append(URL(fileURLWithPath: "/usr/local/bin/node"))
+    let fileManager = FileManager.default
+    return candidates.first { fileManager.isExecutableFile(atPath: $0.path) }
+  }
+
+  private func runNodeScript(
+    nodeURL: URL,
+    script: String,
+    arguments: [String]
+  ) throws {
+    let process = Process()
+    process.executableURL = nodeURL
+    process.arguments = ["--input-type=module", "-e", script] + arguments
+    let outputPipe = Pipe()
+    let errorPipe = Pipe()
+    process.standardOutput = outputPipe
+    process.standardError = errorPipe
+    try process.run()
+    let stdout = outputPipe.fileHandleForReading.readDataToEndOfFile()
+    let stderr = errorPipe.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    guard process.terminationStatus == 0 else {
+      let outText = String(decoding: stdout, as: UTF8.self)
+      let errText = String(decoding: stderr, as: UTF8.self)
+      let detail = "Node exited with \(process.terminationStatus): \(errText)\n\(outText)"
+      throw NSError(
+        domain: "WorkspaceExchangeNASInteropTests",
+        code: Int(process.terminationStatus),
+        userInfo: [NSLocalizedDescriptionKey: detail]
+      )
+    }
+  }
+
+  private func makeIsolatedStore(root: URL) -> WorkbenchStore {
+    WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: root.appendingPathComponent("workbench.json")),
+      safeMode: true,
+      knowledgeLibraryService: KnowledgeLibraryService(
+        rootURL: root.appendingPathComponent("Knowledge")),
+      knowledgeStartsAutomaticServices: false,
+      managedAttachmentFileStore: ManagedAttachmentFileStore(
+        rootDirectoryURL: root.appendingPathComponent("Attachments")),
+      rssReaderFileURL: root.appendingPathComponent("RSS/reader.sqlite"),
+      workspaceBackupDirectoryURL: root.appendingPathComponent("Backups"),
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
+    )
+  }
+
+  private func removeTemporaryDirectory(_ url: URL) {
+    do { try FileManager.default.removeItem(at: url) } catch {}
+  }
+
+  func testNodeExportedExchangePackageDecodesAndImportsInSwiftWorkbench() async throws {
+    guard let nodeURL = resolveNodeExecutableURL() else {
+      throw XCTSkip("Node.js is unavailable in this test environment.")
+    }
+    let moduleURL = repositoryRootURL()
+      .appendingPathComponent("Sources/RepoPressWorkbenchServer/workspace-exchange.mjs")
+    XCTAssertTrue(FileManager.default.fileExists(atPath: moduleURL.path))
+
+    let root = try TestWorkbenchFactory.temporaryDirectoryURL(prefix: "ExchangeNodeToSwift")
+    defer { removeTemporaryDirectory(root) }
+    let outputURL = root.appendingPathComponent("nas-export.rpworkspaceexchange")
+    let pngBase64 = Self.tinyPNG.base64EncodedString()
+
+    let script = """
+      import { writeFileSync } from 'node:fs';
+      import { pathToFileURL } from 'node:url';
+      const [modulePath, outPath, pngB64] = process.argv.slice(1);
+      const { exportWorkspaceExchange } = await import(pathToFileURL(modulePath).href);
+      const pngBytes = Buffer.from(pngB64, 'base64');
+      const docs = {
+        'site:pub': {
+          id: 'pub', isLocalDraft: false, siteDraft: false, isPrivate: false,
+          title: 'NAS 跨端导出测试', slug: 'nas-cross-device',
+          date: '2026-10-01T08:00:00Z', updatedAt: '2026-10-02T09:30:00Z',
+          summary: '验证 NAS 导出包可直接被 macOS Swift 解码与导入。',
+          tags: ['NAS', '跨端'], categories: ['工作流'], authors: ['作者甲'],
+          body: '正文内容 👩🏽‍💻\\n\\n![示例图](images/nas-sample.png)\\n',
+          attachments: [{ repositoryPath: 'static/images/nas-sample.png', relativePath: 'images/nas-sample.png' }]
+        },
+        'site:priv': {
+          id: 'priv', isLocalDraft: false, siteDraft: true, isPrivate: true,
+          title: 'NAS 私密草稿', slug: 'nas-private',
+          date: '2026-10-01T08:00:00Z', updatedAt: '2026-10-02T09:30:00Z',
+          summary: '私密摘要', tags: ['私密'], categories: [], authors: [],
+          body: '机密正文内容', attachments: []
+        },
+        'local:note': {
+          id: 'note', isLocalDraft: true, siteDraft: true, isPrivate: false,
+          title: '移动端随记', slug: 'mobile-note',
+          date: '2026-10-02T07:00:00Z', updatedAt: '2026-10-02T07:15:00Z',
+          summary: '', tags: ['移动'], categories: [], authors: [],
+          body: '从手机浏览器记录的草稿。', attachments: []
+        }
+      };
+      const goals = { 'wordGoal:nas-site:pub': '1500', 'wordGoal:nas-site:note': '600' };
+      const markdownStore = {
+        siteID: 'nas-site',
+        siteName: 'RepoPress NAS',
+        list: () => ({
+          drafts: [
+            { id: 'pub', localDraft: false },
+            { id: 'priv', localDraft: false },
+            { id: 'note', localDraft: true }
+          ]
+        }),
+        open: (id, { localDraft } = {}) => docs[(localDraft ? 'local:' : 'site:') + id]
+      };
+      const mediaStore = {
+        readPreviewImage: () => ({ bytes: pngBytes, mimeType: 'image/png' })
+      };
+      const database = { getState: k => goals[k] ?? null };
+      const exported = exportWorkspaceExchange({
+        includeSite: true, includeLocal: true, includeAttachments: true,
+        markdownStore, mediaStore, database,
+        siteConfig: { id: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA', name: 'NAS 写作站', ssg: 'hugo' }
+      });
+      writeFileSync(outPath, exported.content, 'utf8');
+      """
+    try runNodeScript(
+      nodeURL: nodeURL,
+      script: script,
+      arguments: [moduleURL.path, outputURL.path, pngBase64]
+    )
+
+    let exportedData = try Data(contentsOf: outputURL)
+    let decoded = try WorkspaceExchangeCodec.decode(exportedData)
+    XCTAssertEqual(decoded.manifest.version, 2)
+    XCTAssertEqual(
+      decoded.manifest.itemCounts,
+      WorkspaceExchangeItemCounts(profiles: 1, drafts: 3, attachments: 1)
+    )
+    let profile = try XCTUnwrap(decoded.payload.profiles.first)
+    XCTAssertEqual(profile.name, "NAS 写作站")
+    XCTAssertEqual(profile.siteKind, "hugo")
+
+    let pubWire = try XCTUnwrap(decoded.payload.drafts.first { $0.slug == "nas-cross-device" })
+    XCTAssertEqual(pubWire.scope, "site")
+    XCTAssertEqual(pubWire.sourceDraft, false)
+    XCTAssertEqual(pubWire.targetWordCount, 1500)
+    XCTAssertEqual(pubWire.attachments.count, 1)
+    XCTAssertEqual(pubWire.attachments.first?.bytes, Self.tinyPNG)
+    XCTAssertEqual(pubWire.attachments.first?.relativePublishPath, "images/nas-sample.png")
+
+    let privWire = try XCTUnwrap(decoded.payload.drafts.first { $0.slug == "nas-private" })
+    XCTAssertEqual(privWire.visibility, "private")
+    XCTAssertEqual(privWire.sourceDraft, true)
+
+    let noteWire = try XCTUnwrap(decoded.payload.drafts.first { $0.slug == "mobile-note" })
+    XCTAssertEqual(noteWire.scope, "general")
+    XCTAssertNil(noteWire.sourceProfileID)
+    XCTAssertEqual(noteWire.targetWordCount, 600)
+
+    let store = makeIsolatedStore(root: root)
+    let preview = try await store.previewWorkspaceExchange(data: exportedData)
+    let importedCount = try await store.importWorkspaceExchange(
+      preview,
+      profileMappings: [profile.id: .importAsNewProfile]
+    )
+    XCTAssertEqual(importedCount, 3)
+
+    let reopened = makeIsolatedStore(root: root)
+    let importedPub = try XCTUnwrap(reopened.drafts.first { $0.title == "NAS 跨端导出测试" })
+    XCTAssertEqual(importedPub.tags, ["NAS", "跨端"])
+    XCTAssertEqual(importedPub.targetWordCount, 1500)
+    XCTAssertEqual(importedPub.attachments.count, 1)
+    XCTAssertEqual(importedPub.attachments.first?.relativePublishPath, "images/nas-sample.png")
+
+    let importedPriv = try XCTUnwrap(reopened.drafts.first { $0.title == "NAS 私密草稿" })
+    XCTAssertEqual(importedPriv.visibility, .private)
+
+    let importedNote = try XCTUnwrap(reopened.drafts.first { $0.title == "移动端随记" })
+    XCTAssertEqual(importedNote.scope, .general)
+    XCTAssertEqual(importedNote.targetWordCount, 600)
+  }
+
+  func testSwiftV2AndV3PackagesDecodePreviewAndImportInNodeNAS() async throws {
+    guard let nodeURL = resolveNodeExecutableURL() else {
+      throw XCTSkip("Node.js is unavailable in this test environment.")
+    }
+    let moduleURL = repositoryRootURL()
+      .appendingPathComponent("Sources/RepoPressWorkbenchServer/workspace-exchange.mjs")
+    XCTAssertTrue(FileManager.default.fileExists(atPath: moduleURL.path))
+
+    let root = try TestWorkbenchFactory.temporaryDirectoryURL(prefix: "ExchangeSwiftToNode")
+    defer { removeTemporaryDirectory(root) }
+
+    let coverURL = root.appendingPathComponent("cover.png")
+    try Self.tinyPNG.write(to: coverURL)
+
+    var profile = SiteProfile.defaultProfile
+    profile.name = "Desktop Studio Site"
+    profile.siteKind = .zola
+    profile.frontMatterStyle = .yaml
+
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.dateFormat = "yyyy-MM-dd"
+    let draftDate = try XCTUnwrap(formatter.date(from: "2026-10-15"))
+
+    let cover = DraftAttachment(
+      originalFilename: "cover.png",
+      relativePublishPath: "images/cover.png",
+      repositoryPath: "",
+      altText: "封面图",
+      caption: "Swift 导出附件",
+      byteSize: Int64(Self.tinyPNG.count),
+      sourceFilePath: coverURL.path
+    )
+    var publicDraft = ArticleDraft(
+      siteProfileID: profile.id,
+      scope: .site(profile.id),
+      title: "桌面端导出文章",
+      date: draftDate,
+      slug: "desktop-export",
+      tags: ["macOS", "同步"],
+      categories: ["工程"],
+      authors: ["桌面作者"],
+      visibility: .public,
+      summary: "从 Swift 编码并交由 Node NAS 解码导入。",
+      coverAttachmentID: cover.id,
+      bodyMarkdown: "来自 macOS 桌面端的正文。\n\n![封面图](images/cover.png)\n",
+      attachments: [cover]
+    )
+    publicDraft.targetWordCount = 2400
+    publicDraft.customFrontMatterPresetFields = ["toc": "true"]
+
+    let privateDraft = ArticleDraft(
+      siteProfileID: profile.id,
+      scope: .site(profile.id),
+      title: "桌面端私密笔记",
+      date: draftDate,
+      slug: "desktop-private",
+      visibility: .private,
+      bodyMarkdown: "不可在差异对比中泄漏的私密内容。"
+    )
+
+    let v2Data = try WorkspaceExchangeTransferService.makeData(
+      profiles: [profile],
+      drafts: [publicDraft, privateDraft],
+      attachmentRootURL: root
+    )
+    let v2Package = try WorkspaceExchangeCodec.decode(v2Data)
+    XCTAssertEqual(v2Package.manifest.version, 2)
+
+    let activityStamp = Date(timeIntervalSince1970: 1_793_400_000.125)
+    let zone = TimeZone(identifier: "Asia/Shanghai") ?? .gmt
+    let activityBundle = PortableEditingActivityBundle(records: [
+      PortableEditingActivityRecord(
+        id: UUID().uuidString.lowercased(),
+        kind: "event",
+        metric: "swift-character-v1",
+        platform: "ios",
+        originDraftID: publicDraft.id,
+        originProfileID: profile.id,
+        deviceID: UUID(),
+        dayKey: PortableEditingActivityBundle.dayKey(for: activityStamp, timeZone: zone),
+        timeZoneID: zone.identifier,
+        occurredAtSeconds: activityStamp.timeIntervalSince1970,
+        inserted: 42,
+        deleted: 5,
+        beforeDigest: String(repeating: "a", count: 64),
+        afterDigest: String(repeating: "b", count: 64)
+      )
+    ])
+    var v3Draft = ArticleDraft(
+      siteProfileID: profile.id,
+      scope: .general,
+      title: "带编辑活动的 v3 草稿",
+      date: draftDate,
+      slug: "v3-activity-draft",
+      bodyMarkdown: "v3 跨端兼容校验正文。"
+    )
+    v3Draft.workspaceExchangeMetadata = WorkspaceExchangeMetadata(
+      origin: WorkspaceExchangeOrigin(platform: "macos", draftID: v3Draft.id),
+      editingActivity: activityBundle
+    )
+    let v3Data = try WorkspaceExchangeTransferService.makeData(
+      profiles: [],
+      drafts: [v3Draft],
+      attachmentRootURL: root
+    )
+    let v3Package = try WorkspaceExchangeCodec.decode(v3Data)
+    XCTAssertEqual(v3Package.manifest.version, 3)
+
+    let v2URL = root.appendingPathComponent("swift-v2.rpworkspaceexchange")
+    let v3URL = root.appendingPathComponent("swift-v3.rpworkspaceexchange")
+    let reportURL = root.appendingPathComponent("node-report.json")
+    try v2Data.write(to: v2URL)
+    try v3Data.write(to: v3URL)
+
+    let script = """
+      import { readFileSync, writeFileSync } from 'node:fs';
+      import { pathToFileURL } from 'node:url';
+      const [modulePath, v2Path, v3Path, outPath] = process.argv.slice(1);
+      const {
+        decodeWorkspaceExchange,
+        previewWorkspaceExchange,
+        importWorkspaceExchange
+      } = await import(pathToFileURL(modulePath).href);
+      const v2Raw = readFileSync(v2Path, 'utf8');
+      const v3Raw = readFileSync(v3Path, 'utf8');
+      const decodedV2 = decodeWorkspaceExchange(v2Raw);
+      const decodedV3 = decodeWorkspaceExchange(v3Raw);
+      const savedDocs = [];
+      const savedGoals = {};
+      const importedMedia = [];
+      const markdownStore = {
+        siteID: 'interop-site',
+        list: () => ({ drafts: [] }),
+        open: () => { throw new Error('unexpected'); },
+        create: (title, id, { localDraft } = {}) => ({
+          id, version: 'v1', title, localDraft: Boolean(localDraft)
+        }),
+        save: payload => { savedDocs.push(payload); return payload; }
+      };
+      const mediaStore = {
+        listMedia: () => ({ scope: 'site', directories: ['static/images'] }),
+        importMedia: async item => { importedMedia.push(item); return item; }
+      };
+      const database = {
+        setState: (k, v) => { savedGoals[k] = v; },
+        logOperation: () => {}
+      };
+      const preview = previewWorkspaceExchange({ data: v2Raw, markdownStore });
+      const imported = await importWorkspaceExchange({
+        data: v2Raw, destination: 'siteDraft', confirmed: true,
+        markdownStore, mediaStore, database
+      });
+      writeFileSync(outPath, JSON.stringify({
+        v2Version: decodedV2.manifest.version,
+        v2DraftCount: decodedV2.payload.drafts.length,
+        v3Version: decodedV3.manifest.version,
+        v3OccurredAt: decodedV3.payload.drafts[0].editingActivity?.records?.[0]?.occurredAtSeconds,
+        previewSummary: preview.summary,
+        privateMasked: preview.items.find(i => i.slug === 'desktop-private')?.privateMasked,
+        privateChangedCount: preview.items.find(i => i.slug === 'desktop-private')?.changedFields?.length,
+        importedCount: imported.imported.length,
+        attachmentsWritten: imported.attachmentsWritten,
+        importedMediaB64: importedMedia[0]?.data || '',
+        publicSaved: savedDocs.find(d => d.slug === 'desktop-export'),
+        privateSaved: savedDocs.find(d => d.slug === 'desktop-private'),
+        goalValues: Object.values(savedGoals)
+      }), 'utf8');
+      """
+    try runNodeScript(
+      nodeURL: nodeURL,
+      script: script,
+      arguments: [moduleURL.path, v2URL.path, v3URL.path, reportURL.path]
+    )
+
+    let reportData = try Data(contentsOf: reportURL)
+    let report = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: reportData) as? [String: Any]
+    )
+    XCTAssertEqual(report["v2Version"] as? Int, 2)
+    XCTAssertEqual(report["v2DraftCount"] as? Int, 2)
+    XCTAssertEqual(report["v3Version"] as? Int, 3)
+    XCTAssertEqual(
+      try XCTUnwrap(report["v3OccurredAt"] as? Double),
+      1_793_400_000.125,
+      accuracy: 0.0001
+    )
+    XCTAssertEqual(report["privateMasked"] as? Bool, true)
+    XCTAssertEqual(report["privateChangedCount"] as? Int, 0)
+    XCTAssertEqual(report["importedCount"] as? Int, 2)
+    XCTAssertEqual(report["attachmentsWritten"] as? Int, 1)
+    XCTAssertEqual(report["importedMediaB64"] as? String, Self.tinyPNG.base64EncodedString())
+
+    let publicSaved = try XCTUnwrap(report["publicSaved"] as? [String: Any])
+    XCTAssertEqual(publicSaved["title"] as? String, "桌面端导出文章")
+    XCTAssertEqual(publicSaved["siteDraft"] as? Bool, true)
+    XCTAssertEqual(publicSaved["isPrivate"] as? Bool, false)
+
+    let privateSaved = try XCTUnwrap(report["privateSaved"] as? [String: Any])
+    XCTAssertEqual(privateSaved["isPrivate"] as? Bool, true)
+
+    let goalValues = try XCTUnwrap(report["goalValues"] as? [String])
+    XCTAssertEqual(goalValues, ["2400"])
+  }
+}

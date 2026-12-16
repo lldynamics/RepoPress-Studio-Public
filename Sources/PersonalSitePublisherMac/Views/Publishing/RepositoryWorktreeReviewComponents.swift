@@ -161,7 +161,7 @@ struct RepositoryPublishConfirmationFeedback: View {
         }
         if let feedback {
           Label(
-            feedback.message,
+            feedback.messageWithAdvice,
             systemImage: Self.needsReview(feedback) ? "exclamationmark.triangle" : "info.circle"
           )
           .font(.workbenchBody)

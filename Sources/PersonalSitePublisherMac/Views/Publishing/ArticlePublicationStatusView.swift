@@ -19,13 +19,18 @@ struct ArticlePublicationStatusView: View {
 
   let store: WorkbenchStore
   let selectedDraftID: UUID?
+  let statusIdentifier: String
   @ObservedObject private var statusState: WorkbenchPublishStatusFeatureFacade
   // The status facade deliberately omits editor buffers. Observe them only
   // inside this small status view so unsaved edits immediately lose old proof.
   @ObservedObject private var articleState: WorkbenchPublishingFeatureFacade
   @State private var resolvedSource: ResolvedSource?
 
-  init(store: WorkbenchStore, selectedDraftID: UUID?) {
+  init(
+    store: WorkbenchStore, selectedDraftID: UUID?,
+    statusIdentifier: String = "article-publication-status"
+  ) {
+    self.statusIdentifier = statusIdentifier
     self.store = store
     self.selectedDraftID = selectedDraftID
     _statusState = ObservedObject(wrappedValue: store.publishStatus)
@@ -56,7 +61,7 @@ struct ArticlePublicationStatusView: View {
           .font(.workbenchMetadata.weight(.medium))
           .foregroundStyle(color(for: presentation.stage))
           .lineLimit(1)
-          .accessibilityIdentifier("article-publication-status")
+          .accessibilityIdentifier(statusIdentifier)
 
         if let verifiedAt = presentation.verifiedAt {
           Label(verifiedAt.workbenchShortText, systemImage: "clock")
@@ -72,7 +77,7 @@ struct ArticlePublicationStatusView: View {
           }
           .help(String(localized: "打开已核验文章"))
           .accessibilityLabel(String(localized: "打开已核验文章"))
-          .accessibilityIdentifier("article-publication-status-open-online")
+          .accessibilityIdentifier(statusIdentifier + "-open-online")
         }
       }
       .padding(.horizontal, WorkbenchSpacing.tight)

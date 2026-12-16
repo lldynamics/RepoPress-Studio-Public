@@ -1,3 +1,4 @@
+import { historyKey, moveHistory, recycleLocator, rollbackTarget } from './article-history.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync, constants, fchmodSync, fsyncSync, fstatSync, linkSync, lstatSync, mkdirSync, opendirSync,
@@ -7,7 +8,7 @@ import { createRequire } from 'node:module';
 import { hostname } from 'node:os';
 import { getSystemErrorName } from 'node:util';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
-import { computeLineDiff, matchingArticles } from './editor-helpers.mjs';
+import { computeLineDiff, extractMarkdownImages, matchingArticles } from './editor-helpers.mjs';
 import { WorkbenchError } from './errors.mjs';
 import {
   buildArticleFrontMatter, buildSEO, parseMarkdownDocument, quickExtractTitle, serializeMarkdownDocument
@@ -349,6 +350,13 @@ function isLocalDraftID(id) {
   return typeof id === 'string' && /^local:[0-9a-f-]{36}$/u.test(id);
 }
 
+// Textareas use LF and UTF-16 offsets, including on hosts that store CRLF files.
+function validWritingCaret(body, caret) {
+  if (!Number.isSafeInteger(caret) || caret < 0) return false;
+  const text = body.replace(/\r\n?/gu, '\n');
+  return caret <= text.length && !(text.charCodeAt(caret) >= 0xdc00 && text.charCodeAt(caret) <= 0xdfff);
+}
+
 function localDraftVersion(row) {
   return digest(Buffer.from(JSON.stringify([
     row.title, row.summary, row.slug, row.date, row.tags_json, row.categories_json,
@@ -356,9 +364,18 @@ function localDraftVersion(row) {
   ])));
 }
 
-function sanitizeStringArray(value) {
-  if (!Array.isArray(value)) return [];
-  return value.map(item => String(item ?? '').trim()).filter(Boolean).slice(0, 64);
+function sanitizeStringArray(value, previous = []) {
+  if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) {
+    throw new WorkbenchError(422, '标签、分类和作者必须是文本列表。');
+  }
+  // Existing sites can exceed the creation limit. A body-only save must
+  // preserve the original order, spelling and even leading whitespace.
+  if (value.length === previous.length && value.every((item, i) => item === previous[i])) return previous;
+  const next = value.map(item => item.trim()).filter(Boolean);
+  if (next.length > 64 && next.length >= previous.length) {
+    throw new WorkbenchError(422, '标签、分类和作者每项最多 64 个。请减少条目后再保存。');
+  }
+  return next;
 }
 
 function validateTextValue(value, label, maxLen = 4096) {
@@ -369,8 +386,95 @@ function validateTextValue(value, label, maxLen = 4096) {
   return value;
 }
 
+const snapshotLabels = {
+  title: '标题', summary: '摘要', slug: '网址别名', date: '日期', tags: '标签',
+  categories: '分类', authors: '作者', coverAttachmentID: '封面', isPrivate: '私密状态', siteDraft: '草稿状态'
+};
+
+// Historical snapshots use NULL for fields not captured by that version.
+function computeBodyHunks(currentBody, restoredBody) {
+  const curNorm = String(currentBody || '').replace(/\r\n?/gu, '\n');
+  const resNorm = String(restoredBody || '').replace(/\r\n?/gu, '\n');
+  const diff = computeLineDiff(curNorm, resNorm);
+  const hunks = [];
+  let curLine = 0;
+  let active = null;
+  const flush = () => {
+    if (!active) return;
+    hunks.push({
+      index: hunks.length,
+      currentStart: active.currentStart,
+      currentEnd: active.currentEnd,
+      currentLines: active.currentLines,
+      restoredLines: active.restoredLines
+    });
+    active = null;
+  };
+  for (const item of diff.lines || []) {
+    if (item.kind === 'skipped') {
+      flush();
+      curLine += Number.parseInt(item.text, 10) || 0;
+    } else if (item.kind === 'unchanged' || item.kind === 'context') {
+      flush();
+      curLine += 1;
+    } else {
+      if (!active) {
+        active = { currentStart: curLine, currentEnd: curLine, currentLines: [], restoredLines: [] };
+      }
+      if (item.kind === 'removed') {
+        active.currentLines.push(item.text);
+        curLine += 1;
+        active.currentEnd = curLine;
+      } else if (item.kind === 'added') {
+        active.restoredLines.push(item.text);
+      }
+    }
+  }
+  flush();
+  return hunks;
+}
+
+function applySelectedBodyHunks(currentBody, restoredBody, selectedIndices) {
+  const hunks = computeBodyHunks(currentBody, restoredBody);
+  const chosen = new Set(selectedIndices.map(n => Number(n)).filter(n => Number.isInteger(n) && n >= 0 && n < hunks.length));
+  if (!chosen.size) return currentBody;
+  const currentLines = String(currentBody || '').replace(/\r\n?/gu, '\n').split('\n');
+  const out = [];
+  let cursor = 0;
+  for (const hunk of hunks) {
+    if (!chosen.has(hunk.index)) continue;
+    while (cursor < hunk.currentStart && cursor < currentLines.length) {
+      out.push(currentLines[cursor]);
+      cursor += 1;
+    }
+    for (const line of hunk.restoredLines) out.push(line);
+    cursor = hunk.currentEnd;
+  }
+  while (cursor < currentLines.length) {
+    out.push(currentLines[cursor]);
+    cursor += 1;
+  }
+  return out.join('\n');
+}
+
+function snapshotMetadata(snap) {
+  return {
+    title: snap.title,
+    summary: snap.summary,
+    slug: snap.slug ?? '',
+    date: snap.date,
+    tags: JSON.parse(snap.tags_json || '[]'),
+    categories: JSON.parse(snap.categories_json || '[]'),
+    authors: JSON.parse(snap.authors_json || '[]'),
+    ...(snap.cover_attachment_id !== null ? { coverAttachmentID: snap.cover_attachment_id } : {}),
+    ...(snap.is_private !== null ? { isPrivate: Boolean(snap.is_private) } : {}),
+    ...(snap.site_draft !== null ? { siteDraft: Boolean(snap.site_draft) } : {}),
+  };
+}
+
 export class MarkdownStore {
   #completionIndex = new Map();
+  #publicationHashes = new Map();
   #usedCompletionIndex = false;
 
   constructor(contentDirectory, siteName, options = {}) {
@@ -463,6 +567,16 @@ export class MarkdownStore {
     });
   }
 
+  checkNewArticle(relative, content) {
+    if (Buffer.byteLength(content) > maximumMarkdownBytes) {
+      throw new WorkbenchError(413, 'The Markdown file exceeds 1 MiB including front matter.');
+    }
+    const paths = this.paths();
+    if (paths.length >= maximumFiles && !paths.includes(relative)) {
+      throw new WorkbenchError(413, 'Article capacity reached. Move articles before adding more.');
+    }
+  }
+
   paths() {
     const files = [];
     this.withRoot(root => this.#forEachMarkdownFile(root, relative => files.push(relative)));
@@ -470,7 +584,7 @@ export class MarkdownStore {
   }
 
   #forEachMarkdownFile(root, visit, readChunk) {
-    let fileCount = 0;
+
     let visited = 0;
     const walk = (directoryPath, relative, depth) => {
       const prefix = directoryPath.endsWith(sep) ? directoryPath : directoryPath + sep;
@@ -496,9 +610,6 @@ export class MarkdownStore {
               walk(childPath, path, depth + 1);
             }
           } else if (entry.isFile() && hasMarkdownExtension(entry.name)) {
-            if (++fileCount > maximumFiles) {
-              throw new WorkbenchError(413, 'There are too many Markdown files. Choose a smaller article directory.');
-            }
             if (readChunk && attributes === undefined) attributes = directoryAttributes(directoryPath, readChunk);
             visit(path, prefix + entry.name, attributes?.get(entry.name));
           }
@@ -651,6 +762,49 @@ export class MarkdownStore {
     return Number(row?.count || 0);
   }
 
+  // Only the explicit browser save route advances the marker, never batch edits
+  // or history restores. A failed checkpoint must not turn a saved file into a retry.
+  recordWritingHandoff(saved, caret, deviceID, deviceName) {
+    if (!this.database || saved.isPrivate || saved.sourceOnly || !validWritingCaret(saved.body, caret)) return;
+    try {
+      this.database.setState(`writing-handoff:${this.siteID}`, JSON.stringify({
+        scope: this.recoveryScope, id: saved.id, version: saved.version, caret,
+        savedAt: new Date().toISOString(), deviceID, deviceName
+      }));
+    } catch { /* The next successful save can refresh this optional hint. */ }
+  }
+
+  writingHandoff(drafts) {
+    if (!this.database) return;
+    try {
+      const raw = this.database.getState(`writing-handoff:${this.siteID}`);
+      if (!raw) return;
+      const { scope, id, version, caret, savedAt, deviceID, deviceName } = JSON.parse(raw);
+      if (scope !== this.recoveryScope || typeof deviceName !== 'string' || deviceName.length > 40 ||
+          typeof deviceID !== 'string' || !/^[0-9A-F]{8}$/u.test(deviceID) ||
+          typeof savedAt !== 'string' || !Number.isFinite(Date.parse(savedAt))) return;
+      const item = drafts.find(draft => draft.id === id);
+      if (!item || item.isPrivate) return;
+      // List rows only contain a header prefix. Recheck the full source and
+      // revision for this one article, without loading media or running SEO.
+      let body;
+      if (item.localDraft) {
+        const row = this.database.db.prepare(
+          'SELECT body, version FROM local_drafts WHERE id = ? AND site_id = ?'
+        ).get(id, this.siteID);
+        if (!row || row.version !== version) return;
+        body = row.body;
+      } else {
+        const file = this.read(id);
+        if (revision(file.info, file.bytes) !== version) return;
+        const parsed = this.parseFile(file);
+        if (!parsed.structured || parsed.meta.isPrivate) return;
+        body = parsed.body;
+      }
+      if (validWritingCaret(body, caret)) return { id, version, caret, savedAt, deviceID, deviceName };
+    } catch { /* A stale or unreadable checkpoint must not prevent listing articles. */ }
+  }
+
   get #headerLimit() { return this.structured ? 16384 : 8192; }
 
   // Increment the snapshot version when title or route extraction semantics change.
@@ -685,10 +839,43 @@ export class MarkdownStore {
     } catch { /* An optional checkpoint must not prevent the database from closing. */ }
   }
 
-  #readArticleRow(relative, index) {
+  // List reads normally stop at the metadata prefix. Compare the entire file
+  // with Git's blob ID and reuse the digest only while its fingerprint matches.
+  #writingState(id, file, siteDraft, publication) {
+    if (typeof siteDraft !== 'boolean') return {};
+    if (siteDraft) return { publicationStage: 'draft' };
+    if (!publication) return {};
+    const expected = publication.blobs.get(id);
+    if (!expected) return { articleState: 'ready', publicationStage: 'ready' };
+    const stamp = completionStamp(file.info);
+    let cached = this.#publicationHashes.get(id);
+    if (cached?.stamp !== stamp || cached.hash.length !== expected.length) {
+      const full = file.bytes.length === Number(file.info.size) ? file : this.read(id);
+      if (!unchanged(file.info, full.info)) throw conflict();
+      const hash = createHash(expected.length === 64 ? 'sha256' : 'sha1')
+        .update('blob ' + full.bytes.length + '\0').update(full.bytes).digest('hex');
+      cached = { stamp, hash };
+      this.#publicationHashes.set(id, cached);
+    }
+    if (cached.hash !== expected) return { articleState: 'ready', publicationStage: 'pendingChanges' };
+    return { articleState: 'pushed', publicationStage: publication.deployed ? 'deployed' : 'pushed' };
+  }
+
+  reviewStamp(id) {
+    const file = this.#completionIndex.get(Buffer.from(id, 'base64url').toString('utf8'));
+    return file && completionStamp(file.info);
+  }
+
+  #readArticleRow(relative, index, publication) {
     const id = fileID(relative);
-    const file = this.read(id, this.#headerLimit);
-    const item = this.row(file, id, file.bytes.toString('utf8'));
+    let file = this.read(id, this.#headerLimit);
+    let item = this.row(file, id, file.bytes.toString('utf8'));
+    // A prefix can end before the closing front matter fence.
+    if (this.structured && item.siteDraft === undefined && file.bytes.length < Number(file.info.size)) {
+      file = this.read(id);
+      item = this.row(file, id, file.bytes.toString('utf8'));
+    }
+    if (publication) Object.assign(item, this.#writingState(id, file, item.siteDraft, publication));
     const { title, route, folder, updatedAt } = item;
     index.set(relative, { relative, info: file.info, title, route, folder, updatedAt });
     return item;
@@ -928,13 +1115,13 @@ export class MarkdownStore {
     } catch (error) { return retryChanged(error); }
   }
 
-  list({ includeLocal = false } = {}) {
+  list({ includeLocal = false, publication } = {}) {
     const tagSet = new Set();
     const categorySet = new Set();
     const index = new Map();
     const drafts = this.paths().flatMap(relative => {
       try {
-        const item = this.#readArticleRow(relative, index);
+        const item = this.#readArticleRow(relative, index, publication);
         for (const t of item.tags || []) tagSet.add(t);
         for (const c of item.categories || []) categorySet.add(c);
         return [item];
@@ -945,6 +1132,9 @@ export class MarkdownStore {
     });
     this.#completionIndex = index;
     this.#usedCompletionIndex = true;
+    for (const id of this.#publicationHashes.keys()) {
+      if (!index.has(Buffer.from(id, 'base64url').toString('utf8'))) this.#publicationHashes.delete(id);
+    }
 
     if (includeLocal && this.structured && this.database) {
       const rows = this.database.db.prepare(
@@ -971,17 +1161,17 @@ export class MarkdownStore {
     };
   }
 
-  open(id, { localDraft = false } = {}) {
+  open(id, { localDraft = false, publication } = {}) {
     if ((localDraft || isLocalDraftID(id)) && this.database) {
       const row = this.database.db.prepare('SELECT * FROM local_drafts WHERE id = ? AND site_id = ?').get(id, this.siteID);
       if (row) return this.localDraftDocument(row);
       if (isLocalDraftID(id)) throw missing();
     }
     const file = this.read(id);
-    return this.document(file, id);
+    return this.document(file, id, publication);
   }
 
-  document(file, id) {
+  document(file, id, publication) {
     const rawBody = visibleBody(file.bytes);
     const ver = revision(file.info, file.bytes);
     if (!this.structured) {
@@ -994,10 +1184,8 @@ export class MarkdownStore {
     const folder = file.relative.includes('/') ? file.relative.slice(0, file.relative.lastIndexOf('/')) : '';
     const route = routeForFile(file.relative, parsed.meta.slug);
     const updatedAt = new Date(Number(file.info.mtimeMs)).toISOString();
-    const figures = [];
-    for (const m of parsed.body.matchAll(/!\[([^\]]*)\]\(([^\s)]+)(?:\s+"([^"]*)")?\)/gu)) {
-      figures.push({ source: m[2], alt: m[1], caption: m[3] || '' });
-    }
+    const figures = extractMarkdownImages(parsed.body).map(({ rawPath, alt, caption }) =>
+      ({ source: rawPath, alt, caption }));
     return {
       id,
       title: parsed.meta.title,
@@ -1007,6 +1195,7 @@ export class MarkdownStore {
       tags: parsed.meta.tags,
       categories: parsed.meta.categories,
       authors: parsed.meta.authors,
+      aliases: parsed.meta.aliases || [],
       coverAttachmentID: parsed.meta.coverAttachmentID,
       siteDraft: parsed.structured ? parsed.meta.siteDraft : undefined,
       isPrivate: Boolean(parsed.meta.isPrivate),
@@ -1018,7 +1207,7 @@ export class MarkdownStore {
       body: parsed.body,
       version: ver,
       filePending: false,
-      publicationStage: parsed.structured ? (parsed.meta.siteDraft ? 'draft' : 'ready') : undefined,
+      ...this.#writingState(id, file, parsed.structured ? parsed.meta.siteDraft : undefined, publication),
       attachments: this.collectArticleAttachments(file.relative, figures, parsed.meta.coverAttachmentID),
       figures,
       seo: buildSEO(parsed.meta, parsed.body, route, this.siteUrl),
@@ -1092,6 +1281,7 @@ export class MarkdownStore {
       : `# ${title.trim()}\n\n`;
     return this.withFile(id, (path, _, parentDescriptor) => {
       try {
+        this.checkNewArticle(relative, initialContent);
         writeFileAtomically(path, Buffer.from(initialContent), { parentDescriptor });
       } catch (error) {
         if (error.code !== 'EEXIST') throw error;
@@ -1111,7 +1301,7 @@ export class MarkdownStore {
     `).run(this.siteID, articleID, title || '', day, diff.added, diff.removed, now.toISOString());
   }
 
-  save(payload, onFileWritten) {
+  save(payload, onFileWritten, publication) {
     const { id, body, version, localDraft } = payload || {};
     if (typeof body !== 'string' || !body.isWellFormed() || body.includes('\0') || typeof version !== 'string') {
       throw new WorkbenchError(400, 'The article text or revision is invalid.');
@@ -1129,9 +1319,9 @@ export class MarkdownStore {
       const nextSummary = payload.summary !== undefined ? validateTextValue(payload.summary, 'Summary', 2000) : existing.summary;
       const nextSlug = payload.slug !== undefined ? validateTextValue(payload.slug, 'Slug', 200) : existing.slug;
       const nextDate = payload.date !== undefined ? validateTextValue(payload.date, 'Date', 64) : existing.date;
-      const nextTags = payload.tags !== undefined ? sanitizeStringArray(payload.tags) : JSON.parse(existing.tags_json || '[]');
-      const nextCats = payload.categories !== undefined ? sanitizeStringArray(payload.categories) : JSON.parse(existing.categories_json || '[]');
-      const nextAuthors = payload.authors !== undefined ? sanitizeStringArray(payload.authors) : JSON.parse(existing.authors_json || '[]');
+      const nextTags = payload.tags !== undefined ? sanitizeStringArray(payload.tags, JSON.parse(existing.tags_json || '[]')) : JSON.parse(existing.tags_json || '[]');
+      const nextCats = payload.categories !== undefined ? sanitizeStringArray(payload.categories, JSON.parse(existing.categories_json || '[]')) : JSON.parse(existing.categories_json || '[]');
+      const nextAuthors = payload.authors !== undefined ? sanitizeStringArray(payload.authors, JSON.parse(existing.authors_json || '[]')) : JSON.parse(existing.authors_json || '[]');
       const nextCover = payload.coverAttachmentID !== undefined ? validateTextValue(payload.coverAttachmentID, 'Cover', 256) : existing.cover_attachment_id;
       const nowISO = new Date().toISOString();
 
@@ -1182,7 +1372,7 @@ export class MarkdownStore {
       let nextTitleForActivity = '';
 
       if (!this.structured) {
-        if (currentVisible === body) return this.document(file, id);
+        if (currentVisible === body) return this.document(file, id, publication);
         targetText = body;
       } else {
         const parsed = parseMarkdownDocument(currentVisible, relative, {
@@ -1191,7 +1381,7 @@ export class MarkdownStore {
         });
         prevBodyForActivity = parsed.body;
         if (!parsed.structured) {
-          if (currentVisible === body) return this.document(file, id);
+          if (currentVisible === body) return this.document(file, id, publication);
           targetText = body;
           nextTitleForActivity = parsed.meta.title;
         } else {
@@ -1201,16 +1391,17 @@ export class MarkdownStore {
             ...(payload.summary !== undefined ? { summary: validateTextValue(payload.summary, 'Summary', 2000) } : {}),
             ...(payload.slug !== undefined && payload.slug !== null ? { slug: validateTextValue(payload.slug, 'Slug', 200) } : {}),
             ...(payload.date !== undefined ? { date: validateTextValue(payload.date, 'Date', 64) } : {}),
-            ...(payload.tags !== undefined ? { tags: sanitizeStringArray(payload.tags) } : {}),
-            ...(payload.categories !== undefined ? { categories: sanitizeStringArray(payload.categories) } : {}),
-            ...(payload.authors !== undefined ? { authors: sanitizeStringArray(payload.authors) } : {}),
+            ...(payload.tags !== undefined ? { tags: sanitizeStringArray(payload.tags, parsed.meta.tags) } : {}),
+            ...(payload.categories !== undefined ? { categories: sanitizeStringArray(payload.categories, parsed.meta.categories) } : {}),
+            ...(payload.authors !== undefined ? { authors: sanitizeStringArray(payload.authors, parsed.meta.authors) } : {}),
+            ...(payload.aliases !== undefined ? { aliases: sanitizeStringArray(payload.aliases, parsed.meta.aliases || []) } : {}),
             ...(payload.coverAttachmentID !== undefined ? { coverAttachmentID: validateTextValue(payload.coverAttachmentID, 'Cover', 256) } : {}),
             ...(typeof payload.siteDraft === 'boolean' ? { siteDraft: payload.siteDraft } : {}),
             ...(typeof payload.isPrivate === 'boolean' ? { isPrivate: payload.isPrivate } : {})
           };
           nextTitleForActivity = updates.title ?? parsed.meta.title;
           targetText = serializeMarkdownDocument(parsed, updates, { defaultFormat: this.frontMatterFormat });
-          if (targetText === currentVisible) return this.document(file, id);
+          if (targetText === currentVisible) return this.document(file, id, publication);
         }
       }
 
@@ -1222,8 +1413,13 @@ export class MarkdownStore {
       const written = { relative, ...readFile(path, maximumMarkdownBytes) };
       if (!written.bytes.equals(encoded)) throw conflict();
       onFileWritten?.({ id, bytes: file.bytes, mode: file.info.mode, version: revision(written.info, encoded) });
-      this.recordEditActivity(id, nextTitleForActivity, prevBodyForActivity, body);
-      return this.document(written, id);
+      const saved = this.document(written, id, publication);
+      try { this.recordEditActivity(id, nextTitleForActivity, prevBodyForActivity, body); }
+      catch (error) {
+        if (onFileWritten) throw error;
+        saved.activityRecordingFailed = true;
+      }
+      return saved;
     });
   }
 
@@ -1236,6 +1432,193 @@ export class MarkdownStore {
     return {
       from: routeForFile(relative, doc.slug),
       to: routeForFile(relative, String(payload.slug || ''))
+    };
+  }
+
+  slugImpact({ id, slug }) {
+    if (!id || isLocalDraftID(id)) {
+      throw new WorkbenchError(400, 'Slug redirect impact is only available for site articles.');
+    }
+    const targetDoc = this.open(id);
+    const relative = relativePath(id).join('/');
+    const oldRoute = routeForFile(relative, targetDoc.slug);
+    const nextSlug = typeof slug === 'string' ? slug.trim() : '';
+    const newRoute = routeForFile(relative, nextSlug);
+    const normOld = oldRoute.replace(/\/+$/u, '').toLowerCase();
+    const oldStem = basename(relative, '.md').toLowerCase();
+    const oldSlugNorm = (targetDoc.slug || '').trim().replace(/^\/+|\/+$/gu, '').toLowerCase();
+    const newSlugLeaf = nextSlug.replace(/^\/+|\/+$/gu, '') || (oldStem === 'index' ? '' : oldStem);
+    const existingAliases = Array.isArray(targetDoc.aliases) ? targetDoc.aliases : [];
+
+    const maskCodeInBody = body => {
+      const lines = String(body || '').split('\n');
+      let fence = null;
+      return lines.map(line => {
+        const marker = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+        if (fence) {
+          if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = null;
+          return ' '.repeat(line.length);
+        }
+        if (marker) { fence = marker[1]; return ' '.repeat(line.length); }
+        return line.replace(/(`+)([^`]*?)\1/gu, span => ' '.repeat(span.length));
+      }).join('\n');
+    };
+
+    const impactedArticles = [];
+    if (oldRoute !== newRoute) {
+      for (const rel of this.paths()) {
+        const sourceID = fileID(rel);
+        if (sourceID === id) continue;
+        let source;
+        try { source = this.open(sourceID); } catch { continue; }
+        const body = source.body || '';
+        const prose = maskCodeInBody(body);
+        const matches = [];
+        for (const m of prose.matchAll(/(?<!!)\[([^\]]*)\]\(([^)\s]+)\)/gu)) {
+          const fullHref = m[2];
+          if (/^[a-z][a-z0-9+.-]*:|^\/\//iu.test(fullHref)) continue;
+          const suffixIdx = fullHref.search(/[?#]/u);
+          const rawPath = suffixIdx >= 0 ? fullHref.slice(0, suffixIdx) : fullHref;
+          const suffix = suffixIdx >= 0 ? fullHref.slice(suffixIdx) : '';
+          let decoded;
+          try { decoded = decodeURIComponent(rawPath).replace(/\/+$/u, '').toLowerCase(); }
+          catch { continue; }
+          const resolved = decoded.startsWith('/')
+            ? decoded
+            : '/' + join(dirname(rel), decoded).replace(/\\/gu, '/').replace(/^\/+/u, '').replace(/\/+$/u, '');
+          if (resolved === normOld) {
+            const hrefStart = m.index + m[0].lastIndexOf('(') + 1;
+            const trailingSlash = rawPath.endsWith('/') && newRoute !== '/' ? '/' : '';
+            matches.push({
+              kind: 'link',
+              start: hrefStart,
+              end: hrefStart + fullHref.length,
+              raw: fullHref,
+              replacement: newRoute + trailingSlash + suffix,
+              excerpt: body.slice(Math.max(0, m.index - 24), m.index + m[0].length + 32).replace(/\s+/gu, ' ').trim()
+            });
+          }
+        }
+        for (const m of prose.matchAll(/\[\[([^\]|\n]+)(\|[^\]\n]+)?\]\]/gu)) {
+          const rawTarget = m[1];
+          const trimmed = rawTarget.trim();
+          const suffixIdx = trimmed.search(/[?#]/u);
+          const basePart = (suffixIdx >= 0 ? trimmed.slice(0, suffixIdx) : trimmed).replace(/\/+$/u, '').toLowerCase();
+          const suffix = suffixIdx >= 0 ? trimmed.slice(suffixIdx) : '';
+          const matchedOld = basePart === normOld || (oldSlugNorm && basePart === oldSlugNorm);
+          if (matchedOld) {
+            const targetStart = m.index + 2;
+            const replacementCore = trimmed.startsWith('/') ? newRoute : (newSlugLeaf || newRoute);
+            matches.push({
+              kind: 'wikilink',
+              start: targetStart,
+              end: targetStart + rawTarget.length,
+              raw: rawTarget,
+              replacement: replacementCore + suffix,
+              excerpt: body.slice(Math.max(0, m.index - 24), m.index + m[0].length + 32).replace(/\s+/gu, ' ').trim()
+            });
+          }
+        }
+        if (matches.length) {
+          impactedArticles.push({
+            id: sourceID,
+            title: source.title || basename(rel, '.md'),
+            relativePath: rel,
+            version: source.version,
+            matchCount: matches.length,
+            matches
+          });
+        }
+      }
+    }
+
+    return {
+      id,
+      title: targetDoc.title,
+      version: targetDoc.version,
+      oldSlug: targetDoc.slug || '',
+      newSlug: nextSlug,
+      oldRoute,
+      newRoute,
+      unchanged: oldRoute === newRoute,
+      existingAliases,
+      impactedArticles
+    };
+  }
+
+  applySlugChange({ id, version, slug, addAlias = true, updateArticleIDs = [], confirmed = false }) {
+    if (!confirmed) throw new WorkbenchError(400, 'Confirm applying the slug change.');
+    const impact = this.slugImpact({ id, slug });
+    const targetDoc = this.open(id);
+    if (version && targetDoc.version !== version) throw conflict();
+    if (impact.unchanged) {
+      return { article: targetDoc, oldRoute: impact.oldRoute, newRoute: impact.newRoute, aliasAdded: false, updatedReferences: [] };
+    }
+
+    const nextAliases = [...(Array.isArray(targetDoc.aliases) ? targetDoc.aliases : [])];
+    let aliasAdded = false;
+    const canonicalOldAlias = impact.oldRoute.endsWith('/') ? impact.oldRoute : impact.oldRoute + '/';
+    if (addAlias && impact.oldRoute && impact.oldRoute !== '/' &&
+        !nextAliases.some(a => String(a).replace(/\/+$/u, '').toLowerCase() === impact.oldRoute.replace(/\/+$/u, '').toLowerCase())) {
+      nextAliases.push(canonicalOldAlias);
+      aliasAdded = true;
+    }
+
+    if (this.database) {
+      this.createSnapshot({ id, version: targetDoc.version, localDraft: false, reason: '网址别名改名前自动备份' });
+    }
+    const updatedTarget = this.save({
+      id,
+      version: targetDoc.version,
+      localDraft: false,
+      title: targetDoc.title,
+      summary: targetDoc.summary,
+      slug: impact.newSlug,
+      date: targetDoc.date,
+      tags: targetDoc.tags,
+      categories: targetDoc.categories,
+      authors: targetDoc.authors,
+      aliases: nextAliases,
+      coverAttachmentID: targetDoc.coverAttachmentID,
+      siteDraft: targetDoc.siteDraft,
+      isPrivate: targetDoc.isPrivate,
+      body: targetDoc.body
+    });
+
+    const wantedIDs = new Set(Array.isArray(updateArticleIDs) ? updateArticleIDs.map(String) : []);
+    const updatedReferences = [];
+    for (const item of impact.impactedArticles) {
+      if (!wantedIDs.has(item.id)) continue;
+      const sourceDoc = this.open(item.id);
+      if (sourceDoc.version !== item.version) continue;
+      const sorted = [...item.matches].sort((a, b) => b.start - a.start);
+      let nextBody = sourceDoc.body;
+      for (const m of sorted) {
+        if (nextBody.slice(m.start, m.end) === m.raw) {
+          nextBody = nextBody.slice(0, m.start) + m.replacement + nextBody.slice(m.end);
+        }
+      }
+      if (nextBody !== sourceDoc.body) {
+        if (this.database) {
+          this.createSnapshot({ id: item.id, version: sourceDoc.version, localDraft: false, reason: '联动更新内链前自动备份' });
+        }
+        this.save({
+          id: item.id,
+          version: sourceDoc.version,
+          localDraft: false,
+          body: nextBody
+        });
+        updatedReferences.push({ id: item.id, title: item.title, replacements: sorted.length });
+      }
+    }
+
+    return {
+      article: updatedTarget,
+      oldRoute: impact.oldRoute,
+      newRoute: impact.newRoute,
+      aliasAdded,
+      aliases: nextAliases,
+      updatedReferences
     };
   }
 
@@ -1473,7 +1856,7 @@ export class MarkdownStore {
       title: existing.title,
       summary: existing.summary,
       slug: existing.slug || '',
-      date: existing.date || new Date().toISOString(),
+      date: existing.date || existing.created_at,
       tags: JSON.parse(existing.tags_json || '[]'),
       categories: JSON.parse(existing.categories_json || '[]'),
       authors: JSON.parse(existing.authors_json || '[]'),
@@ -1483,21 +1866,40 @@ export class MarkdownStore {
     }, { defaultFormat: this.frontMatterFormat });
 
     const stem = slugifySegment(existing.slug || existing.title);
-    const relative = `${stem}-${randomUUID().slice(0, 8)}.md`;
+    const transferKey = createHash('sha256').update(id).digest('hex').slice(0, 20);
+    const relative = `${stem}-${transferKey}.md`;
+    this.checkNewArticle(relative, fullText);
     const newID = fileID(relative);
+    let wroteFile = false;
     const created = this.withFile(newID, (path, _, parentDescriptor) => {
-      writeFileAtomically(path, Buffer.from(fullText), { parentDescriptor });
-      return this.document({ relative, ...readFile(path, maximumMarkdownBytes) }, newID);
+      const bytes = Buffer.from(fullText);
+      try { writeFileAtomically(path, bytes, { parentDescriptor }); wroteFile = true; }
+      catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+      }
+      const file = readFile(path, maximumMarkdownBytes);
+      if (!file.bytes.equals(bytes)) throw conflict();
+      return this.document({ relative, ...file }, newID);
     });
     const db = this.database.db;
-    db.exec('SAVEPOINT transfer_draft');
     try {
-      db.prepare('UPDATE article_snapshots SET article_id = ?, is_local_draft = 0 WHERE site_id = ? AND article_id = ? AND is_local_draft = 1').run(newID, this.siteID, id);
-      db.prepare('UPDATE ai_conversation_copies SET article_id = ? WHERE article_id = ? AND site_id = ?').run(newID, id, this.siteID);
-      db.prepare('DELETE FROM local_drafts WHERE id = ? AND site_id = ?').run(id, this.siteID);
+      db.exec('SAVEPOINT transfer_draft');
+      moveHistory(db, this.siteID, id, newID, {
+        version, nextVersion: created.version, hash: digest(Buffer.from(fullText))
+      });
+      const deleted = db.prepare('DELETE FROM local_drafts WHERE id = ? AND site_id = ? AND version = ?').run(id, this.siteID, version);
+      if (!deleted.changes) throw conflict();
       db.exec('RELEASE transfer_draft');
     } catch (error) {
-      db.exec('ROLLBACK TO transfer_draft; RELEASE transfer_draft');
+      if (db.isTransaction) db.exec('ROLLBACK TO transfer_draft; RELEASE transfer_draft');
+      if (wroteFile) {
+        this.withFile(newID, (path, _, parentDescriptor) => {
+          const current = readFile(path, maximumMarkdownBytes);
+          if (revision(current.info, current.bytes) !== created.version) throw conflict();
+          unlinkSync(path);
+          if (parentDescriptor !== undefined) fsyncSync(parentDescriptor);
+        });
+      }
       throw error;
     }
     return { ...created, previousID: id };
@@ -1519,20 +1921,21 @@ export class MarkdownStore {
       INSERT INTO article_snapshots (
         id, site_id, article_id, is_local_draft, reason, created_at,
         title, summary, slug, date, tags_json, categories_json, authors_json,
-        site_draft, body, raw_markdown
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        site_draft, body, raw_markdown, cover_attachment_id, is_private
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
-      snapID, this.siteID, id, doc.isLocalDraft ? 1 : 0, String(reason).slice(0, 120), at,
+      snapID, this.siteID, historyKey(this.database.db, this.siteID, id, true), doc.isLocalDraft ? 1 : 0, String(reason).slice(0, 120), at,
       doc.title || '', doc.summary || '', doc.slug ?? null, doc.date || '',
       JSON.stringify(doc.tags || []), JSON.stringify(doc.categories || []), JSON.stringify(doc.authors || []),
       typeof doc.siteDraft === 'boolean' ? (doc.siteDraft ? 1 : 0) : null,
-      doc.body, rawMarkdown
+      doc.body, rawMarkdown, doc.coverAttachmentID || '', doc.isLocalDraft ? null : Number(Boolean(doc.isPrivate))
     );
     return { ok: true, id: snapID, at };
   }
 
   listVersions({ id, localDraft = false }) {
     if (!this.database) return { versions: [] };
+    if (!isLocalDraftID(id)) relativePath(id);
     const isLocal = localDraft || isLocalDraftID(id);
     const rows = this.database.db.prepare(`
       SELECT id, created_at AS at, reason
@@ -1540,7 +1943,7 @@ export class MarkdownStore {
       WHERE site_id = ? AND article_id = ? AND is_local_draft = ?
       ORDER BY created_at DESC
       LIMIT 100
-    `).all(this.siteID, id, isLocal ? 1 : 0);
+    `).all(this.siteID, historyKey(this.database.db, this.siteID, id), isLocal ? 1 : 0);
     return { versions: rows };
   }
 
@@ -1550,19 +1953,105 @@ export class MarkdownStore {
     if (version && doc.version !== version) throw conflict();
     const snap = this.database.db.prepare(`
       SELECT * FROM article_snapshots WHERE id = ? AND site_id = ? AND article_id = ?
-    `).get(snapshot, this.siteID, id);
+    `).get(snapshot, this.siteID, historyKey(this.database.db, this.siteID, id));
     if (!snap) throw new WorkbenchError(404, 'Snapshot not found.');
 
-    const fields = [];
-    if (snap.title !== doc.title) fields.push('标题');
-    if (snap.summary !== (doc.summary || '')) fields.push('摘要');
-    if ((snap.slug || '') !== (doc.slug || '')) fields.push('网址别名');
-    if (snap.tags_json !== JSON.stringify(doc.tags || [])) fields.push('标签');
-    if (snap.categories_json !== JSON.stringify(doc.categories || [])) fields.push('分类');
-    if (snap.site_draft !== null && Boolean(snap.site_draft) !== Boolean(doc.siteDraft)) fields.push('草稿状态');
-
+    const changes = [];
+    const fieldChanges = [];
+    for (const [key, restored] of Object.entries(snapshotMetadata(snap))) {
+      const current = doc[key] ?? (Array.isArray(restored) ? [] : typeof restored === 'boolean' ? false : '');
+      if (JSON.stringify(current) !== JSON.stringify(restored)) {
+        changes.push({ label: snapshotLabels[key], current, restored });
+        fieldChanges.push({ key, label: snapshotLabels[key], current, restored });
+      }
+    }
     const diff = computeLineDiff(snap.body, doc.body);
-    return { added: diff.added, removed: diff.removed, fields, lines: diff.lines };
+    const hunks = computeBodyHunks(doc.body, snap.body).slice(0, 64);
+    return { added: diff.added, removed: diff.removed, fields: changes.map(item => item.label), changes, fieldChanges, lines: diff.lines, hunks };
+  }
+
+  partialRestoreVersion({ id, version, snapshot, localDraft = false, restoreFields = [], bodyMode = 'none', bodyHunkIndices = [] }) {
+    if (!this.database) throw new WorkbenchError(404, 'Snapshot not found.');
+    const doc = this.open(id, { localDraft });
+    if (version && doc.version !== version) throw conflict();
+    const snap = this.database.db.prepare(`
+      SELECT * FROM article_snapshots WHERE id = ? AND site_id = ? AND article_id = ?
+    `).get(snapshot, this.siteID, historyKey(this.database.db, this.siteID, id));
+    if (!snap) throw new WorkbenchError(404, 'Snapshot not found.');
+
+    const snapMeta = snapshotMetadata(snap);
+    const allowedKeys = new Set(Object.keys(snapMeta));
+    const fieldsToRestore = Array.isArray(restoreFields)
+      ? restoreFields.filter(key => typeof key === 'string' && allowedKeys.has(key))
+      : [];
+    const normalizedBodyMode = ['none', 'all', 'selected'].includes(bodyMode) ? bodyMode : 'none';
+    const selectedHunks = Array.isArray(bodyHunkIndices)
+      ? bodyHunkIndices.map(n => Number(n)).filter(n => Number.isInteger(n) && n >= 0)
+      : [];
+
+    if (!fieldsToRestore.length && (normalizedBodyMode === 'none' || (normalizedBodyMode === 'selected' && !selectedHunks.length))) {
+      throw new WorkbenchError(400, 'Select at least one metadata field or body section to restore.');
+    }
+
+    const nextMeta = {
+      title: doc.title,
+      summary: doc.summary,
+      slug: doc.slug ?? '',
+      date: doc.date,
+      tags: doc.tags || [],
+      categories: doc.categories || [],
+      authors: doc.authors || [],
+      coverAttachmentID: doc.coverAttachmentID || '',
+      isPrivate: Boolean(doc.isPrivate),
+      ...(typeof doc.siteDraft === 'boolean' ? { siteDraft: doc.siteDraft } : {})
+    };
+    for (const key of fieldsToRestore) {
+      nextMeta[key] = snapMeta[key];
+    }
+
+    let nextBody = doc.body;
+    if (normalizedBodyMode === 'all') nextBody = snap.body;
+    else if (normalizedBodyMode === 'selected') nextBody = applySelectedBodyHunks(doc.body, snap.body, selectedHunks);
+
+    this.createSnapshot({ id, version: doc.version, localDraft: doc.isLocalDraft, reason: '局部恢复前自动备份' });
+    return this.save({
+      id,
+      version: doc.version,
+      localDraft: doc.isLocalDraft,
+      ...nextMeta,
+      body: nextBody
+    });
+  }
+
+  unpublishImpact({ id }) {
+    if (!id || isLocalDraftID(id)) {
+      return { id: id || '', affectedCount: 0, publishedCount: 0, incoming: [] };
+    }
+    const links = this.articleBacklinks(id);
+    const incoming = [];
+    for (const ref of links.incoming || []) {
+      let sourceDraft = false;
+      try {
+        const opened = this.open(ref.id);
+        sourceDraft = Boolean(opened.siteDraft);
+      } catch {}
+      incoming.push({
+        id: ref.id,
+        title: ref.title,
+        route: ref.route,
+        kind: ref.kind,
+        excerpt: ref.excerpt,
+        isPublished: !sourceDraft
+      });
+    }
+    return {
+      id,
+      title: links.title,
+      route: links.route,
+      affectedCount: incoming.length,
+      publishedCount: incoming.filter(item => item.isPublished).length,
+      incoming
+    };
   }
 
   restoreVersion({ id, version, snapshot, localDraft = false }) {
@@ -1571,7 +2060,7 @@ export class MarkdownStore {
     if (version && doc.version !== version) throw conflict();
     const snap = this.database.db.prepare(`
       SELECT * FROM article_snapshots WHERE id = ? AND site_id = ? AND article_id = ?
-    `).get(snapshot, this.siteID, id);
+    `).get(snapshot, this.siteID, historyKey(this.database.db, this.siteID, id));
     if (!snap) throw new WorkbenchError(404, 'Snapshot not found.');
 
     this.createSnapshot({ id, version: doc.version, localDraft: doc.isLocalDraft, reason: '恢复前自动备份' });
@@ -1579,14 +2068,7 @@ export class MarkdownStore {
       id,
       version: doc.version,
       localDraft: doc.isLocalDraft,
-      title: snap.title,
-      summary: snap.summary,
-      slug: snap.slug ?? '',
-      date: snap.date,
-      tags: JSON.parse(snap.tags_json || '[]'),
-      categories: JSON.parse(snap.categories_json || '[]'),
-      authors: JSON.parse(snap.authors_json || '[]'),
-      ...(snap.site_draft !== null ? { siteDraft: Boolean(snap.site_draft) } : {}),
+      ...snapshotMetadata(snap),
       body: snap.body
     });
   }
@@ -1615,18 +2097,28 @@ export class MarkdownStore {
         closeSync(fd);
       }
       const deletedAt = new Date().toISOString();
-      const prior = this.database.db.prepare(
-        'SELECT trash_file FROM recycle_bin WHERE site_id = ? AND id = ?'
-      ).get(this.siteID, id);
-      this.database.db.prepare(`
-        INSERT OR REPLACE INTO recycle_bin (id, site_id, relative_path, title, version, deleted_at, trash_file, mode)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(id, this.siteID, relative, parsed.meta.title, currentVer, deletedAt, trashFileName, Number(file.info.mode & 0o777n));
-      if (prior?.trash_file && prior.trash_file !== trashFileName) {
-        try { unlinkSync(join(this.database.trashDir, basename(prior.trash_file))); } catch {}
+      // A restored path can later name an entirely different article.
+      const recycleID = randomUUID();
+      const db = this.database.db;
+      db.exec('SAVEPOINT trash_article');
+      let removed = false;
+      try {
+        db.prepare(`INSERT INTO recycle_bin (id, site_id, relative_path, title, version, deleted_at, trash_file, mode)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(recycleID, this.siteID, relative, parsed.meta.title,
+          currentVer, deletedAt, trashFileName, Number(file.info.mode & 0o777n));
+        moveHistory(db, this.siteID, id, recycleLocator(recycleID));
+        const current = readFile(path, maximumMarkdownBytes);
+        if (revision(current.info, current.bytes) !== currentVer) throw conflict();
+        unlinkSync(path);
+        removed = true;
+        if (parentDescriptor !== undefined) fsyncSync(parentDescriptor);
+        db.exec('RELEASE trash_article');
+      } catch (error) {
+        if (db.isTransaction) db.exec('ROLLBACK TO trash_article; RELEASE trash_article');
+        if (removed) writeFileAtomically(path, file.bytes, { mode: file.info.mode, parentDescriptor });
+        unlinkSync(trashPath);
+        throw error;
       }
-      unlinkSync(path);
-      if (parentDescriptor !== undefined) fsyncSync(parentDescriptor);
       return { ok: true };
     });
   }
@@ -1634,16 +2126,17 @@ export class MarkdownStore {
   listRecycleBin() {
     if (!this.database?.persistent) return { items: [] };
     const rows = this.database.db.prepare(`
-      SELECT id, title, version, deleted_at AS deletedAt
+      SELECT id, title, version, deleted_at AS deletedAt, trash_file
       FROM recycle_bin
       WHERE site_id = ?
       ORDER BY deleted_at DESC
     `).all(this.siteID);
-    return { items: rows };
+    return { items: rows.map(({ trash_file, ...row }) => ({
+      ...row, supportsComparison: true, fileMissing: !lstatSync(join(this.database.trashDir, basename(trash_file)), { throwIfNoEntry: false })?.isFile()
+    })) };
   }
 
-  restoreRecycled({ id, version, confirmed }) {
-    if (!confirmed) throw new WorkbenchError(400, 'Confirm restoring the article from the recycle bin.');
+  #recycledFile({ id, version }) {
     if (!this.database?.persistent || !this.database.trashDir) {
       throw new WorkbenchError(403, 'Recycle bin requires a persistent --data-dir.');
     }
@@ -1654,12 +2147,47 @@ export class MarkdownStore {
     if (version && row.version !== version) throw conflict();
 
     const trashPath = join(this.database.trashDir, basename(row.trash_file));
-    const bytes = readFileSync(trashPath);
-    const targetID = fileID(row.relative_path);
+    let bytes;
+    try { bytes = readFileSync(trashPath); } catch (error) {
+      if (error.code === 'ENOENT') throw new WorkbenchError(409, 'Missing recycled file. Restore the matching data volume from a full backup.');
+      throw error;
+    }
+    return { row, trashPath, bytes };
+  }
+
+  compareRecycled(payload) {
+    const { row, bytes } = this.#recycledFile(payload);
+    try {
+      const current = this.read(fileID(row.relative_path));
+      return { occupied: true, current: visibleBody(current.bytes), recycled: visibleBody(bytes) };
+    } catch (error) {
+      if (error.status === 404) return { occupied: false };
+      throw error;
+    }
+  }
+
+  restoreRecycled({ id, version, confirmed, asCopy = false }) {
+    if (!confirmed) throw new WorkbenchError(400, 'Confirm restoring the article from the recycle bin.');
+    const { row, trashPath, bytes } = this.#recycledFile({ id, version });
+    const relative = asCopy === true
+      ? join(dirname(row.relative_path), `restored-${randomUUID()}${extname(row.relative_path)}`)
+      : row.relative_path;
+    this.checkNewArticle(relative, bytes);
+    const targetID = fileID(relative);
     this.withFile(targetID, (path, _, parentDescriptor) => {
+      const db = this.database.db;
+      db.exec('SAVEPOINT restore_article');
+      let written = false;
       try {
+        moveHistory(db, this.siteID, recycleLocator(id), targetID);
+        if (!db.prepare('DELETE FROM recycle_bin WHERE id=? AND site_id=? AND version=?')
+          .run(id, this.siteID, row.version).changes) throw conflict();
         writeFileAtomically(path, bytes, { mode: BigInt(row.mode || 0o644), parentDescriptor });
+        written = true;
+        db.exec('RELEASE restore_article');
       } catch (error) {
+        if (db.isTransaction) db.exec('ROLLBACK TO restore_article; RELEASE restore_article');
+        if (written && readFile(path, maximumMarkdownBytes).bytes.equals(bytes)) unlinkSync(path);
         if (error.code === 'EEXIST') {
           throw new WorkbenchError(409, 'A file already exists at the original article path.');
         }
@@ -1667,7 +2195,6 @@ export class MarkdownStore {
       }
     }, { createParents: true });
 
-    this.database.db.prepare('DELETE FROM recycle_bin WHERE id = ? AND site_id = ?').run(id, this.siteID);
     try { unlinkSync(trashPath); } catch {}
     return { ok: true, id: targetID };
   }
@@ -1862,7 +2389,12 @@ export class MarkdownStore {
     const items = JSON.parse(row.items_json || '[]');
     const plan = [];
     const conflicts = [];
-    for (const item of items) {
+    for (const stored of items) {
+      const item = rollbackTarget(this.database.db, this.siteID, stored);
+      if (!item) {
+        conflicts.push({ id: stored.id, title: stored.title, reasonCode: 'missing', reason: '文章已移入回收站' });
+        continue;
+      }
       let doc;
       try { doc = this.open(item.id, { localDraft: Boolean(item.localDraft) }); }
       catch (error) {
@@ -1875,11 +2407,7 @@ export class MarkdownStore {
         conflicts.push({ id: item.id, title: item.title, reasonCode: 'changed', reason: '文件在批量替换后又被修改' });
         continue;
       }
-      const snapshot = this.database.db.prepare(
-        'SELECT body FROM article_snapshots WHERE id = ? AND site_id = ? AND article_id = ?'
-      ).get(item.snapshotID, this.siteID, item.id);
-      if (!snapshot) throw new WorkbenchError(409, 'The rollback snapshot is unavailable.');
-      plan.push({ id: item.id, localDraft: Boolean(item.localDraft), version: doc.version, body: snapshot.body });
+      plan.push({ id: item.id, localDraft: item.localDraft, version: doc.version, body: item.body });
     }
     if (conflicts.length) return { ok: false, restored: 0, conflicts };
     return this.withAtomicArticleEdits(save => {
@@ -1897,7 +2425,7 @@ export class MarkdownStore {
   }
 
   batchUpdateMetadata({
-    ids = [],
+    scope = 'selected', ids = [], preview = false, expected,
     addTags = [],
     removeTags = [],
     renameTagFrom = '',
@@ -1906,9 +2434,11 @@ export class MarkdownStore {
     removeCategories = []
   } = {}) {
     if (!this.structured) throw new WorkbenchError(403, 'Structured front matter is required for metadata maintenance.');
-    const idList = Array.isArray(ids) && ids.length
-      ? [...new Set(ids.filter(id => typeof id === 'string' && id.trim()))]
-      : this.paths().map(rel => fileID(rel));
+    if (!['selected', 'all'].includes(scope) || !Array.isArray(ids) ||
+        ids.some(id => typeof id !== 'string' || !id.trim()) || (scope === 'all' && ids.length)) {
+      throw new WorkbenchError(400, 'Choose a valid metadata edit scope.');
+    }
+    const idList = scope === 'all' ? this.paths().map(rel => fileID(rel)).sort() : [...new Set(ids)];
     if (!idList.length || idList.length > 200) {
       throw new WorkbenchError(400, 'Select between 1 and 200 articles.');
     }
@@ -1919,22 +2449,20 @@ export class MarkdownStore {
     const toAddCats = sanitizeStringArray(addCategories);
     const toRemoveCats = new Set(sanitizeStringArray(removeCategories));
 
-    let updated = 0;
+    if (Boolean(fromTag) !== Boolean(toTag)) throw new WorkbenchError(400, 'Provide both tag names.');
+    const plan = [];
     let skipped = 0;
-    const changed = [];
+    const revisions = [];
     for (const id of idList) {
       const localDraft = isLocalDraftID(id);
       let doc;
       try { doc = this.open(id, { localDraft }); } catch { skipped++; continue; }
+      revisions.push([id, doc.version]);
       if (doc.sourceOnly) { skipped++; continue; }
       const nextTags = [];
       const seenTags = new Set();
       for (const raw of (doc.tags || [])) {
-        let t = raw;
-        if (fromTag && t === fromTag) {
-          if (!toTag) continue;
-          t = toTag;
-        }
+        const t = fromTag && raw === fromTag ? toTag : raw;
         if (toRemoveTags.has(t)) continue;
         if (!seenTags.has(t)) { seenTags.add(t); nextTags.push(t); }
       }
@@ -1952,32 +2480,41 @@ export class MarkdownStore {
         if (!toRemoveCats.has(c) && !seenCats.has(c)) { seenCats.add(c); nextCats.push(c); }
       }
 
-      const tagsChanged = JSON.stringify(nextTags) !== JSON.stringify(doc.tags || []);
-      const catsChanged = JSON.stringify(nextCats) !== JSON.stringify(doc.categories || []);
+      // Run the same validation for preview and commit, before writing any article.
+      const tags = fromTag || toAddTags.length || toRemoveTags.size
+        ? sanitizeStringArray(nextTags, doc.tags) : doc.tags;
+      const categories = toAddCats.length || toRemoveCats.size
+        ? sanitizeStringArray(nextCats, doc.categories) : doc.categories;
+      const tagsChanged = JSON.stringify(tags) !== JSON.stringify(doc.tags || []);
+      const catsChanged = JSON.stringify(categories) !== JSON.stringify(doc.categories || []);
       if (!tagsChanged && !catsChanged) { skipped++; continue; }
 
-      if (this.database) {
-        this.createSnapshot({ id, version: doc.version, localDraft, reason: '批量维护标签/分类前自动备份' });
-      }
-      this.save({
-        id,
-        version: doc.version,
-        localDraft,
-        body: doc.body,
-        tags: nextTags,
-        categories: nextCats
-      });
-      updated++;
-      changed.push({ id, title: doc.title, tags: nextTags, categories: nextCats });
+      plan.push({ id, title: doc.title, version: doc.version, beforeTags: doc.tags, beforeCategories: doc.categories,
+        tags, categories });
     }
-    this.database?.logOperation?.({
-      siteID: this.siteID,
-      category: 'writing',
-      action: 'metadata-batch',
-      summary: `批量更新 ${updated} 篇文章标签/分类`,
-      status: 'ok'
+    const fingerprint = digest(JSON.stringify([this.siteID, scope, idList, revisions, plan]));
+    if (preview) return { updated: plan.length, skipped, items: plan, digest: fingerprint };
+    if (expected !== undefined && expected !== fingerprint) throw conflict();
+    return this.withAtomicArticleEdits(save => {
+      for (const { id, version, tags, categories } of plan) {
+        const localDraft = isLocalDraftID(id);
+        const doc = this.open(id, { localDraft });
+        if (doc.version !== version) throw conflict();
+        if (this.database) {
+          this.createSnapshot({ id, version, localDraft, reason: '批量维护标签/分类前自动备份' });
+        }
+        save({ id, version, localDraft, body: doc.body, tags, categories });
+      }
+      const updated = plan.length;
+      this.database?.logOperation?.({
+        siteID: this.siteID,
+        category: 'writing',
+        action: 'metadata-batch',
+        summary: `批量更新 ${updated} 篇文章标签/分类`,
+        status: 'ok'
+      });
+      return { ok: true, updated, skipped, items: plan };
     });
-    return { ok: true, updated, skipped, items: changed };
   }
 
   calendar(month) {
@@ -2024,6 +2561,195 @@ export class MarkdownStore {
     return { days: [...byDay.values()] };
   }
 
+  writingStats({ days = 180 } = {}) {
+    const safeDays = Math.max(7, Math.min(365, Math.floor(Number(days) || 180)));
+    const fmtLocalDay = dt => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+    const today = new Date();
+    today.setHours(12, 0, 0, 0);
+
+    const byDay = new Map();
+    const orderedDays = [];
+    for (let offset = safeDays - 1; offset >= 0; offset -= 1) {
+      const dt = new Date(today.getTime() - offset * 86_400_000);
+      const day = fmtLocalDay(dt);
+      const entry = { day, saves: 0, added: 0, removed: 0, articles: 0, score: 0, level: 0 };
+      byDay.set(day, entry);
+      orderedDays.push(entry);
+    }
+    const cutoffDay = orderedDays[0].day;
+
+    const countWritingUnits = text => {
+      const s = String(text || '').replace(/```[\s\S]*?```/gu, ' ').replace(/`[^`]*`/gu, ' ');
+      const cjk = (s.match(/[\u3400-\u9fff\uf900-\ufaff]/gu) || []).length;
+      const words = (s.replace(/[\u3400-\u9fff\uf900-\ufaff]/gu, ' ').match(/[A-Za-z0-9_'-]+/gu) || []).length;
+      return cjk + words;
+    };
+
+    const goalPrefix = `wordGoal:${this.siteID}:`;
+    const goalMap = new Map();
+    if (this.database) {
+      try {
+        const goalRows = this.database.db.prepare(
+          'SELECT key, value FROM runtime_state WHERE key LIKE ?'
+        ).all(`${goalPrefix}%`);
+        for (const r of goalRows) {
+          const val = Number(r.value);
+          if (Number.isInteger(val) && val > 0) goalMap.set(r.key.slice(goalPrefix.length), val);
+        }
+      } catch {}
+    }
+
+    let totalArticles = 0;
+    let publishedCount = 0;
+    let draftCount = 0;
+    let totalWords = 0;
+    let goalsSetCount = 0;
+    let goalsMetCount = 0;
+    const liveIDs = new Set();
+
+    for (const rel of this.paths()) {
+      const id = fileID(rel);
+      let doc;
+      try { doc = this.open(id); } catch { continue; }
+      liveIDs.add(id);
+      totalArticles += 1;
+      if (doc.siteDraft) draftCount += 1;
+      else publishedCount += 1;
+      const words = countWritingUnits(doc.body);
+      totalWords += words;
+      const goal = goalMap.get(id);
+      if (goal) {
+        goalsSetCount += 1;
+        if (words >= goal) goalsMetCount += 1;
+      }
+      const pubDay = (doc.date || '').slice(0, 10);
+      const pubBucket = byDay.get(pubDay);
+      if (pubBucket) pubBucket.articles += 1;
+    }
+
+    let localDraftCount = 0;
+    if (this.database && this.structured) {
+      const localRows = this.database.db.prepare(
+        'SELECT id, body FROM local_drafts WHERE site_id = ?'
+      ).all(this.siteID);
+      localDraftCount = localRows.length;
+      for (const r of localRows) {
+        liveIDs.add(r.id);
+        const words = countWritingUnits(r.body);
+        totalWords += words;
+        const goal = goalMap.get(r.id);
+        if (goal) {
+          goalsSetCount += 1;
+          if (words >= goal) goalsMetCount += 1;
+        }
+      }
+    }
+
+    let totalSaves = 0;
+    let totalAdded = 0;
+    let totalRemoved = 0;
+    const topArticles = [];
+    if (this.database) {
+      const dayRows = this.database.db.prepare(`
+        SELECT day, COUNT(*) AS saves, COALESCE(SUM(added), 0) AS added, COALESCE(SUM(removed), 0) AS removed
+        FROM edit_activity
+        WHERE site_id = ? AND day >= ?
+        GROUP BY day
+      `).all(this.siteID, cutoffDay);
+      for (const r of dayRows) {
+        const bucket = byDay.get(r.day);
+        if (!bucket) continue;
+        bucket.saves = Number(r.saves) || 0;
+        bucket.added = Number(r.added) || 0;
+        bucket.removed = Number(r.removed) || 0;
+        totalSaves += bucket.saves;
+        totalAdded += bucket.added;
+        totalRemoved += bucket.removed;
+      }
+
+      const artRows = this.database.db.prepare(`
+        SELECT article_id, MAX(title) AS title, COUNT(*) AS saves,
+               COALESCE(SUM(added), 0) AS added, COALESCE(SUM(removed), 0) AS removed,
+               MAX(saved_at) AS last_saved_at
+        FROM edit_activity
+        WHERE site_id = ? AND day >= ?
+        GROUP BY article_id
+        ORDER BY saves DESC, added DESC, last_saved_at DESC
+        LIMIT 12
+      `).all(this.siteID, cutoffDay);
+      for (const r of artRows) {
+        if (topArticles.length >= 8) break;
+        topArticles.push({
+          id: r.article_id,
+          title: r.title || r.article_id,
+          saves: Number(r.saves) || 0,
+          added: Number(r.added) || 0,
+          removed: Number(r.removed) || 0,
+          lastSavedAt: r.last_saved_at || '',
+          exists: liveIDs.has(r.article_id)
+        });
+      }
+    }
+
+    let maxScore = 0;
+    let activeDays = 0;
+    for (const d of orderedDays) {
+      d.score = d.added + d.removed + d.saves * 2 + d.articles * 5;
+      if (d.score > 0) activeDays += 1;
+      if (d.score > maxScore) maxScore = d.score;
+    }
+    for (const d of orderedDays) {
+      if (d.score <= 0) d.level = 0;
+      else if (maxScore <= 4) d.level = d.score >= maxScore ? 4 : 2;
+      else {
+        const ratio = d.score / maxScore;
+        d.level = ratio >= 0.75 ? 4 : (ratio >= 0.45 ? 3 : (ratio >= 0.2 ? 2 : 1));
+      }
+    }
+
+    let longestStreakDays = 0;
+    let running = 0;
+    for (const d of orderedDays) {
+      if (d.saves > 0 || d.articles > 0) {
+        running += 1;
+        if (running > longestStreakDays) longestStreakDays = running;
+      } else {
+        running = 0;
+      }
+    }
+    let currentStreakDays = 0;
+    const lastIdx = orderedDays.length - 1;
+    let cursor = lastIdx;
+    if (cursor >= 0 && orderedDays[cursor].saves === 0 && orderedDays[cursor].articles === 0) {
+      cursor -= 1;
+    }
+    while (cursor >= 0 && (orderedDays[cursor].saves > 0 || orderedDays[cursor].articles > 0)) {
+      currentStreakDays += 1;
+      cursor -= 1;
+    }
+
+    return {
+      days: safeDays,
+      summary: {
+        totalArticles,
+        publishedCount,
+        draftCount,
+        localDraftCount,
+        totalWords,
+        goalsSetCount,
+        goalsMetCount,
+        activeDays,
+        currentStreakDays,
+        longestStreakDays,
+        totalSaves,
+        totalAdded,
+        totalRemoved
+      },
+      heatmap: orderedDays,
+      topArticles
+    };
+  }
+
   createTranslation({ id, targetLanguage = 'en', localDraft = false }) {
     const lang = String(targetLanguage || '').trim().toLowerCase();
     if (!/^[a-z]{2,8}(?:-[a-z0-9]{2,8})?$/u.test(lang)) {
@@ -2062,6 +2788,7 @@ export class MarkdownStore {
       siteDraft: true,
       body: source.body
     }, { defaultFormat: this.frontMatterFormat });
+    this.checkNewArticle(candidateRel, fullText);
     const draft = this.withFile(newID, (path, _, parentDescriptor) => {
       writeFileAtomically(path, Buffer.from(fullText), { parentDescriptor });
       return this.document({ relative: candidateRel, ...readFile(path, maximumMarkdownBytes) }, newID);

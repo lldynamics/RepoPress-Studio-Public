@@ -3,6 +3,12 @@ import PublishingMarkdownCore
 
 @MainActor
 enum MarkdownTextKit2RangeAdapter {
+  /// TextKit and NSRange both use UTF-16. Reading the storage length avoids
+  /// requesting a Swift String snapshot just to validate a viewport range.
+  static func documentLength(in textView: NSTextView) -> Int {
+    textView.textStorage?.length ?? (textView.string as NSString).length
+  }
+
   struct RangeResolver {
     let manager: NSTextLayoutManager
     let contentManager: NSTextContentManager
@@ -30,7 +36,7 @@ enum MarkdownTextKit2RangeAdapter {
     guard let contentManager = textView.textLayoutManager?.textContentManager else {
       return nil
     }
-    let length = (textView.string as NSString).length
+    let length = documentLength(in: textView)
     guard range.location != NSNotFound,
       range.location >= 0,
       range.length >= 0,

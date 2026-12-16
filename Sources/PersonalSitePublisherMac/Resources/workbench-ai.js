@@ -692,16 +692,6 @@ window.workbenchAI = (() => {
     return { prefix, removed, added, header };
   }
 
-  function buildBodyDiffPreview(currentBody, proposedBody) {
-    const { removed, added, header } = computeBodyDiffData(currentBody, proposedBody);
-    const lines = [header];
-    for (const line of removed.slice(0, 6)) lines.push('− ' + line);
-    if (removed.length > 6) lines.push('…');
-    for (const line of added.slice(0, 8)) lines.push('+ ' + line);
-    if (added.length > 8) lines.push('…');
-    return lines.join('\n');
-  }
-
   function buildStructuredDiffElement(currentBody, proposedBody) {
     const { removed, added, header } = computeBodyDiffData(currentBody, proposedBody);
     const wrap = document.createElement('div');
@@ -1430,8 +1420,9 @@ window.workbenchAI = (() => {
     const msgEl = [...logEl.children].find(node => node.dataset?.streamId === streamID);
     const bodyEl = msgEl?.querySelector('.ai-chat-body');
     if (!bodyEl) return false;
+    const wasNearBottom = (logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight) < 72;
     bodyEl.textContent = text || ui("正在思考…");
-    logEl.scrollTop = logEl.scrollHeight;
+    if (wasNearBottom) logEl.scrollTop = logEl.scrollHeight;
     return true;
   }
 
@@ -1557,9 +1548,15 @@ window.workbenchAI = (() => {
     if (bodyInput && bodyInput.dataset.aiBudgetBound !== '1') {
       bodyInput.dataset.aiBudgetBound = '1';
       bodyInput.addEventListener('input', () => { updateSelectionBanner(); scheduleBudgetUpdate(); });
-      for (const ev of ['select', 'mouseup', 'keyup']) {
+      for (const ev of ['select', 'mouseup', 'pointerup', 'keyup']) {
         bodyInput.addEventListener(ev, () => { updateSelectionBanner(); scheduleBudgetUpdate(); });
       }
+      document.addEventListener('selectionchange', () => {
+        if (document.activeElement === bodyInput) {
+          updateSelectionBanner();
+          scheduleBudgetUpdate();
+        }
+      });
     }
     ensureConversationClearButton();
     ensureSelectionBanner();
@@ -1626,13 +1623,17 @@ window.workbenchAI = (() => {
   }
 
   function openLinuxAIModal(id, titleText) {
+    const opener = document.activeElement;
     document.getElementById(id)?.remove();
     const dlg = document.createElement('dialog');
     dlg.id = id;
     dlg.className = 'writing-tool-dialog';
+    const titleID = id + '-title';
+    dlg.setAttribute('aria-labelledby', titleID);
     const hdr = document.createElement('div');
     hdr.className = 'section-heading';
     const h2 = document.createElement('h2');
+    h2.id = titleID;
     h2.textContent = titleText;
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
@@ -1641,7 +1642,12 @@ window.workbenchAI = (() => {
     hdr.append(h2, closeBtn);
     dlg.append(hdr);
     dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
-    dlg.addEventListener('close', () => dlg.remove());
+    dlg.addEventListener('close', () => {
+      dlg.remove();
+      if (opener && typeof opener.focus === 'function' && opener.isConnected) {
+        opener.focus({ preventScroll: true });
+      }
+    });
     document.body.append(dlg);
     return dlg;
   }
@@ -1781,24 +1787,29 @@ window.workbenchAI = (() => {
 
     const fileInput = document.createElement('input');
     fileInput.type = 'file';
-    fileInput.accept = 'image/png,image/jpeg,image/webp';
+    fileInput.accept = '.png,.jpg,.jpeg,.webp,.heic,.heif,image/png,image/jpeg,image/webp,image/heic,image/heif';
     fileInput.hidden = true;
     fileInput.onchange = async () => {
       const f = fileInput.files?.[0];
       fileInput.value = '';
       if (!f) return;
-      if (f.size > 4 * 1024 * 1024) { renderStatus(ui("图片不能超过 4 MiB。")); return; }
+      const prepared = window.RepoPressAreas?.prepareImageUpload
+        ? await window.RepoPressAreas.prepareImageUpload(f, { maxBytes: 4 * 1024 * 1024, convertHEIC: true, maxDimension: 2048 })
+        : (f.size <= 4 * 1024 * 1024 ? { file: f, mimeType: f.type || 'image/png', compressed: false } : null);
+      if (!prepared) { renderStatus(ui("图片不能超过 4 MiB，或浏览器暂不支持转换此 HEIC 图片。")); return; }
       const imageScope = chatBase(readDraftContext().id);
-      const dataUrl = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(new Error(ui("无法读取图片。")));
-        reader.readAsDataURL(f);
-      });
-      const b64 = dataUrl.split(',')[1] || '';
+      const b64 = window.RepoPressAreas?.fileToBase64
+        ? await window.RepoPressAreas.fileToBase64(prepared.file)
+        : await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || '').split(',')[1] || '');
+          reader.onerror = () => reject(new Error(ui("无法读取图片。")));
+          reader.readAsDataURL(prepared.file);
+        });
       if (b64 && chatBase(readDraftContext().id) === imageScope) {
-        pendingAIImages = [...pendingAIImages.slice(-3), { mimeType: f.type || 'image/png', data: b64 }];
+        pendingAIImages = [...pendingAIImages.slice(-3), { mimeType: prepared.mimeType || 'image/jpeg', data: b64 }];
         updateImageBadge();
+        if (prepared.compressed) renderStatus(ui("已自动压缩并附带图片。"));
       }
     };
     const imgBtn = document.createElement('button');
@@ -1808,6 +1819,325 @@ window.workbenchAI = (() => {
     imgBtn.textContent = ui("附带图片");
     imgBtn.onclick = () => fileInput.click();
 
+    const testBtn = document.createElement('button');
+    testBtn.type = 'button';
+    testBtn.id = 'ai-test-connection-btn';
+    testBtn.className = 'text-button';
+    testBtn.textContent = ui("测试连接");
+    testBtn.onclick = async () => {
+      if (testBtn.disabled) return;
+      testBtn.disabled = true;
+      renderStatus(ui("正在测试 AI 连接…"));
+      try {
+        const res = await callAPI('ai/test', { grade: el('ai-grade')?.value || 'standard' });
+        renderStatus(ui("AI 连接正常：") + res.provider + ' / ' + res.model + '（' + res.latencyMs + ' ms）');
+      } catch (err) {
+        renderStatus(ui("AI 连接测试失败：") + err.message);
+      } finally {
+        testBtn.disabled = false;
+      }
+    };
+
+    const batchBtn = document.createElement('button');
+    batchBtn.type = 'button';
+    batchBtn.id = 'ai-batch-maintenance-btn';
+    batchBtn.className = 'text-button';
+    batchBtn.textContent = ui("批量维护");
+    batchBtn.onclick = async () => {
+      try {
+        const listRes = await callAPI('list', {});
+        const drafts = (listRes?.drafts || []).filter(d => !d.localDraft && !d.isLocalDraft);
+        const dlg = openLinuxAIModal('ai-batch-dialog', ui("AI 批量维护"));
+        if (!drafts.length) {
+          const empty = document.createElement('p');
+          empty.className = 'muted';
+          empty.textContent = ui("当前站点暂无可维护的文章。");
+          dlg.append(empty);
+          dlg.showModal();
+          return;
+        }
+        const taskSel = document.createElement('select');
+        for (const [k, label] of [
+          ['missingSummary', ui("补全缺失摘要")],
+          ['suggestTags', ui("批量推荐标签")],
+          ['seoMetadata', ui("SEO 摘要与标签")],
+          ['terminologyReview', ui("术语一致性审查（只读）")],
+          ['internalLinksReview', ui("站内互链建议审查（只读）")]
+        ]) taskSel.append(new Option(label, k));
+
+        const hint = document.createElement('p');
+        hint.className = 'muted';
+        hint.textContent = ui("最多单次选择 20 篇文章；私密文章不会发往云端模型，应用前会自动创建版本快照。");
+
+        const toolbar = document.createElement('div');
+        toolbar.className = 'area-actions';
+        const autoSelectBtn = document.createElement('button');
+        autoSelectBtn.type = 'button';
+        autoSelectBtn.textContent = ui("自动勾选缺失项");
+        const clearBtn = document.createElement('button');
+        clearBtn.type = 'button';
+        clearBtn.textContent = ui("清空选择");
+        const runBtn = document.createElement('button');
+        runBtn.type = 'button';
+        runBtn.className = 'primary';
+        runBtn.textContent = ui("生成 AI 维护建议");
+        toolbar.append(taskSel, autoSelectBtn, clearBtn, runBtn);
+
+        const listBox = document.createElement('div');
+        listBox.className = 'writing-tool-list';
+        listBox.style.maxHeight = '220px';
+        listBox.style.overflow = 'auto';
+        const checks = new Map();
+        for (const d of drafts) {
+          const row = document.createElement('label');
+          row.className = 'writing-tool-row';
+          row.style.justifyContent = 'flex-start';
+          row.style.gap = '8px';
+          const chk = document.createElement('input');
+          chk.type = 'checkbox';
+          chk.value = d.id;
+          checks.set(d.id, { chk, draft: d });
+          const tagsEmpty = !Array.isArray(d.tags) || !d.tags.length;
+          const summaryEmpty = !String(d.summary || '').trim();
+          const badges = [];
+          if (summaryEmpty) badges.push(ui("缺摘要"));
+          if (tagsEmpty) badges.push(ui("缺标签"));
+          if (d.isPrivate) badges.push(ui("私密"));
+          const txt = document.createElement('span');
+          txt.textContent = d.title + (badges.length ? ' [' + badges.join(' · ') + ']' : '');
+          row.append(chk, txt);
+          listBox.append(row);
+        }
+
+        const applyAutoSelect = () => {
+          const task = taskSel.value;
+          const isReview = task === 'terminologyReview' || task === 'internalLinksReview';
+          let count = 0;
+          for (const { chk, draft } of checks.values()) {
+            const needSummary = !String(draft.summary || '').trim();
+            const needTags = !Array.isArray(draft.tags) || !draft.tags.length;
+            const match = isReview
+              ? !draft.isPrivate
+              : (task === 'missingSummary'
+                ? needSummary
+                : (task === 'suggestTags' ? needTags : (needSummary || needTags)));
+            if (match && count < 20) { chk.checked = true; count++; }
+            else chk.checked = false;
+          }
+        };
+        applyAutoSelect();
+        taskSel.onchange = applyAutoSelect;
+        autoSelectBtn.onclick = applyAutoSelect;
+        clearBtn.onclick = () => { for (const { chk } of checks.values()) chk.checked = false; };
+
+        const resultBox = document.createElement('div');
+        resultBox.className = 'writing-tool-form';
+
+        runBtn.onclick = async () => {
+          const articleIDs = [...checks.values()].filter(x => x.chk.checked).map(x => x.draft.id);
+          if (!articleIDs.length) {
+            resultBox.replaceChildren(Object.assign(document.createElement('p'), { className: 'muted', textContent: ui("请先勾选至少 1 篇文章。") }));
+            return;
+          }
+          if (articleIDs.length > 20) {
+            resultBox.replaceChildren(Object.assign(document.createElement('p'), { className: 'muted', textContent: ui("单次最多处理 20 篇文章，请减少勾选数量。") }));
+            return;
+          }
+          runBtn.disabled = true;
+          resultBox.replaceChildren(Object.assign(document.createElement('p'), { className: 'muted', textContent: ui("正在调用 AI 生成批量建议，请稍候…") }));
+          try {
+            const preview = await callAPI('ai/batch-preview', {
+              task: taskSel.value,
+              articleIDs,
+              grade: el('ai-grade')?.value || 'standard'
+            });
+            resultBox.replaceChildren();
+            const meta = document.createElement('p');
+            meta.className = 'muted';
+            meta.textContent = ui("使用模型：") + preview.provider + ' / ' + preview.model
+              + ' · ' + ui("生成 ") + (preview.items || []).length + ui(" 项")
+              + ((preview.skipped || []).length ? ' · ' + ui("跳过 ") + preview.skipped.length + ui(" 项") : '');
+            resultBox.append(meta);
+
+            if ((preview.skipped || []).length) {
+              const skipList = document.createElement('ul');
+              skipList.className = 'writing-tool-list';
+              const reasonText = r => ({
+                'private-cloud-blocked': ui("私密文章禁止发往云端模型"),
+                'empty-body': ui("正文为空"),
+                'not-found': ui("文章不存在"),
+                'ai-error': ui("AI 请求失败")
+              }[r] || r);
+              for (const s of preview.skipped) {
+                const li = document.createElement('li');
+                li.className = 'writing-tool-row';
+                li.textContent = (s.title || s.id) + ' — ' + reasonText(s.reason) + (s.error ? '：' + s.error : '');
+                skipList.append(li);
+              }
+              resultBox.append(skipList);
+            }
+
+            const items = preview.items || [];
+            if (!items.length) {
+              const none = document.createElement('p');
+              none.className = 'muted';
+              none.textContent = ui("没有可应用的修改建议。");
+              resultBox.append(none);
+              return;
+            }
+
+            if (preview.mode === 'review') {
+              const reviewList = document.createElement('div');
+              reviewList.className = 'writing-tool-list';
+              reviewList.style.maxHeight = '320px';
+              reviewList.style.overflow = 'auto';
+              for (const item of items) {
+                const card = document.createElement('div');
+                card.className = 'writing-tool-row';
+                card.style.flexDirection = 'column';
+                card.style.alignItems = 'stretch';
+                card.style.gap = '6px';
+                const head = document.createElement('div');
+                head.style.display = 'flex';
+                head.style.justifyContent = 'space-between';
+                head.style.alignItems = 'center';
+                head.style.gap = '8px';
+                const strong = document.createElement('strong');
+                strong.textContent = item.title;
+                const actions = document.createElement('div');
+                actions.className = 'area-actions';
+                const openBtn = document.createElement('button');
+                openBtn.type = 'button';
+                openBtn.textContent = ui("打开文章");
+                openBtn.onclick = () => {
+                  dlg.close();
+                  window.workbenchBridge?.openDraftById?.(item.id);
+                };
+                const copyBtn = document.createElement('button');
+                copyBtn.type = 'button';
+                copyBtn.textContent = ui("复制报告");
+                copyBtn.onclick = () => {
+                  navigator.clipboard?.writeText('## ' + item.title + '\n\n' + (item.reviewMarkdown || ''))
+                    .then(() => renderStatus(ui("已复制审查报告。")), () => renderStatus(ui("无法写入剪贴板。")));
+                };
+                actions.append(openBtn, copyBtn);
+                head.append(strong, actions);
+                card.append(head);
+                const bodyWrap = document.createElement('div');
+                bodyWrap.className = 'prose';
+                if (typeof window.workbenchBridge?.renderMarkdown === 'function' && typeof window.workbenchBridge?.safePreview === 'function') {
+                  bodyWrap.replaceChildren(window.workbenchBridge.safePreview(window.workbenchBridge.renderMarkdown(item.reviewMarkdown || '')));
+                } else {
+                  const pre = document.createElement('pre');
+                  pre.style.whiteSpace = 'pre-wrap';
+                  pre.textContent = item.reviewMarkdown || '';
+                  bodyWrap.append(pre);
+                }
+                card.append(bodyWrap);
+                reviewList.append(card);
+              }
+              const copyAllBtn = document.createElement('button');
+              copyAllBtn.type = 'button';
+              copyAllBtn.textContent = ui("复制全部审查报告");
+              copyAllBtn.onclick = () => {
+                const combined = items.map(it => '## ' + it.title + '\n\n' + (it.reviewMarkdown || '')).join('\n\n---\n\n');
+                navigator.clipboard?.writeText(combined)
+                  .then(() => renderStatus(ui("已复制全部审查报告。")), () => renderStatus(ui("无法写入剪贴板。")));
+              };
+              resultBox.append(reviewList, copyAllBtn);
+              return;
+            }
+
+            const applyChecks = [];
+            const previewList = document.createElement('div');
+            previewList.className = 'writing-tool-list';
+            previewList.style.maxHeight = '260px';
+            previewList.style.overflow = 'auto';
+            for (const item of items) {
+              const card = document.createElement('div');
+              card.className = 'writing-tool-row';
+              card.style.flexDirection = 'column';
+              card.style.alignItems = 'stretch';
+              card.style.gap = '4px';
+              const head = document.createElement('label');
+              head.style.display = 'flex';
+              head.style.alignItems = 'center';
+              head.style.gap = '6px';
+              const chk = document.createElement('input');
+              chk.type = 'checkbox';
+              chk.checked = Boolean(item.changed);
+              chk.disabled = !item.changed;
+              applyChecks.push({ chk, item });
+              const strong = document.createElement('strong');
+              strong.textContent = item.title;
+              head.append(chk, strong);
+              card.append(head);
+              if (item.summaryChanged) {
+                const p = document.createElement('div');
+                p.className = 'muted';
+                p.textContent = ui("摘要：") + (item.currentSummary || ui("（空）")) + ' → ' + item.proposedSummary;
+                card.append(p);
+              }
+              if (item.tagsChanged) {
+                const p = document.createElement('div');
+                p.className = 'muted';
+                p.textContent = ui("标签：") + ((item.currentTags || []).join(', ') || ui("（空）")) + ' → ' + (item.proposedTags || []).join(', ');
+                card.append(p);
+              }
+              if (!item.changed) {
+                const p = document.createElement('div');
+                p.className = 'muted';
+                p.textContent = ui("无变化");
+                card.append(p);
+              }
+              previewList.append(card);
+            }
+            resultBox.append(previewList);
+
+            const applyBtn = document.createElement('button');
+            applyBtn.type = 'button';
+            applyBtn.className = 'primary';
+            applyBtn.textContent = ui("确认应用所选修改");
+            applyBtn.onclick = async () => {
+              const chosen = applyChecks.filter(x => x.chk.checked).map(({ item }) => ({
+                id: item.id,
+                version: item.version,
+                ...(item.summaryChanged ? { summary: item.proposedSummary } : {}),
+                ...(item.tagsChanged ? { tags: item.proposedTags } : {})
+              }));
+              if (!chosen.length) {
+                renderStatus(ui("未勾选任何可应用的修改。"));
+                return;
+              }
+              applyBtn.disabled = true;
+              try {
+                const applied = await callAPI('ai/batch-apply', { confirmed: true, items: chosen });
+                const updatedIDs = (applied.updated || []).map(u => u.id);
+                if (typeof window.workbenchBridge?.refreshDrafts === 'function') {
+                  await window.workbenchBridge.refreshDrafts(updatedIDs);
+                }
+                const msg = ui("AI 批量维护完成：已更新 ") + (applied.updated || []).length + ui(" 篇")
+                  + ((applied.skipped || []).length ? ui("，跳过 ") + applied.skipped.length + ui(" 篇") : '') + '。';
+                renderStatus(msg);
+                dlg.close();
+              } catch (err) {
+                applyBtn.disabled = false;
+                renderStatus(err.message);
+              }
+            };
+            resultBox.append(applyBtn);
+          } catch (err) {
+            resultBox.replaceChildren(Object.assign(document.createElement('p'), { className: 'muted', textContent: err.message }));
+          } finally {
+            runBtn.disabled = false;
+          }
+        };
+
+        dlg.append(hint, toolbar, listBox, resultBox);
+        dlg.showModal();
+      } catch (err) { renderStatus(err.message); }
+    };
+
     const structLabel = document.createElement('label');
     structLabel.className = 'inline-check';
     const structCheck = document.createElement('input');
@@ -1815,7 +2145,7 @@ window.workbenchAI = (() => {
     structCheck.id = 'ai-structured-proposal';
     structLabel.append(structCheck, document.createTextNode(' ' + ui("结构化改写")));
 
-    bar.append(styleBtn, promptBtn, usageBtn, imgBtn, structLabel, fileInput);
+    bar.append(styleBtn, promptBtn, usageBtn, testBtn, batchBtn, imgBtn, structLabel, fileInput);
     statusEl.after(bar);
   }
 

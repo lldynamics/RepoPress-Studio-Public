@@ -113,7 +113,7 @@ struct SelectiveWorkspaceBackupPreviewSheet: View {
             VStack(alignment: .leading, spacing: 5) {
               Toggle(isOn: categoryBinding(category)) {
                 HStack {
-                  Label(categoryTitle(category), systemImage: categoryIcon(category))
+                  Label(category.restoreDisplayName, systemImage: categoryIcon(category))
                   Spacer()
                   Text(
                     "\(summary?.fileCount ?? 0) 个文件 · \(ByteCountFormatter.string(fromByteCount: summary?.byteCount ?? 0, countStyle: .file))"
@@ -285,15 +285,6 @@ struct SelectiveWorkspaceBackupPreviewSheet: View {
         }
       }
     )
-  }
-
-  private func categoryTitle(_ category: WorkspaceBackupCategory) -> String {
-    switch category {
-    case .workbench: return String(localized: "草稿与附件")
-    case .knowledgeLibrary: return String(localized: "资料库")
-    case .rssReader: return String(localized: "RSS 阅读器")
-    case .operationHistory: return String(localized: "操作记录")
-    }
   }
 
   @ViewBuilder

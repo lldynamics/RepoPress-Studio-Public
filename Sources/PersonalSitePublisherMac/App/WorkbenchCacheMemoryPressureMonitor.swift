@@ -8,12 +8,15 @@ final class WorkbenchCacheMemoryPressureMonitor {
   private var source: (any DispatchSourceMemoryPressure)?
   private weak var knowledgeStore: KnowledgeStore?
   private let updateImageCaches: ImageCachePolicyHandler
+  private let updateRenderedCaches: @MainActor (Bool) -> Void
   private(set) var isCacheRetentionEnabled = true
   private(set) var generation: UInt64 = 0
 
   init(
+    updateRenderedCaches: @escaping @MainActor (Bool) -> Void = updateSharedRenderedCaches,
     updateImageCaches: @escaping ImageCachePolicyHandler = updateSharedImageCaches
   ) {
+    self.updateRenderedCaches = updateRenderedCaches
     self.updateImageCaches = updateImageCaches
   }
 
@@ -55,6 +58,8 @@ final class WorkbenchCacheMemoryPressureMonitor {
     }
     generation += 1
     let isEnabled = isCacheRetentionEnabled
+    // Main-actor and lock-backed caches can apply events synchronously, in order.
+    updateRenderedCaches(isEnabled)
     let generation = generation
     let updateImageCaches = updateImageCaches
     Task { await updateImageCaches(isEnabled, generation) }
@@ -79,5 +84,10 @@ final class WorkbenchCacheMemoryPressureMonitor {
       isEnabled, generation: generation)
     await MarkdownInlineAttachmentImageCache.shared.setCacheRetentionEnabled(
       isEnabled, generation: generation)
+  }
+
+  private static func updateSharedRenderedCaches(_ isEnabled: Bool) {
+    MarkdownInlineFormulaPresentation.setCacheRetentionEnabled(isEnabled)
+    RSSArticleHTMLRenderer.RSSArticleRenderCache.shared.setCacheRetentionEnabled(isEnabled)
   }
 }

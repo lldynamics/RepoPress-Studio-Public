@@ -38,6 +38,7 @@ window.RepoPressAreas.register('images', async ctx => {
           </div>
           <div class="media-grid-tools">
             <label class="media-subfolders-toggle"><input type="checkbox" data-media="subfolders" checked> <span>含子目录</span></label>
+            <label class="media-subfolders-toggle" data-media="auto-webp-wrap" hidden><input type="checkbox" data-media="auto-webp"> <span>上传自动转 WebP</span></label>
             <select data-media="sort" aria-label="排序方式">
               <option value="name">名称 A→Z</option>
               <option value="sizeDesc">大小从大到小</option>
@@ -73,6 +74,16 @@ window.RepoPressAreas.register('images', async ctx => {
   action('audit').textContent = ui("资源与断链检查");
   field('breadcrumb').setAttribute('aria-label', ui("图片目录路径"));
   field('subfolders').parentElement.querySelector('span').textContent = ui("含子目录");
+  const autoWebpWrap = field('auto-webp-wrap');
+  const autoWebpCheck = field('auto-webp');
+  if (autoWebpWrap && autoWebpCheck) {
+    autoWebpWrap.querySelector('span').textContent = ui("上传自动转 WebP");
+    autoWebpWrap.hidden = document.documentElement.dataset.workbenchHost !== 'linux';
+    try { autoWebpCheck.checked = localStorage.getItem('repopress.autoWebP') === '1'; } catch {}
+    autoWebpCheck.addEventListener('change', () => {
+      try { localStorage.setItem('repopress.autoWebP', autoWebpCheck.checked ? '1' : '0'); } catch {}
+    });
+  }
   field('sort').setAttribute('aria-label', ui("排序方式"));
   field('sort').replaceChildren(
     new Option(ui("名称 A→Z"), 'name'),
@@ -136,7 +147,27 @@ window.RepoPressAreas.register('images', async ctx => {
   const onMenuEsc = event => { if (event.key === 'Escape' && activeMenu) dismissMenu(); };
   document.addEventListener('pointerdown', onMenuOutside);
   document.addEventListener('keydown', onMenuEsc);
+  const mediaScrim = document.createElement('div');
+  mediaScrim.className = 'drawer-scrim';
+  mediaScrim.hidden = true;
+  mediaScrim.addEventListener('click', () => {
+    root.classList.remove('sidebar-open');
+    mediaScrim.hidden = true;
+  });
+  root.querySelector('.media-body')?.append(mediaScrim);
+  const syncMediaScrim = () => {
+    const open = root.classList.contains('sidebar-open');
+    action('toggle-sidebar')?.setAttribute('aria-expanded', String(open));
+    mediaScrim.hidden = !(open && window.innerWidth >= 651 && window.innerWidth <= 959);
+  };
+  syncMediaScrim();
+  const mediaScrimObserver = new MutationObserver(syncMediaScrim);
+  mediaScrimObserver.observe(root, { attributes: true, attributeFilter: ['class'] });
+  window.addEventListener('resize', syncMediaScrim);
+
   onLeave(() => {
+    mediaScrimObserver.disconnect();
+    window.removeEventListener('resize', syncMediaScrim);
     dismissMenu();
     document.removeEventListener('pointerdown', onMenuOutside);
     document.removeEventListener('keydown', onMenuEsc);
@@ -147,6 +178,7 @@ window.RepoPressAreas.register('images', async ctx => {
 
   action('toggle-sidebar').addEventListener('click', () => {
     root.classList.toggle('sidebar-open');
+    syncMediaScrim();
   });
 
   let renderID = 0;
@@ -265,6 +297,20 @@ window.RepoPressAreas.register('images', async ctx => {
     header.append(titleWrap, controls);
     const stage = node('div', '', 'media-lightbox-stage');
     stage.append(img);
+    let swipeX = 0, swipeY = 0;
+    stage.addEventListener('touchstart', event => {
+      if (event.touches.length !== 1) return;
+      swipeX = event.touches[0].clientX;
+      swipeY = event.touches[0].clientY;
+    }, { passive: true });
+    stage.addEventListener('touchend', event => {
+      if (!event.changedTouches.length || zoom > 0) return;
+      const dx = event.changedTouches[0].clientX - swipeX;
+      const dy = event.changedTouches[0].clientY - swipeY;
+      if (Math.abs(dx) >= 56 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        step(dx < 0 ? 1 : -1);
+      }
+    }, { passive: true });
     dialog.append(header, stage);
     const onKey = event => {
       if (!dialog.open) return;
@@ -1328,16 +1374,23 @@ window.RepoPressAreas.register('images', async ctx => {
       for (const file of files) {
         if (!isCurrent()) break;
         try {
-          const name = window.RepoPressAreas.imageUploadName(file, true);
+          const prepared = window.RepoPressAreas.prepareImageUpload
+            ? await window.RepoPressAreas.prepareImageUpload(file, { maxBytes: 6 * 1024 * 1024, allowSVG: true })
+            : null;
+          const name = prepared ? prepared.name : window.RepoPressAreas.imageUploadName(file, true);
+          const blob = prepared ? prepared.file : file;
           if (!name) throw new Error(ui("请选择不超过 6 MiB 的 PNG、JPEG、WebP、HEIC 或 SVG 图片。"));
-          const data = await new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result).split(',')[1]);
-            reader.onerror = () => reject(new Error(ui("无法读取所选图片。")));
-            reader.readAsDataURL(file);
-          });
+          const data = window.RepoPressAreas.fileToBase64
+            ? await window.RepoPressAreas.fileToBase64(blob)
+            : await new Promise((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(String(reader.result).split(',')[1]);
+              reader.onerror = () => reject(new Error(ui("无法读取所选图片。")));
+              reader.readAsDataURL(blob);
+            });
+          const autoWebP = document.documentElement.dataset.workbenchHost === 'linux' && Boolean(field('auto-webp')?.checked);
           const result = await api('media/import', {
-            directory, scope, name, data, autoRename: true, allowSVG: true
+            directory, scope, name, data, autoRename: true, allowSVG: true, autoWebP
           });
           imported++;
           lastPath = result.path;

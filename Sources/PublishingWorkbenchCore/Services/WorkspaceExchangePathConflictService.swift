@@ -5,6 +5,26 @@ import PublishingDomainContracts
 /// Checks the destination publish paths after the user has mapped source sites.
 /// General drafts have no publish path until they are assigned to a site.
 public enum WorkspaceExchangePathConflictService {
+  public static func previewConflicts(
+    package: WorkspaceExchangePackage,
+    profileMappings: [UUID: WorkspaceExchangeProfileMapping],
+    slugOverrides: [UUID: String],
+    skippedDraftIDs: Set<UUID>,
+    existingProfiles: [SiteProfile],
+    existingDrafts: [ArticleDraft]
+  ) async throws -> [WorkspaceExchangePublishPathConflict] {
+    try await WorkspaceExchangeTransferService.perform {
+      var selected = package
+      if !skippedDraftIDs.isEmpty {
+        selected.payload.drafts.removeAll { skippedDraftIDs.contains($0.id) }
+      }
+      return try conflicts(
+        package: selected, profileMappings: profileMappings,
+        slugOverrides: slugOverrides.filter { !skippedDraftIDs.contains($0.key) },
+        existingProfiles: existingProfiles, existingDrafts: existingDrafts)
+    }
+  }
+
   public static func conflicts(
     package: WorkspaceExchangePackage,
     profileMappings: [UUID: WorkspaceExchangeProfileMapping],
@@ -12,25 +32,24 @@ public enum WorkspaceExchangePathConflictService {
     existingProfiles: [SiteProfile],
     existingDrafts: [ArticleDraft]
   ) throws -> [WorkspaceExchangePublishPathConflict] {
-    let sourceDraftsByID = Dictionary(
-      uniqueKeysWithValues: package.payload.drafts.map { ($0.id, $0) })
-    guard slugOverrides.keys.allSatisfy({ sourceDraftsByID[$0]?.scope == "site" }) else {
-      throw WorkspaceExchangeError.invalidReference("Slug 调整只能应用于包内站点草稿")
+    try Task.checkCancellation()
+    if !slugOverrides.isEmpty {
+      let siteIDs = Set(package.payload.drafts.lazy.filter { $0.scope == "site" }.map(\.id))
+      guard slugOverrides.keys.allSatisfy(siteIDs.contains) else {
+        throw WorkspaceExchangeError.invalidReference("Slug 调整只能应用于包内站点草稿")
+      }
     }
 
     let sourceProfilesByID = Dictionary(
       uniqueKeysWithValues: package.payload.profiles.map { ($0.id, $0) })
     let existingProfilesByID = Dictionary(
       uniqueKeysWithValues: existingProfiles.map { ($0.id, $0) })
-    let existingSiteDrafts = Dictionary(
-      grouping: existingDrafts.compactMap { draft -> (UUID, ArticleDraft)? in
-        guard case .site(let siteID) = draft.scope else { return nil }
-        return (siteID, draft)
-      }, by: { $0.0 })
-
+    var destinations = Set<UUID>()
+    var incomingCounts: [Key: Int] = [:]
     var candidates: [Candidate] = []
     candidates.reserveCapacity(package.payload.drafts.count)
     for sourceDraft in package.payload.drafts where sourceDraft.scope == "site" {
+      try Task.checkCancellation()
       guard let sourceProfileID = sourceDraft.sourceProfileID,
         let mapping = profileMappings[sourceProfileID]
       else {
@@ -44,6 +63,7 @@ public enum WorkspaceExchangePathConflictService {
         guard let existing = existingProfilesByID[destinationID] else {
           throw WorkspaceExchangeError.invalidReference("目标站点配置已不存在")
         }
+        destinations.insert(destinationID)
         destination = .existing(destinationID)
         profile = existing
       case .importAsNewProfile:
@@ -73,41 +93,37 @@ public enum WorkspaceExchangePathConflictService {
       let draft = try WorkspaceExchangeFrontMatterAdapter.draft(
         from: sourceDraft, profile: profile, scope: .site(profile.id),
         slugOverride: slugOverrides[sourceDraft.id])
+      let path = profile.markdownPath(for: draft)
+      let key = Key(destination: destination, path: path.lowercased())
+      incomingCounts[key, default: 0] += 1
       candidates.append(
         Candidate(
           sourceDraftID: sourceDraft.id,
           title: sourceDraft.title,
           slug: slug,
-          destination: destination,
+          key: key,
           profileName: profile.name,
-          path: profile.markdownPath(for: draft)
+          path: path
         ))
     }
 
-    let incomingCounts = Dictionary(grouping: candidates, by: { $0.key }).mapValues(\.count)
-    var existingPathsBySite: [UUID: Set<String>] = [:]
-    for candidate in candidates {
-      guard case .existing(let destinationID) = candidate.destination,
-        existingPathsBySite[destinationID] == nil,
-        let profile = existingProfilesByID[destinationID]
-      else { continue }
-      existingPathsBySite[destinationID] = Set(
-        (existingSiteDrafts[destinationID] ?? []).map { candidate in
-          profile.markdownPath(for: candidate.1).lowercased()
-        }
-      )
+    // An unrelated site's articles and paths cannot collide with this package.
+    var existingMatches = Set<Key>()
+    if !destinations.isEmpty {
+      for draft in existingDrafts {
+        try Task.checkCancellation()
+        guard case .site(let id) = draft.scope, destinations.contains(id),
+          let profile = existingProfilesByID[id]
+        else { continue }
+        let key = Key(
+          destination: .existing(id), path: profile.markdownPath(for: draft).lowercased())
+        if incomingCounts[key] != nil { existingMatches.insert(key) }
+      }
     }
 
     return candidates.compactMap { candidate in
       let collidesWithIncoming = (incomingCounts[candidate.key] ?? 0) > 1
-      let collidesWithExisting: Bool
-      switch candidate.destination {
-      case .existing(let siteID):
-        collidesWithExisting =
-          existingPathsBySite[siteID]?.contains(candidate.path.lowercased()) == true
-      case .new:
-        collidesWithExisting = false
-      }
+      let collidesWithExisting = existingMatches.contains(candidate.key)
       guard collidesWithIncoming || collidesWithExisting else { return nil }
       return WorkspaceExchangePublishPathConflict(
         sourceDraftID: candidate.sourceDraftID,
@@ -129,11 +145,9 @@ public enum WorkspaceExchangePathConflictService {
     let sourceDraftID: UUID
     let title: String
     let slug: String
-    let destination: Destination
+    let key: Key
     let profileName: String
     let path: String
-
-    var key: Key { Key(destination: destination, path: path.lowercased()) }
   }
 
   private struct Key: Hashable {

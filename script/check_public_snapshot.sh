@@ -105,6 +105,7 @@ reference_from_hit() {
 }
 
 required_paths=(
+  .dockerignore
   .gitignore
   .swift-format
   .github/CODEOWNERS
@@ -116,6 +117,7 @@ required_paths=(
   Package.swift
   README.md
   docs/README.md
+  docs/quick-start.en.md
   docs/direct-release.md
   docs/release-versioning.md
   docs/performance-profiling.md

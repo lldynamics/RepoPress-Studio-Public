@@ -1,4 +1,5 @@
 import AppKit
+import PublishingCoreSupport
 import PublishingDomainContracts
 import PublishingKnowledgeCore
 import PublishingMarkdownCore
@@ -83,10 +84,7 @@ struct MacMarkdownTextView: NSViewRepresentable {
       textView.textLayoutManager != nil,
       "Markdown editor requires a TextKit 2 layout manager"
     )
-    textView.textContainer?.widthTracksTextView = false
-    textView.textContainer?.heightTracksTextView = false
-    textView.isVerticallyResizable = false
-    textView.isHorizontallyResizable = false
+    Self.configureEditorColumn(in: textView)
     Self.configureAccessibility(for: textView)
     textView.fileDropTargetChangedHandler = onFileDropTargetChanged
     configureInlineImageTools(on: textView, coordinator: context.coordinator)
@@ -213,16 +211,19 @@ struct MacMarkdownTextView: NSViewRepresentable {
       textView.setSelectedRange(
         MarkdownFrontMatterFoldSelection.visibleRange(
           textView.selectedRange(), bodyOffset: bodyUTF16Offset,
-          documentLength: (textView.string as NSString).length
+          documentLength: MarkdownTextKit2RangeAdapter.documentLength(in: textView)
         ))
     }
     let previousBodyMarkdown = context.coordinator.bodyMarkdown
     let presentationContextChanged =
-      previousBodyMarkdown != bodyMarkdown
+      !MarkdownSourceEquality.matches(previousBodyMarkdown, bodyMarkdown)
       || context.coordinator.bodyUTF16Offset != bodyUTF16Offset
       || context.coordinator.attachments != attachments
       || context.coordinator.comfortConfiguration != comfortConfiguration
       || context.coordinator.inlineAIReviewPresentation != inlineAIReviewPresentation
+    if context.coordinator.currentDocumentID != commandTargetDocumentID {
+      context.coordinator.compositionBaseBody = nil
+    }
     let didReceiveChangedText = context.coordinator.updateRepresentedText(text)
     let hasPendingEditRequest =
       editRequest.map {
@@ -312,7 +313,8 @@ struct MacMarkdownTextView: NSViewRepresentable {
     textView.isSelectable = true
     textView.usesFindBar = true
     textView.isIncrementalSearchingEnabled = true
-    let didReplaceText = didReceiveChangedText && textView.string != text
+    let didReplaceText =
+      didReceiveChangedText && !MarkdownSourceEquality.matches(textView.string, text)
     if didReplaceText {
       let currentDocumentRange = textView.selectedRange()
       context.coordinator.syntaxDocumentRevision &+= 1
@@ -347,7 +349,7 @@ struct MacMarkdownTextView: NSViewRepresentable {
       let range = documentRange(
         forBodyRange: selectedRange,
         bodyUTF16Offset: bodyUTF16Offset,
-        documentLength: (textView.string as NSString).length
+        documentLength: MarkdownTextKit2RangeAdapter.documentLength(in: textView)
       )
       if textView.selectedRange() != range {
         textView.setSelectedRange(range)

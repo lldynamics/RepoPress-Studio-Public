@@ -10,6 +10,16 @@ final class MarkdownToolbarLayoutTests: XCTestCase {
     )
   }
 
+  func testEssentialRowKeepsCommonToolsAndMovesOnlyTheGroupMenus() {
+    XCTAssertEqual(
+      MarkdownToolbarLayout.essentialItems,
+      [.headingMenu, .bold, .italic, .listMenu, .link, .image])
+    XCTAssertEqual(MarkdownToolbarLayout.overflowMenus, [.insertMenu, .formatMenu])
+    XCTAssertEqual(
+      MarkdownToolbarLayout.essentialItems + MarkdownToolbarLayout.overflowMenus,
+      MarkdownToolbarLayout.primaryFormattingItems)
+  }
+
   func testGroupedMenusKeepEverySecondaryCommandReachable() {
     XCTAssertEqual(
       MarkdownToolbarLayout.insertMenuItems,

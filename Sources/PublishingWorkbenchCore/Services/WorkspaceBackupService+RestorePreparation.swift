@@ -11,7 +11,7 @@ extension WorkspaceBackupService {
     let validated = try validatedBackup(
       at: normalizedPackageURL(backupURL),
       currentApplicationVersion: currentApplicationVersion)
-    let available = availableCategories(in: validated.manifest)
+    let available = validated.preview.verifiedCategories
     return WorkspaceBackupSelectiveRestorePreview(
       manifest: validated.manifest,
       backupPreview: validated.preview,

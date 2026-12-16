@@ -152,6 +152,7 @@ extension RSSArticleHTMLRenderer {
     }
 
     private struct State: Sendable {
+      var retentionEnabled = true
       var cache: [String: Entry] = [:]
       var keys: [String] = []
       var currentCost = 0
@@ -175,6 +176,7 @@ extension RSSArticleHTMLRenderer {
 
     func setHTML(_ html: String, forKey key: String) {
       state.withLock { state in
+        guard state.retentionEnabled else { return }
         let byteCost = html.utf8.count
         if let previous = state.cache.removeValue(forKey: key) {
           state.currentCost -= previous.byteCost
@@ -213,6 +215,13 @@ extension RSSArticleHTMLRenderer {
 
     var count: Int {
       state.withLock { $0.cache.count }
+    }
+
+    func setCacheRetentionEnabled(_ isEnabled: Bool) {
+      state.withLock { state in
+        guard state.retentionEnabled != isEnabled else { return }
+        state = State(retentionEnabled: isEnabled)
+      }
     }
 
     func clear() {

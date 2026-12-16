@@ -9,17 +9,22 @@ enum ContentHealthSuppressionPolicy {
     let rules = profile.contentHealthSuppressions ?? []
     // Fingerprints hash article bodies; skip all of it for sites without rules.
     guard !rules.isEmpty else { return (summaries, []) }
+    let rulesByID = Dictionary(grouping: rules.filter { $0.profileID == profile.id }, by: \.ruleID)
+    guard !rulesByID.isEmpty else { return (summaries, []) }
     let visible = summaries.map { summary in
       guard let draft = draftsByID[summary.draftID], draft.siteProfileID == profile.id else {
         return summary
       }
       var result = summary
       result.issues = summary.issues.filter { issue in
-        guard issue.canSuppressInContentHealth else { return true }
+        guard let ruleID = issue.ruleID, let candidates = rulesByID[ruleID],
+          issue.canSuppressInContentHealth,
+          candidates.contains(where: { $0.draftID == nil || $0.draftID == draft.id })
+        else { return true }
         let occurrence = ContentHealthIssueOccurrence(
           issue: issue, draft: draft, draftTitle: summary.draftTitle
         )
-        guard rules.contains(where: { $0.matches(occurrence, profileID: profile.id) }) else {
+        guard candidates.contains(where: { $0.matches(occurrence, profileID: profile.id) }) else {
           return true
         }
         suppressed.append(occurrence)
@@ -36,8 +41,12 @@ enum ContentHealthSuppressionPolicy {
     _ issue: PreflightIssue, draft: ArticleDraft, profile: SiteProfile
   ) -> Bool {
     let rules = profile.contentHealthSuppressions ?? []
-    guard !rules.isEmpty, draft.siteProfileID == profile.id,
-      issue.canSuppressInContentHealth
+    guard !rules.isEmpty, draft.siteProfileID == profile.id, let ruleID = issue.ruleID,
+      issue.canSuppressInContentHealth,
+      rules.contains(where: {
+        $0.profileID == profile.id && $0.ruleID == ruleID
+          && ($0.draftID == nil || $0.draftID == draft.id)
+      })
     else { return false }
     let occurrence = ContentHealthIssueOccurrence(
       issue: issue, draft: draft, draftTitle: draft.title)
@@ -70,7 +79,34 @@ enum ContentHealthSuppressionPolicy {
     return issue
   }
 
+  static func linkIssues(for draft: ArticleDraft, report: SiteLinkAuditReport) -> [PreflightIssue] {
+    let issues = report.preflightIssues(for: draft)
+    guard !issues.isEmpty else { return [] }
+    // Keep every finding (including advisory rows) in the existing evidence format.
+    // Identical targets in the same article share the sorted evidence string.
+    let items = Dictionary(
+      grouping: report.items.lazy.filter { $0.draftID == draft.id }, by: \.target)
+    var fingerprints: [String: String] = [:]
+    return issues.map { issue in
+      linkIssue(issue) { target in
+        guard let target else { return linkFingerprint([]) }
+        if let fingerprint = fingerprints[target] { return fingerprint }
+        let fingerprint = linkFingerprint(items[target] ?? [])
+        fingerprints[target] = fingerprint
+        return fingerprint
+      }
+    }
+  }
+
   static func linkIssue(_ original: PreflightIssue, draftID: UUID, report: SiteLinkAuditReport)
+    -> PreflightIssue
+  {
+    linkIssue(original) { target in
+      linkFingerprint(report.items.filter { $0.draftID == draftID && $0.target == target })
+    }
+  }
+
+  private static func linkIssue(_ original: PreflightIssue, fingerprint: (String?) -> String)
     -> PreflightIssue
   {
     var issue = original
@@ -80,13 +116,16 @@ enum ContentHealthSuppressionPolicy {
       issue.ruleID = ContentHealthRuleID.unreachableExternalLink.rawValue
     default: return issue
     }
-    let items = report.items.filter { $0.draftID == draftID && $0.target == issue.relatedValue }
-    issue.fingerprintContext = ContentHealthSuppression.key(
+    issue.fingerprintContext = fingerprint(issue.relatedValue)
+    return issue
+  }
+
+  private static func linkFingerprint(_ items: [SiteLinkAuditItem]) -> String {
+    ContentHealthSuppression.key(
       items.map { item in
         ContentHealthSuppression.key([
           item.kind.rawValue, item.target, String(item.statusCode ?? 0), item.finalTarget ?? "",
         ])
       }.sorted())
-    return issue
   }
 }

@@ -4,6 +4,60 @@ import XCTest
 @testable import PublishingWorkbenchCore
 
 final class SEOAuditServiceTests: XCTestCase {
+  func testBadgeReadsReuseOnlyMarkdownAnalysisAndRefreshMetadataAndTheme() throws {
+    var profile = SiteProfile.defaultProfile
+    profile.themeProvidesTitleH1 = true
+    let service = SEOAuditService()
+    var draft = ArticleDraft(
+      siteProfileID: profile.id, title: "独立标题", slug: "before",
+      bodyMarkdown: "  # 长文编辑\n" + String(repeating: "段落 🚀\n", count: 40_000))
+    var cached: SEOAuditService.BodyAnalysis?
+    let first = service.report(draft: draft, profile: profile, reusing: &cached)
+    let original = try XCTUnwrap(cached)
+    XCTAssertEqual(first.h1Count, 1)
+    XCTAssertFalse(first.findings.contains { $0.title == "正文 H1 与标题重复" })
+
+    draft.title = "长文编辑"
+    draft.slug = "after"
+    let renamed = service.report(draft: draft, profile: profile, reusing: &cached)
+    XCTAssertTrue(cached === original)
+    XCTAssertNotEqual(renamed.markdownPath, first.markdownPath)
+    XCTAssertTrue(renamed.findings.contains { $0.title == "正文 H1 与标题重复" })
+    profile.themeProvidesTitleH1 = false
+    let changedTheme = service.report(draft: draft, profile: profile, reusing: &cached)
+    XCTAssertTrue(cached === original)
+    XCTAssertFalse(changedTheme.findings.contains { $0.title == "正文 H1 与标题重复" })
+    XCTAssertEqual(
+      changedTheme.bodyCharacterCount,
+      draft.bodyMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).count)
+  }
+
+  func testBadgeAnalysisRejectsEqualLengthEditsAndDoesNotRetainPrivateText() throws {
+    let profile = SiteProfile.defaultProfile
+    let service = SEOAuditService()
+    var cached: SEOAuditService.BodyAnalysis?
+    var draft = ArticleDraft(
+      siteProfileID: profile.id, title: "正文", slug: "body-cache", bodyMarkdown: "# 标题\n正文")
+    let first = service.report(draft: draft, profile: profile, reusing: &cached)
+    let original = try XCTUnwrap(cached)
+    draft.bodyMarkdown = "- 标题\n正文"
+    let edited = service.report(draft: draft, profile: profile, reusing: &cached)
+    XCTAssertFalse(original === cached)
+    XCTAssertEqual(first.bodyCharacterCount, edited.bodyCharacterCount)
+    XCTAssertEqual(first.h1Count, 1)
+    XCTAssertEqual(edited.h1Count, 0)
+
+    let second = try XCTUnwrap(cached)
+    draft.id = UUID()
+    _ = service.report(draft: draft, profile: profile, reusing: &cached)
+    XCTAssertFalse(second === cached)
+    draft.visibility = .private
+    draft.bodyMarkdown = "# 私密正文"
+    let privateReport = service.report(draft: draft, profile: profile, reusing: &cached)
+    XCTAssertEqual(privateReport.h1Count, 1)
+    XCTAssertNil(cached)
+  }
+
   func testReportPassesCoreSEOFieldsForPublicArticle() {
     let profile = SiteProfile.defaultProfile
     let attachmentID = UUID(uuidString: "07B42021-7E75-4623-84A8-A72F086DF198")!

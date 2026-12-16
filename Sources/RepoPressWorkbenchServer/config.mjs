@@ -356,6 +356,22 @@ export function loadConfigFile(configPath, overrides = {}) {
       (readingRefreshMinutes !== 0 && (readingRefreshMinutes < 5 || readingRefreshMinutes > 1440))) {
     throw new Error('readingRefreshMinutes must be 0 or a whole number from 5 to 1440.');
   }
+  let backupSchedule = null;
+  if (raw.backupSchedule !== undefined && raw.backupSchedule !== null) {
+    if (typeof raw.backupSchedule !== 'object' || Array.isArray(raw.backupSchedule)) {
+      throw new Error('backupSchedule must be an object.');
+    }
+    const enabled = raw.backupSchedule.enabled === true;
+    const intervalHours = raw.backupSchedule.intervalHours ?? 24;
+    const maxRetained = raw.backupSchedule.maxRetained ?? 7;
+    if (!Number.isInteger(intervalHours) || intervalHours < 1 || intervalHours > 168) {
+      throw new Error('backupSchedule.intervalHours must be an integer from 1 to 168.');
+    }
+    if (!Number.isInteger(maxRetained) || maxRetained < 1 || maxRetained > 60) {
+      throw new Error('backupSchedule.maxRetained must be an integer from 1 to 60.');
+    }
+    backupSchedule = { enabled, intervalHours, maxRetained };
+  }
   const ids = new Set();
   for (const site of sites) {
     if (ids.has(site.id)) throw new Error(`Duplicate site id in configuration: ${site.id}`);
@@ -381,6 +397,7 @@ export function loadConfigFile(configPath, overrides = {}) {
     mode: 'full',
     edition: raw.edition ?? 'linux',
     allowWorkspaceBackup: raw.allowWorkspaceBackup === true,
+    backupSchedule,
     readingRefreshMinutes,
     configPath: fullPath,
     dataDir: resolvedDataDir,

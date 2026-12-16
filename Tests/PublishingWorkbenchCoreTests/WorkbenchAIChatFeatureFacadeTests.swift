@@ -265,4 +265,47 @@ final class WorkbenchAIChatFeatureFacadeTests: XCTestCase {
     XCTAssertFalse(facade.keyAvailability(for: otherDraft).hasToken)
     XCTAssertFalse(facade.keyAvailability(forConnectionProfileID: connection.id).hasToken)
   }
+
+  func testAIWorkspaceStoreDeduplicatesUnchangedWritesAndStreamingSessionUpdates() {
+    let workspace = AIWorkspaceStore()
+    var changeCount = 0
+    let cancellable = workspace.anyPropertyChange.sink { changeCount += 1 }
+    defer { cancellable.cancel() }
+
+    workspace.aiChatSelectedModel = "gpt-4.1"
+    XCTAssertEqual(changeCount, 1)
+    workspace.aiChatSelectedModel = "gpt-4.1"
+    XCTAssertEqual(changeCount, 1)
+
+    let initialMessage = AIPublishingChatMessage(role: .assistant, content: "初稿")
+    let initialState = AIPublishingChatSessionState(
+      conversationTitle: "对话标题",
+      messages: [initialMessage],
+      contextMode: .site,
+      knowledgePolicy: .automatic,
+      modelGrade: .standard,
+      reasoningLevel: .deep,
+      selectedModel: "gpt-4.1",
+      focusedParagraphID: "p-1"
+    )
+    workspace.applyChatSessionState(initialState, streaming: false)
+    let afterInitial = changeCount
+    workspace.applyChatSessionState(initialState, streaming: false)
+    XCTAssertEqual(changeCount, afterInitial)
+
+    var streamedState = initialState
+    streamedState.messages = [AIPublishingChatMessage(role: .assistant, content: "初稿补充")]
+    streamedState.selectedModel = "ignored-during-stream"
+    workspace.applyChatSessionState(streamedState, streaming: true)
+    XCTAssertEqual(changeCount, afterInitial + 1)
+    XCTAssertEqual(workspace.aiChatMessages, streamedState.messages)
+    XCTAssertEqual(workspace.aiChatSelectedModel, "gpt-4.1")
+
+    workspace.aiChatMessage = "提示"
+    workspace.aiChatMessageIsFailure = true
+    let beforeReset = changeCount
+    workspace.aiChatMessage = "提示"
+    XCTAssertFalse(workspace.aiChatMessageIsFailure)
+    XCTAssertEqual(changeCount, beforeReset + 1)
+  }
 }

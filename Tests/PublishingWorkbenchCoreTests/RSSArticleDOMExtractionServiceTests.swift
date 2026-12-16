@@ -287,4 +287,49 @@ final class RSSArticleDOMExtractionServiceTests: XCTestCase {
       XCTAssertEqual(error as? RSSArticleDOMExtractionError, .documentTooComplex)
     }
   }
+
+  func testNormalizedHTMLPreservesCodeBlocksCommentsScriptsAndCustomElements() throws {
+    let html = """
+      <html><head>
+        <title>站点标题</title>
+        <meta property="og:title" content="语义归一化测试">
+        <meta property="article:author" content="林作者">
+      </head><body>
+        <!-- <article>ignored comment</article> -->
+        <script>const tpl = "<article>script-text</article>";</script>
+        <article class="post-content">
+          <h1>语义归一化测试</h1>
+          <p>正文展示如何在文档中说明 HTML5 标签语义而不污染代码块。</p>
+          <pre><code class="language-html"><article>demo</article><section>x</section></code></pre>
+          <p>行内代码 <code><nav>bar</nav></code> 与自定义标签 <article-card>卡片</article-card> 也应保留。</p>
+          <aside>侧边推荐</aside>
+        </article>
+      </body></html>
+      """
+
+    let normalized = service.normalizedHTMLForDOM(html)
+    XCTAssertTrue(
+      normalized.contains("<div data-rss-original-tag=\"article\" class=\"post-content\">")
+    )
+    XCTAssertTrue(normalized.contains("<div data-rss-original-tag=\"aside\">侧边推荐</div>"))
+    XCTAssertTrue(normalized.contains("<!-- <article>ignored comment</article> -->"))
+    XCTAssertTrue(
+      normalized.contains(
+        "<script>const tpl = \"<article>script-text</article>\";</script>"
+      )
+    )
+    XCTAssertTrue(
+      normalized.contains(
+        "<pre><code class=\"language-html\"><article>demo</article><section>x</section></code></pre>"
+      )
+    )
+    XCTAssertTrue(normalized.contains("<code><nav>bar</nav></code>"))
+    XCTAssertTrue(normalized.contains("<article-card>卡片</article-card>"))
+
+    let result = try service.extract(data: Data(html.utf8), sourceURL: sourceURL)
+    XCTAssertEqual(result.title, "语义归一化测试")
+    XCTAssertEqual(result.author, "林作者")
+    XCTAssertTrue(result.plainText.contains("HTML5 标签语义"))
+    XCTAssertFalse(result.plainText.contains("侧边推荐"))
+  }
 }

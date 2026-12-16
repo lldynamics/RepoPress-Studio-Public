@@ -4,6 +4,30 @@ import XCTest
 @testable import PublishingWorkbenchCore
 
 final class ContentHealthActionQueueTests: XCTestCase {
+  func testParagraphRepairRequestUsesOnlyVisibleDuplicateFindings() throws {
+    let duplicate = PreflightIssue(
+      severity: .warning, title: "Repeat", message: "Review", field: "body",
+      ruleID: ContentHealthRuleID.duplicateParagraph.rawValue)
+    let marker = PreflightIssue(
+      severity: .warning, title: "Marker", message: "Review", field: "body",
+      ruleID: ContentHealthRuleID.editorialMarker.rawValue)
+    let article = makeRow(title: "Included", issues: [duplicate, marker])
+    let other = makeRow(title: "Hidden", issues: [duplicate])
+    let site = UUID()
+    func request(_ search: String) -> ContentHealthParagraphReviewRequest? {
+      let rows = ContentHealthIssueListProjection.rows(
+        articles: [article, other], siteIssues: [], maintenanceItems: [],
+        grouping: .actionQueue, profileName: "Site", search: search)
+      return ContentHealthParagraphReviewRequest(rows: rows, profileID: site, version: 3)
+    }
+    XCTAssertNil(request("Marker"))
+    let filtered = try XCTUnwrap(request("Included"))
+    XCTAssertEqual(filtered.draftIDs, [article.draftID])
+    XCTAssertEqual(filtered.profileID, site)
+    XCTAssertEqual(filtered.version, 3)
+    XCTAssertEqual(request("")?.draftIDs, [article.draftID, other.draftID])
+  }
+
   func testActionQueuePartitionsRowsByNextActionWithoutDuplicates() throws {
     let blocking = makeRow(
       title: "Blocking",

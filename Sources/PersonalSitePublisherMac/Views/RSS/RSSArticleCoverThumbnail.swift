@@ -29,7 +29,7 @@ actor RSSArticleCoverThumbnailCache {
   private let maximumCacheEntryCount = 96
   private let maximumCachedBytes: Int
   private var cachedData: [URL: Data] = [:]
-  private var cacheOrder: [URL] = []
+  private var cacheOrder = ThumbnailCacheOrder<URL>()
   private var cachedBytes = 0
   private var isCacheRetentionEnabled = true
   private var latestCacheRetentionGeneration: UInt64 = 0
@@ -60,16 +60,16 @@ actor RSSArticleCoverThumbnailCache {
     isCacheRetentionEnabled = isEnabled
     if !isEnabled {
       cachedData.removeAll()
-      cacheOrder.removeAll()
+      cacheOrder = ThumbnailCacheOrder()
       cachedBytes = 0
     }
   }
 
   func data(for imageURL: URL) async -> Data? {
+    guard !Task.isCancelled else { return nil }
     let key = imageURL.absoluteURL
     if let cached = cachedData[key] {
-      cacheOrder.removeAll { $0 == key }
-      cacheOrder.append(key)
+      cacheOrder.touch(key)
       return cached
     }
     let consumerID = UUID()
@@ -183,20 +183,21 @@ actor RSSArticleCoverThumbnailCache {
     else { return }
     if let previousData = cachedData.removeValue(forKey: key) {
       cachedBytes -= previousData.count
+      cacheOrder.remove(key)
     }
-    cacheOrder.removeAll { $0 == key }
     // Evict before insertion so the byte total never exceeds the budget or
     // overflows when a caller supplies a large budget.
-    while cacheOrder.count >= maximumCacheEntryCount
+    while cachedData.count >= maximumCacheEntryCount
       || cachedBytes > maximumCachedBytes - data.count
     {
-      let evictedURL = cacheOrder.removeFirst()
+      guard let evictedURL = cacheOrder.oldest else { return }
+      cacheOrder.remove(evictedURL)
       if let evictedData = cachedData.removeValue(forKey: evictedURL) {
         cachedBytes -= evictedData.count
       }
     }
     cachedData[key] = data
-    cacheOrder.append(key)
+    cacheOrder.touch(key)
     cachedBytes += data.count
   }
 

@@ -199,6 +199,9 @@ enum ContentHealthSuppressionPresentation {
   static func ruleTitle(_ ruleID: String) -> String {
     switch ContentHealthRuleID(rawValue: ruleID) {
     case .shortBody: String(localized: "正文偏短")
+    case .editorialMarker: String(localized: "正文有待处理标记")
+    case .duplicateParagraph: String(localized: "相邻段落重复")
+    case .mergeConflict: String(localized: "正文残留 Git 冲突标记")
     case .draftFlag: String(localized: "仍是草稿")
     case .futureDate: String(localized: "日期在未来")
     case .slugFormat: String(localized: "Slug 格式非法")
@@ -263,6 +266,174 @@ struct ContentHealthOptionalNotices: View {
         in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
       )
       .accessibilityIdentifier("content-health-optional-notices")
+    }
+  }
+}
+
+// MARK: - Review repeated paragraphs in the filtered issue list
+
+/// Use the final list projection so search, grouping and ignored findings
+/// constrain the review in the same way as the visible issue list.
+struct ContentHealthParagraphReviewRequest: Identifiable {
+  let id = UUID()
+  let profileID: UUID
+  let version: Int
+  let draftIDs: Set<UUID>
+
+  init?(rows: [ContentHealthIssueSelection], profileID: UUID, version: Int) {
+    let ids = Set(
+      rows.flatMap(\.articles).compactMap { article in
+        article.issues.contains { $0.ruleID == ContentHealthRuleID.duplicateParagraph.rawValue }
+          ? article.draftID : nil
+      })
+    guard !ids.isEmpty else { return nil }
+    self.profileID = profileID
+    self.version = version
+    draftIDs = ids
+  }
+}
+
+struct ContentHealthParagraphReviewSheet: View {
+  let store: WorkbenchStore
+  let request: ContentHealthParagraphReviewRequest
+  @ObservedObject var health: WorkbenchContentHealthFeatureFacade
+  @ObservedObject private var settings: WorkbenchSettingsFeatureFacade
+  @Environment(\.dismiss) private var dismiss
+  @State private var plan: ContentHealthParagraphRepair?
+  @State private var selected = Set<UUID>()
+  @State private var confirming = false
+  @State private var outcome: ContentHealthParagraphRepair.Outcome?
+
+  init(
+    store: WorkbenchStore, request: ContentHealthParagraphReviewRequest,
+    health: WorkbenchContentHealthFeatureFacade
+  ) {
+    self.store = store
+    self.request = request
+    self.health = health
+    _settings = ObservedObject(wrappedValue: store.settings)
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.content) {
+      Text("审阅重复段落")
+        .font(.workbenchPageTitle)
+      if let outcome {
+        result(outcome)
+      } else if request.version != health.snapshotVersion {
+        result(.stale)
+      } else if let plan {
+        preview(plan)
+      } else {
+        ProgressView("正在核对重复段落…")
+      }
+      Spacer(minLength: 0)
+      HStack {
+        Button("关闭") { dismiss() }
+          .keyboardShortcut(.cancelAction)
+        Spacer()
+        if outcome == nil, let plan, !plan.articles.isEmpty,
+          request.version == health.snapshotVersion
+        {
+          Button(String(format: String(localized: "移除所选的 %lld 段…"), Int64(selected.count))) {
+            confirming = true
+          }
+          .disabled(selected.isEmpty)
+          .accessibilityIdentifier("content-health-remove-duplicates")
+          .confirmationDialog(
+            "确认移除勾选的重复段落？", isPresented: $confirming, titleVisibility: .visible
+          ) {
+            Button("移除重复段落", role: .destructive) {
+              outcome = store.applyRepeatedParagraphRepair(plan, selected: selected)
+              self.plan = nil
+            }
+            Button("取消", role: .cancel) {}
+          } message: {
+            Text("将先保存每篇文章的恢复版本，再移除所选段落。不会发布文章。")
+          }
+        }
+      }
+    }
+    .padding(WorkbenchSpacing.card)
+    .frame(minWidth: 560, idealWidth: 680, minHeight: 380, idealHeight: 540)
+    .task {
+      let preview = await store.reviewRepeatedParagraphs(
+        in: request.draftIDs, profileID: request.profileID, expectedVersion: request.version)
+      guard !Task.isCancelled else { return }
+      plan = preview
+      if preview == nil { outcome = .stale }
+    }
+    .onChange(of: store.privacySettings.masksPrivateContent) { dismiss() }
+    .accessibilityIdentifier("content-health-duplicate-preview")
+  }
+
+  @ViewBuilder
+  private func preview(_ plan: ContentHealthParagraphRepair) -> some View {
+    Text("仅列出与上一段完全相同的副本。请保留有意重复的段落。")
+      .font(.workbenchBody)
+    let skipped = request.draftIDs.count - plan.articles.count
+    if skipped > 0 {
+      Text(
+        String.localizedStringWithFormat(
+          String(localized: "已跳过 %lld 篇文章。请手动检查空白差异、冲突标记、未保存的输入或隐私设置。"),
+          Int64(skipped))
+      )
+      .font(.workbenchMetadata)
+      .foregroundStyle(.workbenchSecondary)
+    }
+    if !plan.articles.isEmpty {
+      let ids = Set(plan.articles.flatMap { $0.removals.map(\.id) })
+      Button(selected == ids ? String(localized: "取消全选") : String(localized: "全选")) {
+        selected = selected == ids ? [] : ids
+      }
+      .buttonStyle(.link)
+      List(plan.articles) { article in
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+          Text(verbatim: article.title)
+            .font(.workbenchBody.weight(.semibold))
+          Text(verbatim: article.path)
+            .font(.workbenchMetadata.monospaced())
+            .foregroundStyle(.workbenchSecondary)
+          ForEach(article.removals) { removal in
+            let line = String(format: String(localized: "第 %lld 行"), Int64(removal.line))
+            Toggle(
+              isOn: Binding(
+                get: { selected.contains(removal.id) },
+                set: { checked in
+                  if checked { selected.insert(removal.id) } else { selected.remove(removal.id) }
+                })
+            ) {
+              VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
+                Text(line)
+                  .font(.workbenchMetadata)
+                Text(verbatim: removal.paragraph)
+                  .fixedSize(horizontal: false, vertical: true)
+              }
+            }
+            .toggleStyle(.checkbox)
+            .accessibilityLabel(line)
+            .accessibilityValue(Text(verbatim: removal.paragraph))
+          }
+        }
+        .padding(.vertical, WorkbenchSpacing.control)
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func result(_ result: ContentHealthParagraphRepair.Outcome) -> some View {
+    switch result {
+    case .stale:
+      Text("站点、文章或检查结果已变化。请关闭后重新检查。")
+    case .recoveryUnavailable:
+      Text("无法为全部所选文章保存恢复版本，未移除任何段落。")
+    case .saveFailed:
+      Text("正文已修改，但保存未完成。请重试保存，或从版本历史恢复。")
+    case .applied(let articles, let paragraphs):
+      Text(
+        String.localizedStringWithFormat(
+          String(localized: "已从 %lld 篇文章移除 %lld 个重复段落。可从版本历史恢复。"),
+          Int64(articles), Int64(paragraphs)))
     }
   }
 }

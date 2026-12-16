@@ -24,6 +24,12 @@ extension WorkspaceAccessibilityUITests {
     XCTAssertTrue(maintenance.waitForExistence(timeout: 10))
     maintenance.click()
 
+    // Broken links can be the initial filter. Select the cleanup scope
+    // explicitly and verify that only the genuinely unused image is offered.
+    let candidates = element(identifier: "asset-manager-tile-orphaned")
+    XCTAssertTrue(candidates.waitForExistence(timeout: 15))
+    XCTAssertEqual(String(describing: candidates.value ?? ""), "1")
+    candidates.click()
     let unreferenced = element(
       identifier: "asset-manager-item-static-images-batch-ui-unregistered.png")
     XCTAssertTrue(unreferenced.waitForExistence(timeout: 15))
@@ -260,7 +266,7 @@ extension WorkspaceAccessibilityUITests {
     )
     let secondWindow = application.windows.matching(identifier: secondWindowIdentifier).firstMatch
     XCTAssertTrue(secondWindow.waitForExistence(timeout: 10))
-    secondWindow.click()
+    activateWindow(secondWindow)
     select("workspace-sidebar-writing", revealing: "writing-draft-list", in: secondWindow)
     let secondArticle = writingDraftRow(title: "私密客户复盘草稿", in: secondWindow)
     XCTAssertTrue(secondArticle.waitForExistence(timeout: 10))
@@ -271,27 +277,7 @@ extension WorkspaceAccessibilityUITests {
     XCTAssertTrue(secondEditor.waitForExistence(timeout: 10))
     let secondEditorValue = try XCTUnwrap(secondEditor.value as? String)
 
-    // Capture fixtures place both windows at the same coordinates, so clicking
-    // A's center would hit B. Use the native window cycle to bring A forward.
-    application.activate()
-    if application.windows.firstMatch.identifier != firstWindowIdentifier {
-      application.typeKey("`", modifierFlags: [.command])
-    }
-    XCTAssertEqual(
-      XCTWaiter.wait(
-        for: [
-          XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in
-              self.application.windows.firstMatch.identifier == firstWindowIdentifier
-            },
-            object: application
-          )
-        ],
-        timeout: 5
-      ),
-      .completed,
-      "The presenting window must be frontmost before its handoff control is clicked."
-    )
+    activateWindow(firstWindow)
     // A's control must route through A's WindowGroup and keep B's article intact.
     let openWriting = try XCTUnwrap(
       waitForHittableElement(timeout: 10) {
@@ -540,7 +526,7 @@ extension WorkspaceAccessibilityUITests {
     XCTAssertTrue(inspector.waitForExistence(timeout: 10))
     openAssistantFromMenu()
     XCTAssertTrue(inspector.exists, "Repeating the menu command must keep the AI tab open.")
-    element(identifier: "workspace-inspector-tabs").radioButtons["信息"].click()
+    selectInspectorTab("信息", in: element(identifier: "workspace-inspector-tabs"))
     XCTAssertTrue(element(identifier: "article-inspector").waitForExistence(timeout: 10))
     openAssistantFromMenu()
     XCTAssertTrue(inspector.waitForExistence(timeout: 10))
@@ -550,6 +536,12 @@ extension WorkspaceAccessibilityUITests {
     XCTAssertTrue(inspector.waitForExistence(timeout: 10))
     XCTAssertTrue(mainWindow.exists)
     XCTAssertEqual(application.windows.count, initialWindowCount)
+  }
+
+  private func pressAssistantShortcut() {
+    application.activate()
+    XCTAssertTrue(application.wait(for: .runningForeground, timeout: 5))
+    application.typeKey("a", modifierFlags: [.option, .command])
   }
 
   func testAIInspectorKeyboardShortcutOpensAndSelectsInMainWindow() {
@@ -578,7 +570,7 @@ extension WorkspaceAccessibilityUITests {
     element(identifier: "workspace-inspector-toggle").click()
     assertIdentifierDisappears("workspace-inspector")
 
-    application.typeKey("a", modifierFlags: [.option, .command])
+    pressAssistantShortcut()
     guard inspector.waitForExistence(timeout: 10) else {
       XCTFail("Option-Command-A must open the AI Inspector in the current window.")
       return
@@ -586,22 +578,22 @@ extension WorkspaceAccessibilityUITests {
     XCTAssertTrue(mainWindow.exists)
     XCTAssertEqual(application.windows.count, initialWindowCount)
 
-    application.typeKey("a", modifierFlags: [.option, .command])
+    pressAssistantShortcut()
     XCTAssertTrue(inspector.exists, "Repeating Option-Command-A must keep the AI tab open.")
     let inspectorWidth = element(identifier: "workspace-inspector").frame.width
     XCTAssertEqual(
       inspectorWidth, 420, accuracy: 1, "The unified inspector must open at its 420pt ideal width.")
-    element(identifier: "workspace-inspector-tabs").radioButtons["信息"].click()
+    selectInspectorTab("信息", in: element(identifier: "workspace-inspector-tabs"))
     XCTAssertTrue(element(identifier: "article-inspector").waitForExistence(timeout: 10))
     XCTAssertEqual(
       element(identifier: "workspace-inspector").frame.width, inspectorWidth, accuracy: 1)
-    application.typeKey("a", modifierFlags: [.option, .command])
+    pressAssistantShortcut()
     XCTAssertTrue(inspector.waitForExistence(timeout: 10))
     XCTAssertEqual(
       element(identifier: "workspace-inspector").frame.width, inspectorWidth, accuracy: 1)
     element(identifier: "workspace-inspector-toggle").click()
     assertIdentifierDisappears("workspace-inspector")
-    application.typeKey("a", modifierFlags: [.option, .command])
+    pressAssistantShortcut()
     XCTAssertTrue(inspector.waitForExistence(timeout: 10))
     XCTAssertTrue(mainWindow.exists)
     XCTAssertEqual(application.windows.count, initialWindowCount)
@@ -612,8 +604,8 @@ extension WorkspaceAccessibilityUITests {
 
     let initialWindowCount = application.windows.count
     let mainWindow = application.windows.firstMatch
-    mainWindow.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0))
-      .withOffset(CGVector(dx: 0, dy: 10)).click()
+    // The trailing title-bar area can contain the publish action.
+    activateWindow(mainWindow)
     guard
       let writingAIEntry = waitForHittableElement(
         timeout: 10,
@@ -632,7 +624,7 @@ extension WorkspaceAccessibilityUITests {
       mainWindowAIInspector.exists,
       "The AI Inspector must be absent before the writing-page entry is clicked."
     )
-    element(identifier: "workspace-inspector-tabs").radioButtons["AI 助手"].click()
+    selectInspectorTab("AI 助手", in: element(identifier: "workspace-inspector-tabs"))
     XCTAssertTrue(mainWindowAIInspector.waitForExistence(timeout: 10))
     element(identifier: "ai-assistant-options").click()
     element(identifier: "ai-assistant-close").click()
@@ -722,7 +714,7 @@ extension WorkspaceAccessibilityUITests {
     XCTAssertFalse(unsentDraft.isEmpty, "Typing must leave a composer draft to preserve.")
 
     let tabs = element(identifier: "workspace-inspector-tabs")
-    tabs.radioButtons["信息"].click()
+    selectInspectorTab("信息", in: tabs)
     XCTAssertTrue(element(identifier: "article-inspector").waitForExistence(timeout: 10))
     toolbarButton.click()
     XCTAssertEqual(element(identifier: "ai-assistant-input").value as? String, unsentDraft)

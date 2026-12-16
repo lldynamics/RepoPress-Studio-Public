@@ -151,6 +151,7 @@ extension ReleaseRecord {
     profile: SiteProfile,
     mode: RemoteRepositoryPublishMode,
     errorMessage: String,
+    diagnosis: PublishFailureDiagnosis? = nil,
     changedPaths: [String]? = nil,
     commitSHA: String? = nil,
     createdAt: Date = Date()
@@ -186,6 +187,7 @@ extension ReleaseRecord {
       branchName: branchName,
       targetBranch: profile.branch.nilIfEmpty ?? "main",
       commitSHA: commitSHA,
+      failureDiagnosis: diagnosis,
       createdAt: createdAt
     )
   }
@@ -197,6 +199,7 @@ extension ReleaseRecord {
     cleanupCount: Int = 0,
     mode: RemoteRepositoryPublishMode,
     errorMessage: String,
+    diagnosis: PublishFailureDiagnosis? = nil,
     changedPaths: [String]? = nil,
     commitSHA: String? = nil,
     createdAt: Date = Date()
@@ -232,6 +235,7 @@ extension ReleaseRecord {
       branchName: branchName,
       targetBranch: profile.branch.nilIfEmpty ?? "main",
       commitSHA: commitSHA,
+      failureDiagnosis: diagnosis,
       batchItems: items.map {
         ReleaseRecordBatchItem(
           planItem: $0, changedPaths: changedPaths ?? package.files.map(\.repositoryPath))
@@ -247,6 +251,7 @@ extension ReleaseRecord {
   ) -> ReleaseRecord {
     var recovered = original
     recovered.kind = .remoteReviewRequest
+    recovered.failureDiagnosis = nil
     recovered.title = "恢复线上 PR/MR：\(original.siteName ?? profile.name)"
     recovered.summary = "已从部分完成的远端分支继续创建 PR/MR：\(result.branchName) -> \(result.targetBranch)"
     recovered.repositoryProvider = result.provider

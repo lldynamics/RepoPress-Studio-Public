@@ -239,8 +239,14 @@ extension BrowserWorkbenchSession {
     let source = body as NSString
     var ranges: [UUID: NSRange] = [:]
     // Bound scans on documents with many diagnostics; other issues still open the body editor.
-    let related = issues.lazy.filter { $0.field == "body" && $0.relatedValue != nil }.prefix(32)
+    let related = issues.lazy.filter {
+      $0.field == "body" && ($0.bodyRange != nil || $0.relatedValue != nil)
+    }.prefix(32)
     for issue in related {
+      if let range = issue.bodyRange {
+        if range.length > 0, Range(range, in: body) != nil { ranges[issue.id] = range }
+        continue
+      }
       guard let needle = issue.relatedValue, !needle.isEmpty, needle.utf8.count <= 2_048 else {
         continue
       }

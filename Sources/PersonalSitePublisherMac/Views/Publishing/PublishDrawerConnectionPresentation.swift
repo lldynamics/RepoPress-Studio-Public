@@ -84,13 +84,24 @@ struct PublishDrawerReadinessIssue: Identifiable {
 
   var supportsAIFix: Bool { aiFixField != nil }
 
+  /// While an edit is being checked the drawer may still show the previous result.
+  /// Only navigate to exact offsets if the current check still reports that occurrence.
+  func canNavigate(using current: DraftPreflightResult?) -> Bool {
+    guard case .body(_, .some) = target else { return true }
+    guard let current, current.context.draftID == draftID else { return false }
+    return current.issues.contains {
+      $0.title == title && $0.message == message && PublishReadinessTarget.preflight($0) == target
+    }
+  }
+
   static func preflight(_ issue: PreflightIssue, draftID: UUID?, prefix: String) -> Self {
     Self(
       id: prefix + "-"
         + [issue.field ?? "", issue.relatedValue ?? "", issue.title, issue.message]
         .joined(separator: "|"),
       draftID: draftID,
-      target: issue.structuredField == .body ? .body(query: issue.relatedValue) : .preflight(issue),
+      target: issue.structuredField == .body
+        ? .body(query: issue.relatedValue, range: issue.bodyRange) : .preflight(issue),
       severity: issue.severity,
       classification: PublishCheckClassification.classify(issue),
       title: issue.title, message: issue.message

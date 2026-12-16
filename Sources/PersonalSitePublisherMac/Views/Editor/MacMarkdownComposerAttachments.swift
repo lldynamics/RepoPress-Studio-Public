@@ -433,7 +433,7 @@ extension MacMarkdownComposerView {
     var metadataDraft = pending.sourceDraft
     metadataDraft.bodyMarkdown = pending.snapshot.bodyMarkdown
     metadataDraft.attachments.append(contentsOf: pending.attachments)
-    guard store.updateDraftFromEditor(metadataDraft),
+    guard store.updateDraftMetadataFromEditor(metadataDraft),
       let committedDraft = store.draft(for: metadataDraft.id)
     else {
       pending.failureMessage = String(localized: "另一窗口已更新文章，媒体导入未插入。")

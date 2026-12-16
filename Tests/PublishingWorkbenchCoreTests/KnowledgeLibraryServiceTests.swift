@@ -1119,6 +1119,42 @@ final class KnowledgeLibraryServiceTests: XCTestCase {
     XCTAssertFalse(candidate.warnings.contains { $0.contains("OCR 处理失败") }, diagnostics)
   }
 
+  @MainActor
+  func testScannedPDFRepairsOnlySelectedPagesFromArchivedOriginal() async throws {
+    let root = temporaryDirectory(named: "KnowledgePartialPDF")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = root.appendingPathComponent("partial.pdf")
+    let original = try await Self.scannedPDFData(
+      texts: ["知识管理 阅读笔记", "知識管理 閱讀筆記", "SPACED REPETITION MEMORY"])
+    try original.write(to: source)
+    let service = KnowledgeLibraryService(
+      rootURL: root.appendingPathComponent("store"), allowsCloudTransfers: false)
+    let preview = try await service.makeImportPreview(
+      sourceURL: source,
+      options: KnowledgeImportOptions(performsPDFOCR: true, maximumPDFOCRPageCount: 1))
+    let imported = try await service.commit(preview)
+    let id = try XCTUnwrap(imported.documentIDs.first)
+    let revision = try XCTUnwrap(service.document(id: id)?.currentRevisionID)
+    try FileManager.default.removeItem(at: source)
+
+    let store = KnowledgeStore(service: service, startsAutomaticServices: false)
+    let missing = try await store.missingPDFPages(documentID: id, revisionID: revision)
+    XCTAssertEqual(missing, [2, 3])
+    let repair = try await store.previewPDFPageRepair(
+      documentID: id, revisionID: revision, pages: [3], progress: { _ in })
+    XCTAssertEqual(repair.recovered.map(\.locator), ["第 3 页（OCR）"])
+    XCTAssertEqual(repair.refresh.importPreview.candidates.first?.originalData, original)
+    XCTAssertTrue(try service.search(query: "repetition").isEmpty)
+    let saved = await store.applySourceRefresh(repair.refresh)
+    XCTAssertTrue(saved, store.lastError ?? "Failed to save the repair")
+    let current = try XCTUnwrap(service.document(id: id)?.currentRevisionID)
+    let remaining = try await store.missingPDFPages(documentID: id, revisionID: current)
+    XCTAssertEqual(remaining, [2])
+    XCTAssertEqual(try service.search(query: "repetition").first?.chunk.locator, "第 3 页（OCR）")
+    XCTAssertTrue(try service.normalizedText(documentID: id).contains("知识管理"))
+    XCTAssertEqual(try service.revisions(documentID: id).count, 2)
+  }
+
   private static func scannedPDFData(texts: [String]) async throws -> Data {
     try await Task.detached {
       let document = PDFDocument()

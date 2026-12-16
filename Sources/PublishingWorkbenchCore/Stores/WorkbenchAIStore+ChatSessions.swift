@@ -148,11 +148,9 @@ extension WorkbenchAIStore {
     }
     if aiChatDraftID == identity.draftID,
       activeAIChatConversationID(for: identity.draftID) == identity.conversationID,
-      let updatedConversation = aiConversations.first(where: {
-        $0.id == identity.conversationID
-      })
+      aiConversations.indices.contains(index)
     {
-      applyCurrentAIChatSession(updatedConversation.sessionState)
+      workspace.applyChatSessionState(aiConversations[index].sessionState, streaming: streaming)
     }
     if !streaming {
       store.scheduleAutosave()
@@ -184,14 +182,7 @@ extension WorkbenchAIStore {
   }
 
   private func applyCurrentAIChatSession(_ state: AIPublishingChatSessionState) {
-    aiChatConversationTitle = state.conversationTitle
-    aiChatMessages = state.messages
-    aiChatContextMode = state.contextMode
-    aiChatKnowledgePolicy = state.knowledgePolicy
-    aiChatModelGrade = state.modelGrade
-    aiChatReasoningLevel = state.reasoningLevel
-    aiChatSelectedModel = state.selectedModel
-    aiChatFocusedParagraphID = state.focusedParagraphID
+    workspace.applyChatSessionState(state)
   }
 
   private func upsertAIChatConversation(

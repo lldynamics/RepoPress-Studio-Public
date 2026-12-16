@@ -4,7 +4,7 @@ import PublishingDomainContracts
 public enum BrowserWorkbenchSVGValidator {
   private static let maxSVGBytes = 6 * 1024 * 1024
   private static let maxElementDepth = 64
-  private static let maxElementCount = 50_000
+  private static let maxElementCount = 10_000
   private static let maxUseElementCount = 32
 
   private static let allowedNamespaces: Set<String> = [
@@ -26,8 +26,29 @@ public enum BrowserWorkbenchSVGValidator {
     "fecomposite", "feflood", "fedropshadow",
   ]
 
-  private static let forbiddenAttributeNames: Set<String> = [
-    "style", "src", "action", "formaction",
+  private static let allowedAttributeNames: Set<String> = [
+    "id", "class", "lang", "space", "viewbox", "width", "height", "version",
+    "preserveaspectratio", "color", "fill", "fill-rule", "fill-opacity",
+    "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin",
+    "stroke-dasharray", "stroke-dashoffset", "stroke-miterlimit", "stroke-opacity",
+    "opacity", "visibility", "display", "overflow", "transform",
+    "d", "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry",
+    "fx", "fy", "fr", "points", "pathlength",
+    "offset", "stop-color", "stop-opacity", "gradientunits", "gradienttransform", "spreadmethod",
+    "clip-path", "clip-rule", "clippathunits",
+    "mask", "maskunits", "maskcontentunits",
+    "patternunits", "patterncontentunits", "patterntransform",
+    "markerwidth", "markerheight", "markerunits", "refx", "refy", "orient",
+    "marker-start", "marker-mid", "marker-end",
+    "font-family", "font-size", "font-weight", "font-style", "letter-spacing",
+    "word-spacing", "text-anchor", "text-decoration", "dominant-baseline",
+    "alignment-baseline", "dx", "dy", "rotate", "startoffset", "textlength",
+    "lengthadjust", "href", "role", "focusable", "tabindex",
+    "filter", "filterunits", "primitiveunits", "in", "in2", "result", "stddeviation",
+    "mode", "type", "values", "operator", "k1", "k2", "k3", "k4",
+    "flood-color", "flood-opacity", "slope", "intercept", "amplitude", "exponent",
+    "tablevalues", "edge-mode", "edgemode", "color-interpolation-filters",
+    "shape-rendering", "text-rendering", "vector-effect", "paint-order",
   ]
 
   private static let forbiddenPrologPatterns: [String] = [
@@ -154,9 +175,11 @@ public enum BrowserWorkbenchSVGValidator {
         } else {
           localKey = rawKey.lowercased()
         }
-        if localKey.hasPrefix("on")
-          || BrowserWorkbenchSVGValidator.forbiddenAttributeNames.contains(localKey)
-        {
+        let isAllowedAttribute =
+          !localKey.hasPrefix("on")
+          && (BrowserWorkbenchSVGValidator.allowedAttributeNames.contains(localKey)
+            || localKey.hasPrefix("aria-"))
+        guard isAllowedAttribute else {
           reject(parser)
           return
         }

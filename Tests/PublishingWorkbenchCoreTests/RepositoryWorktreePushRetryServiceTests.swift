@@ -6,6 +6,36 @@ import os
 @testable import PublishingWorkbenchCore
 
 final class RepositoryWorktreePushRetryServiceTests: XCTestCase {
+  func testFailedReadAfterPushPreservesCommitForVerificationWithoutExposingOutput() throws {
+    let commit = "abcdef"
+    let confirmed = try RepositoryWorktreePushRetryService.verifiedRemoteAfterPush(
+      commitSHA: commit
+    ) { "ABCDEF" }
+    XCTAssertEqual(confirmed, "ABCDEF")
+    for failedRead in [true, false] {
+      var reads = 0
+      XCTAssertThrowsError(
+        try RepositoryWorktreePushRetryService.verifiedRemoteAfterPush(commitSHA: commit) {
+          reads += 1
+          if failedRead {
+            throw RepositoryWorktreePublishError.gitFailed(
+              command: "ls-remote", output: "private diagnostic")
+          }
+          return "different"
+        }
+      ) { error in
+        guard
+          case .commitSucceededButPushFailed(let sha, let message) =
+            error as? RepositoryWorktreePublishError
+        else { return XCTFail("Expected an unverified commit") }
+        XCTAssertEqual(sha, commit)
+        XCTAssertFalse(message.contains("private diagnostic"))
+        XCTAssertEqual(PublishFailureDiagnosis.classify(error), .verifyPush)
+      }
+      XCTAssertEqual(reads, 1)
+    }
+  }
+
   private struct Fixture {
     let baseURL: URL
     let worktreeURL: URL

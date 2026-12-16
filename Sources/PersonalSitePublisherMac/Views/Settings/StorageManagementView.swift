@@ -375,19 +375,23 @@ struct StorageManagementView: View {
         .textSelection(.enabled)
         .fixedSize(horizontal: false, vertical: true)
       }
-      if backupScheduler.invalidRecentBackupCount > 0 {
-        AccessibleStatusMessage(
-          message: String(
-            localized: "发现 \(backupScheduler.invalidRecentBackupCount) 个自动备份校验失败，请重新备份或检查保存位置。"),
-          severity: .warning
-        )
-      }
-      if backupScheduler.statusLevel != .error,
-        let lastError = backupScheduler.settings.lastError, !lastError.isEmpty
-      {
-        AccessibleStatusMessage(message: lastError, severity: .error)
-          .fixedSize(horizontal: false, vertical: true)
-      }
+      AutomaticBackupHistoryView(
+        snapshots: backupScheduler.recentBackups,
+        limit: WorkspaceBackupScheduler.selectedDiskRecentInventoryLimit,
+        isRefreshing: backupScheduler.isRefreshingBackups,
+        invalidCount: backupScheduler.invalidRecentBackupCount,
+        lastError: backupScheduler.statusLevel == .error ? nil : backupScheduler.settings.lastError,
+        refresh: { Task { await backupScheduler.refreshRecentBackups() } },
+        preview: { snapshot in
+          Task {
+            guard !backupControlsDisabled, restorePreview == nil else { return }
+            await inspectBackupForRestore(snapshot.backupURL, snapshot: snapshot)
+          }
+        }
+      )
+      .id(backupScheduler.destinationFolderURL)
+      .disabled(backupControlsDisabled)
+
     }
   }
 
@@ -397,14 +401,7 @@ struct StorageManagementView: View {
       ? String(localized: "每周") : String(localized: "每天")
     let categories = WorkspaceBackupCategory.allCases
       .filter { backupScheduler.selectedCategories.contains($0) }
-      .map { category in
-        switch category {
-        case .workbench: String(localized: "草稿与附件")
-        case .knowledgeLibrary: String(localized: "资料库")
-        case .rssReader: String(localized: "RSS 阅读器")
-        case .operationHistory: String(localized: "操作记录")
-        }
-      }
+      .map(\.restoreDisplayName)
       .joined(separator: "、")
     return String(localized: "现有计划保持不变：\(frequency)，\(categories)。关闭后重新开启将改为每天完整备份。")
   }
@@ -544,13 +541,14 @@ struct StorageManagementView: View {
     }
   }
 
-  private func inspectBackupForRestore(_ url: URL) async {
+  private func inspectBackupForRestore(_ url: URL, snapshot: WorkspaceBackupPreview? = nil) async {
     isPerformingBackupOperation = true
     defer { isPerformingBackupOperation = false }
     scopedFeedback.clear(.backup)
     do {
       restorePreview = try await StorageRestorePreview.inspect(
-        url, target: dataManagement.workspaceRestoreDirectory, data: dataManagement)
+        url, target: dataManagement.workspaceRestoreDirectory, data: dataManagement,
+        history: snapshot.map { (backupScheduler, $0) })
     } catch {
       scopedFeedback.setError(
         String(localized: "备份校验失败：\(error.localizedDescription)"), for: .backup)

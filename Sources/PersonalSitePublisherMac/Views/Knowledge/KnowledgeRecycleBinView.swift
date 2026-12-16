@@ -25,13 +25,12 @@ struct KnowledgeRecycleBinView: View {
     return ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
   }
 
-  private var selectedAllVisible: Bool {
-    !filteredDocuments.isEmpty
-      && filteredDocuments.allSatisfy { selection.contains($0.id) }
-  }
-
   var body: some View {
     let countText = knowledge.recycledDocuments.count.formatted()
+    let rows = filteredDocuments
+    let visibleIDs = Set(rows.map(\.id))
+    let selected = selection.intersection(visibleIDs)
+    let selectedAllVisible = !rows.isEmpty && selected.count == visibleIDs.count
     return VStack(spacing: 0) {
       HStack(spacing: 10) {
         Label("资料回收站", systemImage: "trash")
@@ -84,14 +83,10 @@ struct KnowledgeRecycleBinView: View {
           )
 
           Button(selectedAllVisible ? "取消全选" : "选择全部") {
-            if selectedAllVisible {
-              selection.subtract(filteredDocuments.map(\.id))
-            } else {
-              selection.formUnion(filteredDocuments.map(\.id))
-            }
+            selection = selectedAllVisible ? [] : visibleIDs
           }
           .buttonStyle(.borderless)
-          .disabled(filteredDocuments.isEmpty || knowledge.isBusy)
+          .disabled(rows.isEmpty || knowledge.isBusy)
           .accessibilityIdentifier("knowledge-recycle-select-all")
         }
         .padding(.horizontal, WorkbenchSpacing.content)
@@ -107,7 +102,7 @@ struct KnowledgeRecycleBinView: View {
           systemImage: "trash",
           density: .fullPage
         )
-      } else if filteredDocuments.isEmpty {
+      } else if rows.isEmpty {
         EmptyStateView(
           title: "没有匹配的回收站资料",
           systemImage: "magnifyingglass",
@@ -120,7 +115,7 @@ struct KnowledgeRecycleBinView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
         List(selection: $selection) {
-          ForEach(filteredDocuments) { recycled in
+          ForEach(rows) { recycled in
             recycledRow(recycled)
               .tag(recycled.id)
               .contextMenu {
@@ -128,7 +123,7 @@ struct KnowledgeRecycleBinView: View {
                 Divider()
                 Button("永久删除…", role: .destructive) {
                   selection = [recycled.id]
-                  confirmPermanentDeletion(of: selection)
+                  confirmPermanentDeletion(of: [recycled.id])
                 }
               }
           }
@@ -136,7 +131,7 @@ struct KnowledgeRecycleBinView: View {
         .accessibilityLabel("资料回收站列表")
         .accessibilityValue(
           String(
-            localized: "共 \(knowledge.recycledDocuments.count) 条，已选择 \(selection.count) 条"
+            localized: "共 \(knowledge.recycledDocuments.count) 条，已选择 \(selected.count) 条"
           )
         )
       }
@@ -156,22 +151,24 @@ struct KnowledgeRecycleBinView: View {
         Button("取消") { dismiss() }
           .keyboardShortcut(.cancelAction)
         Spacer()
-        Text("已选择 \(selection.count) 条")
+        Text("已选择 \(selected.count) 条")
           .font(.workbenchMetadata.monospacedDigit())
           .foregroundStyle(.workbenchSecondary)
+          .accessibilityIdentifier("knowledge-recycle-selected-count")
         Button("永久删除…", role: .destructive) {
-          confirmPermanentDeletion(of: selection)
+          confirmPermanentDeletion(of: selected)
         }
-        .disabled(selection.isEmpty || knowledge.isBusy)
-        Button("恢复所选") { restoreSelection() }
+        .disabled(selected.isEmpty || knowledge.isBusy)
+        Button("恢复所选") { restore(selected) }
           .workbenchProminentActionStyle()
           .keyboardShortcut(.defaultAction)
-          .disabled(selection.isEmpty || knowledge.isBusy)
+          .disabled(selected.isEmpty || knowledge.isBusy)
       }
       .padding(WorkbenchSpacing.content)
     }
     .frame(minWidth: 680, idealWidth: 780, minHeight: 480, idealHeight: 620)
     .onExitCommand { dismiss() }
+    .onChange(of: visibleIDs) { _, ids in selection.formIntersection(ids) }
     .confirmationDialog(
       "永久删除所选资料？",
       isPresented: $isPermanentDeleteConfirmationPresented,
@@ -214,10 +211,6 @@ struct KnowledgeRecycleBinView: View {
     .accessibilityLabel(
       "\(recycled.document.title)，移除于 \(recycled.deletedAt.formatted(date: .abbreviated, time: .shortened))"
     )
-  }
-
-  private func restoreSelection() {
-    restore(selection)
   }
 
   private func restore(_ documentIDs: Set<UUID>) {

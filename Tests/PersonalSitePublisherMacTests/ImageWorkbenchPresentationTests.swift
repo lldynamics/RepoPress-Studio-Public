@@ -8,6 +8,35 @@ import XCTest
 @testable import PublishingWorkbenchCore
 
 final class ImageWorkbenchPresentationTests: XCTestCase {
+  @MainActor
+  func testCoverSelectionChecksTheDraftAndLiveImageBeforeRefreshing() {
+    let image = DraftAttachment(
+      originalFilename: "lake.png", relativePublishPath: "lake.png", repositoryPath: "lake.png")
+    let other = DraftAttachment(
+      originalFilename: "sound.mp3", relativePublishPath: "sound.mp3", repositoryPath: "sound.mp3")
+    let video = DraftAttachment(
+      originalFilename: "film.mp4", relativePublishPath: "film.mp4", repositoryPath: "film.mp4")
+    var article = ArticleDraft(siteProfileID: UUID(), title: "Cover")
+    article.attachments = [image, other, video]
+    var refreshes = 0
+    let picker = ArticleCoverSelection(
+      draft: Binding(get: { article }, set: { article = $0 }), onChange: { refreshes += 1 })
+    let id = article.id
+    picker.select(other.id, for: id)
+    picker.select(video.id, for: id)
+    picker.select(UUID(), for: id)
+    picker.select(image.id, for: UUID())
+    XCTAssertNil(article.coverAttachmentID)
+    XCTAssertEqual(refreshes, 0)
+    picker.select(image.id, for: id)
+    picker.select(image.id, for: id)
+    XCTAssertEqual(article.coverAttachmentID, image.id)
+    XCTAssertEqual(refreshes, 1)
+    picker.select(nil, for: id)
+    XCTAssertNil(article.coverAttachmentID)
+    XCTAssertEqual(refreshes, 2)
+  }
+
   func testBatchActionsExposeSixStableUniqueIdentifiers() {
     let actions = ImageWorkbenchBatchAction.allActions
 
@@ -245,6 +274,46 @@ final class ImageWorkbenchPresentationTests: XCTestCase {
 
     XCTAssertNotEqual(first.id, second.id)
     XCTAssertEqual(Set([first.id, second.id]).count, 2)
+  }
+
+  @MainActor
+  func testJPEGComparisonCanCloseWithoutConfirmingOrChangingBatchSelection() async throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(
+      UUID().uuidString + ".jpg")
+    let bitmap = try XCTUnwrap(
+      NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8, bitsPerSample: 8,
+        samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
+        bytesPerRow: 0, bitsPerPixel: 0))
+    var blue = [0, 0, 255]
+    for y in 0..<8 {
+      for x in 0..<8 { bitmap.setPixel(&blue, atX: x, y: y) }
+    }
+    let bytes = try XCTUnwrap(bitmap.representation(using: .jpeg, properties: [:]))
+    try bytes.write(to: file)
+    addTeardownBlock { try FileManager.default.removeItem(at: file) }
+    var item = makeItem(filename: "compare.jpg", canOptimizeJPEG: true)
+    item.sourceFilePath = file.path
+    let row = ImageBatchAffectedItem(draftID: UUID(), draftTitle: "Preview", item: item)
+    let preview = ImageBatchOperationPreview(action: .file(.optimizeJPEG), affectedItems: [row])
+    var confirmed: [UUID: Set<UUID>]?
+    let ui = EditorAccessibilityFixture(
+      ImageBatchOperationPreviewView(
+        preview: preview, isCurrent: { true }, cancel: { XCTFail("Unexpected cancellation") },
+        confirm: { confirmed = $0 }))
+    defer { ui.tearDown() }
+    let button = "image-jpeg-preview-\(row.draftID)-\(item.attachmentID)"
+    try await ui.wait { ui.element(identifier: button) != nil }
+    try ui.press(identifier: button)
+    try await ui.wait {
+      ui.element(identifier: "jpeg-comparison-figures", includePopovers: true) != nil
+    }
+    try ui.press(identifier: "jpeg-comparison-close", includePopovers: true)
+    try await ui.wait { ui.window.attachedSheet == nil }
+    XCTAssertNil(confirmed)
+    XCTAssertEqual(try Data(contentsOf: file), bytes)
+    try ui.press(identifier: "image-batch-preview-confirm")
+    XCTAssertEqual(confirmed, [row.draftID: [item.attachmentID]])
   }
 
   private func makeItem(
@@ -712,9 +781,14 @@ extension MarkdownInlineImageInteractionTests {
       InlineImageToolsView(
         target: target, draftID: draft.id, store: store, commandTarget: command),
       width: 540, height: 500)
-    // The native editor must share a window undo manager with the toolbar.
+    // Make the editor and hosting view siblings so they share the undo manager.
+    let toolbar = try XCTUnwrap(ui.window.contentView)
+    let container = NSView(frame: toolbar.frame)
+    ui.window.contentView = container
+    container.addSubview(toolbar)
     textView.isHidden = true
-    ui.window.contentView?.addSubview(textView)
+    container.addSubview(textView)
+    XCTAssertTrue(textView.window === ui.window)
     return HostedImageTools(
       store: store, draftID: draft.id, coordinator: coordinator, textView: textView, ui: ui,
       root: root)
@@ -967,10 +1041,12 @@ final class MarkdownOutlineHostedInteractionTests: XCTestCase {
   }
 
   func testHostedOutlineActionsCallTheirOwnerAndCollapseOnlyDescendants() async throws {
-    let items = MarkdownOutlineService().outline(in: source)
+    let snapshot = MarkdownEditorAnalysisService().analyze(source)
+    let items = snapshot.outlineItems
     let state = OutlineInteractionProbe()
     let ui = EditorAccessibilityFixture(
-      OutlineActionHarness(items: items, item: items[0], state: state), width: 400, height: 700)
+      OutlineActionHarness(snapshot: snapshot, item: items[0], state: state),
+      width: 400, height: 700)
     defer { ui.tearDown() }
     XCTAssertEqual(ui.element(label: "章节上移")?.isAccessibilityEnabled(), false)
     XCTAssertEqual(ui.element(label: "章节下移")?.isAccessibilityEnabled(), true)
@@ -987,6 +1063,34 @@ final class MarkdownOutlineHostedInteractionTests: XCTestCase {
     try await ui.wait { ui.element(label: "展开子章节") != nil }
     try ui.press(label: "展开子章节")
     try await ui.wait { state.collapsed.isEmpty }
+  }
+
+  func testHostedOutlineUsesCurrentActionsAndBlocksOverflowAtBodylessH6() async throws {
+    for (markdown, current, canPromote, canDemote, canFold) in [
+      ("## Parent\nBody\n###### Last", true, true, false, true),
+      ("## Parent\nBody\n##### Last", true, true, true, true),
+      ("## Parent\n# \nBody", true, false, true, false),
+      ("## Parent\nBody", false, false, false, false),
+    ] {
+      let snapshot = MarkdownEditorAnalysisService().analyze(markdown)
+      let item = try XCTUnwrap(snapshot.outlineItems.first)
+      let state = OutlineInteractionProbe()
+      let ui = EditorAccessibilityFixture(
+        OutlineActionHarness(snapshot: snapshot, item: item, state: state, current: current),
+        width: 400, height: 700)
+      defer { ui.tearDown() }
+      XCTAssertEqual(ui.element(label: "提升章节及子标题层级")?.isAccessibilityEnabled(), canPromote)
+      XCTAssertEqual(ui.element(label: "降低章节及子标题层级")?.isAccessibilityEnabled(), canDemote)
+      XCTAssertEqual(ui.element(label: "折叠章节正文") != nil, canFold)
+      if canPromote { try ui.press(label: "提升章节及子标题层级") }
+      if canDemote { try ui.press(label: "降低章节及子标题层级") }
+      if canFold { try ui.press(label: "折叠章节正文") }
+      let expected = [
+        canPromote ? "promote" : nil, canDemote ? "demote" : nil, canFold ? "fold" : nil,
+      ].compactMap { $0 }
+      XCTAssertEqual(state.actions, expected)
+      XCTAssertEqual(state.actionItemIDs, Array(repeating: item.id, count: expected.count))
+    }
   }
 
   func testHostedOutlineSelectPinCloseAndStaleSelectionAvailability() async throws {
@@ -1059,14 +1163,16 @@ final class MarkdownOutlineHostedInteractionTests: XCTestCase {
   }
 
   private struct OutlineActionHarness: View {
-    let items: [MarkdownOutlineItem]
+    let snapshot: MarkdownEditorAnalysisSnapshot
     let item: MarkdownOutlineItem
     @ObservedObject var state: OutlineInteractionProbe
+    var current = true
 
     var body: some View {
       let popover = MarkdownOutlinePopover(
-        items: items, activeItemID: item.id, collapsedItemIDs: $state.collapsed,
-        isPinned: false, canUseAI: true,
+        items: snapshot.outlineItems, activeItemID: item.id, collapsedItemIDs: $state.collapsed,
+        outlineActions: snapshot.outlineActions,
+        isPinned: false, isSnapshotCurrent: current, canUseAI: true,
         onSelect: { _ in },
         onAction: { action, selected in
           state.actionItemIDs.append(selected.id)

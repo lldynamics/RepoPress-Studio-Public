@@ -18,7 +18,11 @@
     function remember(key, value) {
       memory.set(key, value);
       try {
-        if (!backing) return;
+        if (!backing) {
+          if (value === null) failedWrites.delete(key);
+          else failedWrites.add(key);
+          return;
+        }
         if (value === null) backing.removeItem(key);
         else backing.setItem(key, value);
         failedWrites.delete(key);
@@ -41,6 +45,28 @@
     return ['tags', 'categories', 'authors'].some(
       key => record[key] !== undefined && JSON.stringify(record[key]) !== JSON.stringify(serverDoc[key] || [])
     );
+  }
+
+  function writingHandoffRow(position, rows, deviceID) {
+    if (!position || typeof position.id !== 'string' || !position.id ||
+        typeof position.version !== 'string' || !position.version ||
+        !Number.isSafeInteger(position.caret) || position.caret < 0 ||
+        typeof position.deviceName !== 'string' || typeof position.deviceID !== 'string' ||
+        (position.deviceID && position.deviceID === deviceID) ||
+        typeof position.savedAt !== 'string' || !Number.isFinite(Date.parse(position.savedAt))) return null;
+    return rows.find(row => row.id === position.id && !row.isPrivate &&
+      (!row.version || row.version === position.version)) || null;
+  }
+
+  // Never apply a position to a newer revision or to text restored from a local checkpoint.
+  function writingHandoffTarget(position, doc, text) {
+    if (!doc || !position || doc.id !== position.id || !doc.version || doc.version !== position.version ||
+        doc.isPrivate || typeof doc.body !== 'string' || text !== doc.body.replace(/\r\n?/gu, '\n')) return null;
+    const at = position.caret;
+    if (!Number.isSafeInteger(at) || at < 0 || at > text.length ||
+        (text.charCodeAt(at) >= 0xdc00 && text.charCodeAt(at) <= 0xdfff)) return null;
+    const heading = extractHeadings(text).findLast(item => item.start <= at);
+    return { caret: at, heading: heading?.title || '' };
   }
 
   function createStash(options = {}) {
@@ -278,6 +304,68 @@
       const lineFormatter = formatLines || (typeof window !== 'undefined' ? window.RepoPressWriting?.formatLines : null);
       return typeof lineFormatter === 'function' ? lineFormatter(kind, text, start, end) : null;
     }
+    if (kind === 'indent' || kind === 'outdent') {
+      const lineStart = text.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+      const lineEndIdx = text.indexOf('\n', end);
+      const lineEnd = lineEndIdx === -1 ? text.length : lineEndIdx;
+      const block = text.slice(lineStart, lineEnd);
+      const lines = block.split('\n');
+      let firstDelta = 0;
+      let totalDelta = 0;
+      const updated = lines.map((line, idx) => {
+        if (kind === 'indent') {
+          if (idx === 0) firstDelta = 2;
+          totalDelta += 2;
+          return '  ' + line;
+        }
+        const match = line.match(/^(\t| {1,2})/);
+        if (!match) return line;
+        const removed = match[1].length;
+        if (idx === 0) firstDelta = -removed;
+        totalDelta -= removed;
+        return line.slice(removed);
+      });
+      const replacement = updated.join('\n');
+      if (replacement === block) return null;
+      return {
+        from: lineStart,
+        to: lineEnd,
+        replacement,
+        selectFrom: Math.max(lineStart, start + firstDelta),
+        selectTo: Math.max(lineStart, end + totalDelta)
+      };
+    }
+    if (kind === 'moveUp' || kind === 'moveDown') {
+      const lineStart = text.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+      const lineEndIdx = text.indexOf('\n', end);
+      const lineEnd = lineEndIdx === -1 ? text.length : lineEndIdx;
+      const block = text.slice(lineStart, lineEnd);
+      if (kind === 'moveUp') {
+        if (lineStart === 0) return null;
+        const prevStart = text.lastIndexOf('\n', Math.max(0, lineStart - 2)) + 1;
+        const prevLine = text.slice(prevStart, lineStart - 1);
+        const shift = -(lineStart - prevStart);
+        return {
+          from: prevStart,
+          to: lineEnd,
+          replacement: block + '\n' + prevLine,
+          selectFrom: start + shift,
+          selectTo: end + shift
+        };
+      }
+      if (lineEnd >= text.length) return null;
+      const nextEndIdx = text.indexOf('\n', lineEnd + 1);
+      const nextEnd = nextEndIdx === -1 ? text.length : nextEndIdx;
+      const nextLine = text.slice(lineEnd + 1, nextEnd);
+      const shift = nextLine.length + 1;
+      return {
+        from: lineStart,
+        to: nextEnd,
+        replacement: nextLine + '\n' + block,
+        selectFrom: start + shift,
+        selectTo: end + shift
+      };
+    }
     if (kind === 'link') {
       const label = selection || ui("链接文字");
       const address = 'https://';
@@ -366,6 +454,126 @@
     if (!active) return marker[1];
     return marker[1][0] === active[0] && marker[1].length >= active.length &&
       /^[ \t]*$/u.test(marker[2]) ? null : active;
+  }
+
+  function writingTabs(rows, pins, opened, currentID) {
+    const known = new Set(rows.map(row => row.id));
+    if (currentID) known.add(currentID);
+    return Array.from(new Set([...pins, ...opened, currentID])).filter(id => known.has(id));
+  }
+
+  function moveWritingTab(ids, id, target) {
+    const from = ids.indexOf(id), to = ids.indexOf(target);
+    if (from < 0 || to < 0 || from === to) return ids;
+    const moved = ids.slice();
+    moved.splice(from, 1);
+    moved.splice(to, 0, id);
+    return moved;
+  }
+
+  // Repeated headings are matched in reading order. Only monotone anchors
+  // can be used both ways without jumping backwards during a scroll.
+  function chapterAnchors(left, right) {
+    const key = h => h.level + ':' + h.title.trim().toLowerCase();
+    const positions = new Map();
+    for (const h of extractHeadings(right).reverse()) {
+      const label = key(h);
+      if (!positions.has(label)) positions.set(label, []);
+      positions.get(label).push(h.start);
+    }
+    const pairs = [];
+    for (const heading of extractHeadings(left)) {
+      const candidates = positions.get(key(heading));
+      if (!candidates) continue;
+      while (candidates.length && candidates.at(-1) <= (pairs.at(-1)?.[1] ?? -1)) candidates.pop();
+      if (candidates.length) pairs.push([heading.start, candidates.pop()]);
+    }
+    return pairs;
+  }
+
+  function chapterPosition(points, offset, reverse = false) {
+    const from = reverse ? 1 : 0, to = 1 - from;
+    for (let i = 1; i < points.length; i++) {
+      const start = points[i - 1], end = points[i];
+      if (offset > end[from]) continue;
+      const progress = Math.max(0, offset - start[from]) / (end[from] - start[from]);
+      return start[to] + progress * (end[to] - start[to]);
+    }
+    return points.at(-1)[to];
+  }
+
+  // Bounded look-ahead keeps unrelated long articles off a quadratic diff path.
+  function comparisonChanges(saved, editing, limit = 600) {
+    const a = saved.split('\n'), b = editing.split('\n');
+    const { start, tail } = diffLineWindow(a, b);
+    const endA = a.length - tail, endB = b.length - tail;
+    const rows = [];
+    let i = start, j = start;
+    while ((i < endA || j < endB) && rows.length < limit) {
+      if (i < endA && j < endB && a[i] === b[j]) { i++; j++; continue; }
+      let del = i < endA ? 1 : 0, add = j < endB ? 1 : 0;
+      for (let k = 1; k <= 24 && del && add; k++) {
+        if (i+k < endA && a[i+k] === b[j]) { del = k; add = 0; break; }
+        if (j+k < endB && b[j+k] === a[i]) { add = k; del = 0; break; }
+        if (i+k < endA && j+k < endB && a[i+k] === b[j+k]) break;
+      }
+      while (del-- && rows.length < limit) rows.push({ kind: 'removed', line: i+1, text: a[i++] });
+      while (add-- && rows.length < limit) rows.push({ kind: 'added', line: j+1, text: b[j++] });
+    }
+    return { rows, truncated: i < endA || j < endB };
+  }
+
+  function matchesWritingFilter(scope, item, local, pinned) {
+    const draft = local?.siteDraft ?? item.siteDraft;
+    switch (scope) {
+      case 'siteDraft': return !item.localDraft && draft === true;
+      case 'article': return !item.localDraft && draft === false;
+      case 'ready': case 'published': case 'pushed':
+        return !item.localDraft && draft === false && item.articleState === scope;
+      case 'pendingChanges': case 'attention': case 'checkFailed':
+        return !item.localDraft && item.reviewMatch === scope;
+      case 'localOnly': return Boolean(item.localDraft);
+      case 'private': return Boolean(local?.isPrivate ?? item.isPrivate);
+      case 'unsaved': return Boolean(local);
+      case 'pinned': return pinned;
+      default: return true;
+    }
+  }
+
+  function compareWritingRows(a, b, sort) {
+    const direction = sort.endsWith('Asc') ? 1 : -1;
+    if (sort.startsWith('title')) {
+      const title = entry => (entry.local?.title ?? entry.item.title ?? '').toLocaleLowerCase();
+      return direction * title(a).localeCompare(title(b));
+    }
+    const timestamp = ({ item, local }) => {
+      const date = sort.startsWith('date') && (local?.date || item.date);
+      return Date.parse(date || item.updatedAt || '') || 0;
+    };
+    return direction * (timestamp(a) - timestamp(b));
+  }
+
+  // Keep ancestor lookup bounded even when the cursor moves in a long document.
+  function headingIndex(text) {
+    const parents = [];
+    return extractHeadings(text).map(heading => {
+      while (parents.length && parents.at(-1).level >= heading.level) parents.pop();
+      const entry = { ...heading, parent: parents.at(-1) };
+      parents.push(entry);
+      return entry;
+    });
+  }
+
+  function headingPath(index, cursor) {
+    let lo = 0, hi = index.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (index[mid].start <= cursor) lo = mid + 1;
+      else hi = mid;
+    }
+    const path = [];
+    for (let item = index[lo - 1]; item; item = item.parent) path.unshift(item);
+    return path;
   }
 
   function extractHeadings(text) {
@@ -457,10 +665,14 @@
       .replace(/"/g, '&quot;');
   }
 
-  function safeExternalURLString(raw) {
+  function safeExternalURLString(raw, base) {
     try {
-      const parsed = new URL(String(raw || '').trim());
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.href;
+      const text = String(raw || '').trim();
+      if (!text) return null;
+      const parsed = new URL(text, base || undefined);
+      if (!parsed.username && !parsed.password && (parsed.protocol === 'http:' || parsed.protocol === 'https:')) {
+        return parsed.href;
+      }
     } catch {}
     return null;
   }
@@ -563,8 +775,97 @@
     return blocks.join('');
   }
 
+  function extractPairingCode(raw) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) return '';
+    // Handle pasted full URL or terminal line containing #code=... or ?code=...
+    const urlMatch = trimmed.match(/https?:\/\/[^\s]+/i);
+    const candidate = urlMatch ? urlMatch[0] : trimmed;
+    const paramMatch = candidate.match(/[#?&]code=([0-9a-zA-Z_-]{8,256})/);
+    if (paramMatch) return paramMatch[1].trim();
+    return trimmed;
+  }
+
+  function buildMarkdownTable({ cols = 3, rows = 2, align = 'left', headers = [] } = {}) {
+    const safeCols = Math.max(2, Math.min(6, Math.floor(Number(cols) || 3)));
+    const safeRows = Math.max(1, Math.min(8, Math.floor(Number(rows) || 2)));
+    const cleanCell = text => String(text || '').replace(/[\r\n]+/g, ' ').replace(/\|/g, '\\|').trim();
+    const sep = align === 'center' ? ':---:' : (align === 'right' ? '---:' : '---');
+    const headCells = [];
+    for (let c = 0; c < safeCols; c += 1) {
+      const custom = Array.isArray(headers) ? cleanCell(headers[c]) : '';
+      headCells.push(custom || ('列 ' + (c + 1)));
+    }
+    const lines = [
+      '| ' + headCells.join(' | ') + ' |',
+      '| ' + Array(safeCols).fill(sep).join(' | ') + ' |'
+    ];
+    for (let r = 0; r < safeRows; r += 1) {
+      lines.push('| ' + Array(safeCols).fill('内容').join(' | ') + ' |');
+    }
+    return lines.join('\n');
+  }
+
+  function buildCodeBlock({ language = '', code = '' } = {}) {
+    const lang = String(language || '').trim().replace(/[^a-zA-Z0-9_+#.-]+/g, '').slice(0, 32);
+    const content = String(code || '').replace(/\r\n?/g, '\n');
+    let maxTicks = 2;
+    for (const m of content.matchAll(/`{3,}/g)) {
+      if (m[0].length > maxTicks) maxTicks = m[0].length;
+    }
+    const fence = '`'.repeat(maxTicks + 1);
+    return fence + lang + '\n' + content + '\n' + fence;
+  }
+
+  function buildCalloutBlock({ kind = 'NOTE', title = '', body = '' } = {}) {
+    const allowed = new Set(['NOTE', 'TIP', 'IMPORTANT', 'WARNING', 'CAUTION', 'LETTER']);
+    const safeKind = allowed.has(String(kind || '').toUpperCase()) ? String(kind).toUpperCase() : 'NOTE';
+    const cleanTitle = String(title || '').replace(/[\r\n]+/g, ' ').trim();
+    const header = '> [!' + safeKind + ']' + (cleanTitle ? ' ' + cleanTitle : '');
+    const rawLines = String(body || '').replace(/\r\n?/g, '\n').split('\n');
+    const bodyLines = rawLines.map(line => (line.trim() ? '> ' + line : '>'));
+    return [header, ...bodyLines].join('\n');
+  }
+
+  function buildDetailsBlock({ summary = '', body = '' } = {}) {
+    const safeSummary = String(summary || '点击展开').replace(/[\r\n]+/g, ' ').replace(/[<>]/g, '').trim() || '点击展开';
+    const content = String(body || '').replace(/\r\n?/g, '\n').trim();
+    return '<details>\n<summary>' + safeSummary + '</summary>\n\n' + content + '\n</details>';
+  }
+
+  function nextFootnoteIndex(bodyText) {
+    const lines = String(bodyText || '').replace(/\r\n?/g, '\n').split('\n');
+    let fence = null;
+    let maxNum = 0;
+    for (const line of lines) {
+      const marker = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (fence) {
+        if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = null;
+        continue;
+      }
+      if (marker) { fence = marker[1]; continue; }
+      for (const m of line.matchAll(/\[\^(\d+)\]/g)) {
+        const n = Number.parseInt(m[1], 10);
+        if (Number.isFinite(n) && n > maxNum) maxNum = n;
+      }
+    }
+    return maxNum + 1;
+  }
+
+  function buildFootnoteInsertion({ bodyText = '', noteText = '' } = {}) {
+    const number = nextFootnoteIndex(bodyText);
+    const cleanNote = String(noteText || '').replace(/[\r\n]+/g, ' ').trim();
+    return {
+      number,
+      reference: '[^' + number + ']',
+      definition: '[^' + number + ']: ' + (cleanNote || '补充说明')
+    };
+  }
+
   const exportsObj = {
     createSessionStore,
+    writingHandoffRow,
+    writingHandoffTarget,
     stashDiffersFromServer,
     createStash,
     fallbackSafePreview,
@@ -578,10 +879,28 @@
     countWritingUnits,
     computeLineStarts,
     findLineColumn,
+    writingTabs,
+    moveWritingTab,
+    chapterAnchors,
+    chapterPosition,
+    comparisonChanges,
+    matchesWritingFilter,
+    compareWritingRows,
+    headingIndex,
+    headingPath,
     diffLineWindow,
     tableAtCursor,
     extractHeadings,
-    markdownToHTML
+    escapeHTML,
+    safeExternalURLString,
+    markdownToHTML,
+    extractPairingCode,
+    buildMarkdownTable,
+    buildCodeBlock,
+    buildCalloutBlock,
+    buildDetailsBlock,
+    nextFootnoteIndex,
+    buildFootnoteInsertion
   };
 
   if (typeof window !== 'undefined') window.RepoPressCore = exportsObj;

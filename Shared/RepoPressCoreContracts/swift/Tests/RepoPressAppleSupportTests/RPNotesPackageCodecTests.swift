@@ -107,7 +107,8 @@ final class RPNotesPackageCodecTests: XCTestCase {
         notes[0]["attachments"] = attachments
         manifest["notes"] = notes
         let badWrapper = wrapper(manifest: manifest, body: Data("body".utf8), attachment: Data([1]))
-        assertError(.limitExceeded("attachments/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb exceeds byte limit")) {
+        let attachmentPath = "attachments/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        assertError(.limitExceeded("\(attachmentPath) exceeds byte limit")) {
             _ = try RPNotesPackageCodec.decode(badWrapper)
         }
         for badDate in [Date.distantPast, Date(timeIntervalSince1970: 300_000_000_000), Date(timeIntervalSince1970: .nan)] {

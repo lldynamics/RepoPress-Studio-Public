@@ -63,7 +63,8 @@ final class WorkspaceCommandPaletteArticleSearch: ObservableObject {
     scope: WorkspaceUnifiedSearchScope,
     articleScope: DraftFullTextSearchScope,
     activeProfileID: UUID,
-    inputs: [DraftFullTextSearchInput],
+    drafts: @escaping @MainActor () -> [ArticleDraft],
+    liveBody: @escaping @MainActor (ArticleDraft) -> String = { $0.bodyMarkdown },
     masksPrivateContent: Bool
   ) -> Task<Void, Never>? {
     task?.cancel()
@@ -75,16 +76,8 @@ final class WorkspaceCommandPaletteArticleSearch: ObservableObject {
       return nil
     }
 
-    let scopedInputs = inputs.filter { input in
-      articleScope.includes(input.draft, activeProfileID: activeProfileID)
-    }
-    let protectedPrivateDraftCount =
-      masksPrivateContent
-      ? scopedInputs.count(where: { $0.draft.isPrivate })
-      : 0
-
     snapshot = .empty
-    self.protectedPrivateDraftCount = protectedPrivateDraftCount
+    protectedPrivateDraftCount = 0
     isSearching = true
     resultsRevision = UUID()
 
@@ -96,6 +89,16 @@ final class WorkspaceCommandPaletteArticleSearch: ObservableObject {
         try await debounce(DebounceIntervals.commandPaletteArticles)
         try Task.checkCancellation()
 
+        guard self?.activeRequestID == requestID else { return }
+        // Read live buffers only after the query settles, and only for eligible bodies.
+        var protectedCount = 0
+        let scopedInputs = drafts().compactMap { draft -> DraftFullTextSearchInput? in
+          guard articleScope.includes(draft, activeProfileID: activeProfileID) else { return nil }
+          let masked = masksPrivateContent && draft.isPrivate
+          if masked { protectedCount += 1 }
+          return DraftFullTextSearchInput(draft: draft, bodyMarkdown: masked ? "" : liveBody(draft))
+        }
+        self?.protectedPrivateDraftCount = protectedCount
         let worker = Task.detached(priority: .userInitiated) {
           let searchableDrafts = DraftFullTextSearchPreparation.prepare(
             inputs: scopedInputs,

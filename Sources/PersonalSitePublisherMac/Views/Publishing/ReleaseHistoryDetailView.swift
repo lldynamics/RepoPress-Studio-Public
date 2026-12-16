@@ -101,7 +101,7 @@ struct ReleaseHistoryDetailView: View {
 
   private func releaseHistoryActionMessage(_ feedback: PublishActionFeedback) -> some View {
     Label {
-      Text(feedback.message)
+      Text(feedback.messageWithAdvice)
         .font(.workbenchBody)
         .fixedSize(horizontal: false, vertical: true)
         .textSelection(.enabled)

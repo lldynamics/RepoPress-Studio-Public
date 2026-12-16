@@ -35,6 +35,7 @@ enum BrowserWorkbenchRequestContext {
     let isTrustedLANPeer: Bool
     var audience: BrowserWorkbenchAudience? = nil
     var expectedSite: UUID? = nil
+    var savingDevice: BrowserWorkbenchDeviceProfile? = nil
   }
 
   @TaskLocal static var current = Values(path: "", isTrustedLANPeer: false)

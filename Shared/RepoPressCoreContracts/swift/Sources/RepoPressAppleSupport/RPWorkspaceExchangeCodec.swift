@@ -251,18 +251,8 @@ public enum RPWorkspaceExchangeCodec {
       guard attachmentIDs.insert(attachment.id).inserted else {
         throw RPWorkspaceExchangeCodecError.invalidReference(.duplicateAttachmentID)
       }
-      guard attachment.role == "inline" || attachment.role == "cover" else {
-        throw RPWorkspaceExchangeCodecError.invalidFormat
-      }
+      try validateAttachmentMetadata(attachment)
       if attachment.role == "cover" { coverCount += 1 }
-      guard !attachment.originalFilename.isEmpty,
-        !containsControl(attachment.originalFilename),
-        !attachment.mimeType.isEmpty,
-        !containsControl(attachment.mimeType),
-        isSafeRelativePublishPath(attachment.relativePublishPath)
-      else {
-        throw RPWorkspaceExchangeCodecError.invalidPath(attachment.relativePublishPath)
-      }
       guard publishPaths.insert(attachment.relativePublishPath.lowercased()).inserted else {
         throw RPWorkspaceExchangeCodecError.invalidReference(.duplicateAttachmentPublishPath)
       }
@@ -281,6 +271,20 @@ public enum RPWorkspaceExchangeCodec {
       guard attachments.contains(where: { $0.id == coverAttachmentID && $0.role == "cover" }) else {
         throw RPWorkspaceExchangeCodecError.invalidReference(.invalidCoverAttachment)
       }
+    }
+  }
+
+  private static func validateAttachmentMetadata(_ attachment: RPWorkspaceExchangeAttachment) throws {
+    guard attachment.role == "inline" || attachment.role == "cover" else {
+      throw RPWorkspaceExchangeCodecError.invalidFormat
+    }
+    guard !attachment.originalFilename.isEmpty,
+      !containsControl(attachment.originalFilename),
+      !attachment.mimeType.isEmpty,
+      !containsControl(attachment.mimeType),
+      isSafeRelativePublishPath(attachment.relativePublishPath)
+    else {
+      throw RPWorkspaceExchangeCodecError.invalidPath(attachment.relativePublishPath)
     }
   }
 

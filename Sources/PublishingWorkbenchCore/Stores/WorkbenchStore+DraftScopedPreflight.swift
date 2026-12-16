@@ -384,9 +384,10 @@ extension WorkbenchStore {
         session.invalidateDraftPreflightInputs()
       }
       .store(in: &session.draftPreflightInputCancellables)
-    publishingStore.documentSession.draftBodyEditorBufferDidChange
-      .sink { [weak session] _ in
-        session?.invalidateDraftPreflightInputs()
+    publishingStore.documentSession.bodyBufferUpdates
+      .sink { [weak session] update in
+        session?.invalidateDraftPreflightInputs(
+          liveDraftID: update.isLiveEdit ? update.draftID : nil)
       }
       .store(in: &session.draftPreflightInputCancellables)
     repositoryStore.$repositoryReport.dropFirst()

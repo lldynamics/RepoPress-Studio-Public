@@ -536,10 +536,13 @@ final class BrowserWorkbenchServer {
     guard head.headers["x-repopress-site"] == nil || expectedSite != nil else {
       throw BrowserWorkbenchFailure(status: 400, message: "请求格式无效。")
     }
+    let savingDevice =
+      head.path == "/api/save"
+      ? try browserDeviceProfile(headers: head.headers, kind: kind) : nil
     var result = try await BrowserWorkbenchRequestContext.$current.withValue(
       .init(
         path: head.path, localBrowser: localBrowser, isTrustedLANPeer: trusted, audience: audience,
-        expectedSite: expectedSite)
+        expectedSite: expectedSite, savingDevice: savingDevice)
     ) {
       try await handler(head.path, fields)
     }

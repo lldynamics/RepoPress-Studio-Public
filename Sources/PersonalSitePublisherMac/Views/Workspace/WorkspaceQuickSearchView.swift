@@ -514,21 +514,23 @@ struct WorkspaceQuickSearchView: View {
   private var searchSnapshot: WorkspaceQuickSearchSnapshot {
     _ = draftListState.presentationRevision
     let index = draftListState.searchIndex(for: .activeSite)
+    let allowedIDs = includedDraftIDs
+    let searchText = normalizedQuery
     let matchingDrafts = index.matching(
-      query: normalizedQuery,
+      query: searchText,
       preferredDraftIDs: preferredDraftIDs
     ).filter { draft in
-      (includedDraftIDs?.contains(draft.id) ?? true)
-        && (normalizedQuery.isEmpty
+      (allowedIDs?.contains(draft.id) ?? true)
+        && (searchText.isEmpty
           || store.matchesPrivacyProtectedDraftSearch(
             draft,
-            query: normalizedQuery,
+            query: searchText,
             profile: store.activeProfile
           ))
     }
     let visibleDrafts = WorkspaceQuickSearchPresentation.visibleDrafts(
       from: matchingDrafts,
-      query: normalizedQuery
+      query: searchText
     )
     return WorkspaceQuickSearchSnapshot(
       matchingDrafts: matchingDrafts,

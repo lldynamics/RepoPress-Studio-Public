@@ -536,6 +536,7 @@ export function renderStandaloneHTML({ title = 'Article', summary = '', body = '
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: https:;">
 <title>${safeTitle}</title>
 ${safeSummary}
 <style>
@@ -560,4 +561,74 @@ ${rendered.html}
 </body>
 </html>
 `;
+}
+
+export function renderRichTextHTML({ title = '', body = '', preset = 'wechat', imageURL } = {}) {
+  const target = preset === 'zhihu' ? 'zhihu' : 'wechat';
+  const primary = target === 'wechat' ? '#29634d' : '#0066ff';
+  const quoteBg = target === 'wechat' ? '#f5f8f6' : '#f6f8fa';
+  const rendered = renderMarkdownPreview(body, { sourceLines: false, imageURL });
+  let html = rendered.html || '';
+
+  // Isolate <pre>...</pre> blocks before inline styling other tags
+  const codeBlocks = [];
+  html = html.replace(/<pre\b[^>]*>([\s\S]*?)<\/pre>/giu, (_m, inner) => {
+    const idx = codeBlocks.length;
+    const styledInner = inner.replace(/<code\b[^>]*>/giu, '<code style="font-family:Menlo,Monaco,Consolas,monospace;font-size:13px;color:#abb2bf;background:transparent;padding:0;">');
+    codeBlocks.push(`<pre style="background:#282c34;color:#abb2bf;padding:14px 16px;border-radius:8px;overflow-x:auto;font-size:13px;line-height:1.6;margin:16px 0;">${styledInner}</pre>`);
+    return `\u0000CODEBLOCK_${idx}\u0000`;
+  });
+
+  // For WeChat Official Accounts, external links are stripped on paste: convert to numbered reference footnotes
+  const externalLinks = [];
+  if (target === 'wechat') {
+    html = html.replace(/<a\b[^>]*href="(https?:\/\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/giu, (_m, href, label) => {
+      let num = externalLinks.indexOf(href) + 1;
+      if (num === 0) {
+        externalLinks.push(href);
+        num = externalLinks.length;
+      }
+      return `<span style="color:${primary};border-bottom:1px dashed ${primary};">${label}</span><sup style="color:${primary};font-size:11px;margin-left:2px;">[${num}]</sup>`;
+    });
+  } else {
+    html = html.replace(/<a\b([^>]*href="https?:\/\/[^"]+"[^>]*)>/giu, `<a$1 style="color:${primary};text-decoration:none;border-bottom:1px solid ${primary};">`);
+  }
+
+  const tagRules = [
+    [/<h1(?:\s+[^>]*)?>/giu, `<h1 style="font-size:21px;font-weight:700;color:#111;margin:26px 0 14px;padding-bottom:8px;border-bottom:2px solid ${primary};line-height:1.4;">`],
+    [/<h2(?:\s+[^>]*)?>/giu, `<h2 style="font-size:18px;font-weight:600;color:#111;margin:24px 0 12px;padding-left:10px;border-left:4px solid ${primary};line-height:1.45;">`],
+    [/<h3(?:\s+[^>]*)?>/giu, '<h3 style="font-size:16px;font-weight:600;color:#222;margin:20px 0 10px;line-height:1.45;">'],
+    [/<h4(?:\s+[^>]*)?>/giu, '<h4 style="font-size:15px;font-weight:600;color:#333;margin:16px 0 8px;">'],
+    [/<p(?:\s+[^>]*)?>/giu, '<p style="margin:12px 0;font-size:15px;line-height:1.8;color:#2b2b2b;">'],
+    [/<blockquote(?:\s+[^>]*)?>/giu, `<blockquote style="margin:16px 0;padding:10px 14px;border-left:3px solid ${primary};background:${quoteBg};color:#555;border-radius:4px;">`],
+    [/<aside\b[^>]*>/giu, `<section style="margin:16px 0;padding:12px 14px;border-left:3px solid ${primary};background:${quoteBg};border-radius:6px;">`],
+    [/<\/aside>/giu, '</section>'],
+    [/<ul(?:\s+[^>]*)?>/giu, '<ul style="margin:12px 0;padding-left:22px;line-height:1.8;">'],
+    [/<ol(?:\s+[^>]*)?>/giu, '<ol style="margin:12px 0;padding-left:22px;line-height:1.8;">'],
+    [/<li(?:\s+[^>]*)?>/giu, '<li style="margin:5px 0;">'],
+    [/<code(?:\s+[^>]*)?>/giu, '<code style="font-family:Menlo,Monaco,Consolas,monospace;font-size:13.5px;background:#f3f4f6;color:#c7254e;padding:2px 5px;border-radius:4px;">'],
+    [/<table(?:\s+[^>]*)?>/giu, '<table style="border-collapse:collapse;width:100%;margin:16px 0;font-size:14px;">'],
+    [/<th(?:\s+[^>]*)?>/giu, '<th style="border:1px solid #d0d7de;background:#f6f8fa;padding:8px 10px;text-align:left;font-weight:600;">'],
+    [/<td(?:\s+[^>]*)?>/giu, '<td style="border:1px solid #d0d7de;padding:8px 10px;text-align:left;">'],
+    [/<hr(?:\s+[^>]*)?\/?>/giu, '<hr style="border:0;border-top:1px solid #e5e7eb;margin:22px 0;">'],
+    [/<img\b([^>]*)>/giu, '<img$1 style="max-width:100%;height:auto;border-radius:6px;display:block;margin:14px auto;">']
+  ];
+  for (const [pattern, replacement] of tagRules) {
+    html = html.replace(pattern, replacement);
+  }
+  html = html.replace(/\u0000CODEBLOCK_(\d+)\u0000/gu, (_m, idx) => codeBlocks[Number(idx)] || '');
+
+  const headerHTML = title && title.trim()
+    ? `<h1 style="font-size:22px;font-weight:700;color:#111;margin:0 0 18px;padding-bottom:10px;border-bottom:2px solid ${primary};line-height:1.4;">${escapeHTML(title.trim())}</h1>\n`
+    : '';
+  const refsHTML = externalLinks.length
+    ? `\n<section style="margin-top:26px;padding-top:14px;border-top:1px solid #e5e7eb;font-size:13px;color:#555;"><p style="font-weight:600;margin:0 0 8px;">参考链接</p><ol style="margin:0;padding-left:20px;line-height:1.7;">${externalLinks.map(u => `<li style="word-break:break-all;">${escapeHTML(u)}</li>`).join('')}</ol></section>`
+    : '';
+  const wrapped = `<section style="font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;font-size:15px;line-height:1.8;color:#2b2b2b;letter-spacing:0.4px;word-break:break-word;">${headerHTML}${html}${refsHTML}</section>`;
+  return {
+    html: wrapped,
+    plainText: body,
+    preset: target,
+    externalLinksCount: externalLinks.length
+  };
 }

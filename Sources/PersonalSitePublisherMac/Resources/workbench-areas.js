@@ -22,7 +22,8 @@ function ui(key) {
   }
   const terminal = () => workbenchIsNAS ? ui("NAS 容器终端") : ui("Linux 服务终端");
   return label.replaceAll('Mac menu bar', terminal)
-    .replaceAll('Mac 菜单栏', terminal).replaceAll('Mac', workbenchIsNAS ? 'NAS' : 'Linux');
+    .replaceAll('Mac 菜单栏', terminal)
+    .replace(/\bMac\b/g, workbenchIsNAS ? 'NAS' : 'Linux');
 }
 
 // Use only on the authored HTML shell, before any workspace content is inserted.
@@ -88,7 +89,7 @@ window.RepoPressAreas = (() => {
 
     const checkpointPrefix = 'repopress.area-recovery.';
     const memoryCheckpoints = new Map();
-    let leaving, beforeLeave, editDialog;
+    let leaveCallbacks = [], beforeLeave, editDialog;
     let protectedRecovery = false;
 
     function clearRecovery() {
@@ -157,16 +158,24 @@ window.RepoPressAreas = (() => {
       }
     }
 
+    function runLeaveCallbacks() {
+      const callbacks = leaveCallbacks;
+      leaveCallbacks = [];
+      for (const fn of callbacks) {
+        try { fn(); } catch {}
+      }
+    }
+
     function resetMount() {
+      runLeaveCallbacks();
       editDialog?.close();
       editDialog = null;
-      leaving = beforeLeave = null;
+      beforeLeave = null;
       protectedRecovery = false;
     }
 
     function recordPosition() {
       if (active === 'writing') return;
-      leaving?.();
       saveState(active, 'scroll', {panel:panel.scrollTop, page:window.scrollY});
     }
     function render() {
@@ -258,7 +267,7 @@ window.RepoPressAreas = (() => {
         saveCheckpoint: (key, value) => saveCheckpoint(checkpointKey(key), value),
         read: key => readState(name, key),
         save(key, value) { if (isCurrent()) saveState(name, key, value); },
-        onLeave(fn) { if (isCurrent()) leaving = fn; },
+        onLeave(fn) { if (isCurrent() && typeof fn === 'function') leaveCallbacks.push(fn); },
         notice(message) { if (isCurrent()) notice(message); },
         setDirty(value) { if (isCurrent()) dirty = Boolean(value); },
         showDetail() {
@@ -392,5 +401,334 @@ window.RepoPressAreas = (() => {
     if (file.size > 6 * 1024 * 1024) return '';
     return /\.(png|jpe?g|webp|heic|heif)$/i.test(name) || (allowSVG && /\.svg$/i.test(name)) ? name : '';
   }
-  return { imageUploadName, register, connect, refreshAreas: options => window.workbenchAreas.refreshAreas(options) };
+
+  function fileToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || '').split(',')[1] || '');
+      reader.onerror = () => reject(new Error(ui("无法读取所选图片。")));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  async function decodeImageForCanvas(file) {
+    if (typeof createImageBitmap === 'function') {
+      try {
+        const bitmap = await createImageBitmap(file);
+        return { source: bitmap, width: bitmap.width, height: bitmap.height, cleanup: () => bitmap.close?.() };
+      } catch {}
+    }
+    if (typeof Image === 'function' && typeof URL?.createObjectURL === 'function') {
+      const objectURL = URL.createObjectURL(file);
+      try {
+        const img = await new Promise((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error('decode failed'));
+          el.src = objectURL;
+        });
+        return { source: img, width: img.naturalWidth || img.width, height: img.naturalHeight || img.height, cleanup: () => URL.revokeObjectURL(objectURL) };
+      } catch {
+        URL.revokeObjectURL(objectURL);
+      }
+    }
+    return null;
+  }
+
+  async function prepareImageUpload(file, { maxBytes = 6 * 1024 * 1024, allowSVG = false, convertHEIC = false, maxDimension = 2800 } = {}) {
+    if (!file) return null;
+    const suffix = {
+      'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp',
+      'image/heic': 'heic', 'image/heif': 'heif', 'image/svg+xml': 'svg'
+    }[file.type];
+    const rawName = file.name || (suffix ? 'pasted-image.' + suffix : '');
+    const isSVG = /\.svg$/i.test(rawName) || file.type === 'image/svg+xml';
+    if (isSVG) {
+      if (!allowSVG || file.size > maxBytes) return null;
+      return { file, name: rawName || 'image.svg', mimeType: 'image/svg+xml', compressed: false, originalSize: file.size, size: file.size };
+    }
+    const isRaster = /\.(png|jpe?g|webp|heic|heif)$/i.test(rawName) || /^image\/(png|jpeg|webp|heic|heif)$/i.test(file.type || '');
+    if (!isRaster) return null;
+    const isHEIC = /\.(heic|heif)$/i.test(rawName) || /^image\/hei[cf]$/i.test(file.type || '');
+    if (file.size <= maxBytes && !(convertHEIC && isHEIC)) {
+      return { file, name: rawName, mimeType: file.type || 'image/jpeg', compressed: false, originalSize: file.size, size: file.size };
+    }
+    // Client-side resize & JPEG compression fallback for oversized mobile photos or HEIC->JPEG for AI
+    if (typeof document === 'undefined') return null;
+    const decoded = await decodeImageForCanvas(file);
+    if (!decoded || !decoded.width || !decoded.height) return null;
+    try {
+      let scale = Math.min(1, maxDimension / Math.max(decoded.width, decoded.height));
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      const toBlob = quality => new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        canvas.width = Math.max(1, Math.round(decoded.width * scale));
+        canvas.height = Math.max(1, Math.round(decoded.height * scale));
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(decoded.source, 0, 0, canvas.width, canvas.height);
+        for (const quality of [0.88, 0.78, 0.68, 0.56, 0.45]) {
+          const blob = await toBlob(quality);
+          if (blob && blob.size > 0 && blob.size <= maxBytes) {
+            const baseName = (rawName || 'photo').replace(/\.[a-z0-9]+$/i, '');
+            return {
+              file: blob,
+              name: baseName + '.jpg',
+              mimeType: 'image/jpeg',
+              compressed: true,
+              originalSize: file.size,
+              size: blob.size
+            };
+          }
+        }
+        scale *= 0.72;
+      }
+      return null;
+    } finally {
+      decoded.cleanup();
+    }
+  }
+
+  function createOfflineReaderStore({ storage = (typeof localStorage !== 'undefined' ? localStorage : null), indexedDBImpl = (typeof indexedDB !== 'undefined' ? indexedDB : null) } = {}) {
+    const DB_NAME = 'repopress-offline-reader-v1';
+    const STORE_NAME = 'docs';
+    const QUEUE_KEY = 'repopress.offline.readingActions';
+    const MAX_DOCS = 80;
+    const memoryDocs = new Map();
+    let dbPromise = null;
+
+    function openDB() {
+      if (!indexedDBImpl) return Promise.resolve(null);
+      if (dbPromise) return dbPromise;
+      dbPromise = new Promise(resolve => {
+        try {
+          const req = indexedDBImpl.open(DB_NAME, 1);
+          req.onupgradeneeded = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(STORE_NAME)) {
+              db.createObjectStore(STORE_NAME, { keyPath: 'key' });
+            }
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => resolve(null);
+        } catch {
+          resolve(null);
+        }
+      });
+      return dbPromise;
+    }
+
+    function sanitizeDoc(area, doc) {
+      if (!doc || typeof doc !== 'object' || !doc.id) return null;
+      return {
+        key: area + ':' + doc.id,
+        area,
+        id: String(doc.id),
+        title: String(doc.title || '').slice(0, 400),
+        summary: String(doc.summary || '').slice(0, 2000),
+        body: String(doc.body || '').slice(0, 400_000),
+        html: typeof doc.html === 'string' ? doc.html.slice(0, 400_000) : '',
+        author: String(doc.author || ''),
+        feedID: String(doc.feedID || ''),
+        feedTitle: String(doc.feedTitle || ''),
+        folderID: String(doc.folderID || ''),
+        folderPath: String(doc.folderPath || ''),
+        kind: String(doc.kind || ''),
+        date: String(doc.date || doc.publishedAt || ''),
+        publishedAt: String(doc.publishedAt || doc.date || ''),
+        updatedAt: String(doc.updatedAt || ''),
+        tags: Array.isArray(doc.tags) ? doc.tags.slice(0, 32).map(String) : [],
+        read: Boolean(doc.read),
+        starred: Boolean(doc.starred),
+        url: typeof doc.url === 'string' ? doc.url : '',
+        audio: Array.isArray(doc.audio) ? doc.audio.slice(0, 4).map(String) : [],
+        annotations: Array.isArray(doc.annotations) ? doc.annotations.slice(0, 100) : [],
+        cachedAt: Date.now(),
+        offlineCached: true
+      };
+    }
+
+    async function readAllRaw() {
+      const db = await openDB();
+      if (!db) return [...memoryDocs.values()];
+      return new Promise(resolve => {
+        try {
+          const tx = db.transaction(STORE_NAME, 'readonly');
+          const req = tx.objectStore(STORE_NAME).getAll();
+          req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+          req.onerror = () => resolve([...memoryDocs.values()]);
+        } catch {
+          resolve([...memoryDocs.values()]);
+        }
+      });
+    }
+
+    async function put(area, doc) {
+      const entry = sanitizeDoc(area, doc);
+      if (!entry) return null;
+      memoryDocs.set(entry.key, entry);
+      const db = await openDB();
+      if (db) {
+        await new Promise(resolve => {
+          try {
+            const tx = db.transaction(STORE_NAME, 'readwrite');
+            tx.objectStore(STORE_NAME).put(entry);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => resolve();
+          } catch { resolve(); }
+        });
+      }
+      const all = await readAllRaw();
+      if (all.length > MAX_DOCS) {
+        all.sort((a, b) => (a.cachedAt || 0) - (b.cachedAt || 0));
+        const evict = all.slice(0, all.length - MAX_DOCS);
+        for (const item of evict) memoryDocs.delete(item.key);
+        if (db) {
+          await new Promise(resolve => {
+            try {
+              const tx = db.transaction(STORE_NAME, 'readwrite');
+              const store = tx.objectStore(STORE_NAME);
+              for (const item of evict) store.delete(item.key);
+              tx.oncomplete = () => resolve();
+              tx.onerror = () => resolve();
+            } catch { resolve(); }
+          });
+        }
+      }
+      return entry;
+    }
+
+    async function get(area, id) {
+      const key = area + ':' + id;
+      const db = await openDB();
+      if (!db) return memoryDocs.get(key) || null;
+      return new Promise(resolve => {
+        try {
+          const tx = db.transaction(STORE_NAME, 'readonly');
+          const req = tx.objectStore(STORE_NAME).get(key);
+          req.onsuccess = () => resolve(req.result || memoryDocs.get(key) || null);
+          req.onerror = () => resolve(memoryDocs.get(key) || null);
+        } catch {
+          resolve(memoryDocs.get(key) || null);
+        }
+      });
+    }
+
+    async function list(area, { query = '' } = {}) {
+      const q = String(query || '').trim().toLowerCase();
+      const all = await readAllRaw();
+      return all
+        .filter(item => item && item.area === area && (!q ||
+          (item.title || '').toLowerCase().includes(q) ||
+          (item.summary || '').toLowerCase().includes(q) ||
+          (item.body || '').toLowerCase().includes(q)))
+        .sort((a, b) => (b.cachedAt || 0) - (a.cachedAt || 0));
+    }
+
+    async function count(area) {
+      const items = await list(area);
+      return items.length;
+    }
+
+    async function clearArea(area) {
+      for (const [k, v] of memoryDocs) {
+        if (!area || v.area === area) memoryDocs.delete(k);
+      }
+      const db = await openDB();
+      if (db) {
+        const all = await readAllRaw();
+        await new Promise(resolve => {
+          try {
+            const tx = db.transaction(STORE_NAME, 'readwrite');
+            const store = tx.objectStore(STORE_NAME);
+            if (!area) store.clear();
+            else {
+              for (const item of all) if (item.area === area) store.delete(item.key);
+            }
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => resolve();
+          } catch { resolve(); }
+        });
+      }
+    }
+
+    function readQueue() {
+      try {
+        const raw = storage?.getItem(QUEUE_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      } catch { return []; }
+    }
+
+    function writeQueue(items) {
+      try {
+        if (!storage) return;
+        if (!items.length) storage.removeItem(QUEUE_KEY);
+        else storage.setItem(QUEUE_KEY, JSON.stringify(items.slice(-200)));
+      } catch {}
+    }
+
+    async function queueReadingState(id, patch) {
+      const listNow = readQueue().filter(x => x && x.id !== id);
+      const prev = readQueue().find(x => x && x.id === id) || {};
+      const merged = {
+        id: String(id),
+        ...(typeof patch.read === 'boolean' ? { read: patch.read } : (typeof prev.read === 'boolean' ? { read: prev.read } : {})),
+        ...(typeof patch.starred === 'boolean' ? { starred: patch.starred } : (typeof prev.starred === 'boolean' ? { starred: prev.starred } : {})),
+        queuedAt: Date.now()
+      };
+      listNow.push(merged);
+      writeQueue(listNow);
+      const cached = await get('reading', id);
+      if (cached) {
+        if (typeof merged.read === 'boolean') cached.read = merged.read;
+        if (typeof merged.starred === 'boolean') cached.starred = merged.starred;
+        await put('reading', cached);
+      }
+      return merged;
+    }
+
+    async function flushReadingStates(applyFn) {
+      const pending = readQueue();
+      if (!pending.length || typeof applyFn !== 'function') return { flushed: 0, remaining: pending.length };
+      const remaining = [];
+      let flushed = 0;
+      for (const item of pending) {
+        try {
+          await applyFn({
+            id: item.id,
+            ...(typeof item.read === 'boolean' ? { read: item.read } : {}),
+            ...(typeof item.starred === 'boolean' ? { starred: item.starred } : {})
+          });
+          flushed += 1;
+        } catch (err) {
+          if (err && typeof err.status === 'number' && err.status >= 400 && err.status < 500) {
+            continue;
+          }
+          remaining.push(item);
+        }
+      }
+      writeQueue(remaining);
+      return { flushed, remaining: remaining.length };
+    }
+
+    async function clearAll() {
+      await clearArea('');
+      writeQueue([]);
+    }
+
+    return { put, get, list, count, clearArea, clearAll, queueReadingState, pendingReadingStates: readQueue, flushReadingStates };
+  }
+
+  const offlineReader = createOfflineReaderStore();
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('workbench-disconnect', () => { void offlineReader.clearAll(); });
+  }
+
+  return {
+    imageUploadName, prepareImageUpload, fileToBase64,
+    offlineReader, createOfflineReaderStore,
+    register, connect, refreshAreas: options => window.workbenchAreas.refreshAreas(options)
+  };
 })();

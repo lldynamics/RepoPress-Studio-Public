@@ -20,7 +20,7 @@ struct ArticleStatePicker: View {
     VStack(alignment: .leading, spacing: 6) {
       HStack {
         Text("状态")
-          .font(.workbenchMetadata)
+          .font(.workbenchBody)
           .foregroundStyle(.workbenchSecondary)
         Spacer()
         Picker("状态", selection: stateBinding) {
@@ -37,12 +37,9 @@ struct ArticleStatePicker: View {
         .accessibilityLabel("文章状态")
         .accessibilityValue(draft.articleState.workbenchLocalizedDisplayName)
         .accessibilityIdentifier("article-state-picker")
+        .accessibilityHint(stateDescription)
+        .help(stateDescription)
       }
-
-      Text(stateDescription)
-        .font(.workbenchMetadata)
-        .foregroundStyle(.workbenchSecondary)
-        .fixedSize(horizontal: false, vertical: true)
 
       if draft.isGeneralDraft {
         Button("移入当前站点…") {

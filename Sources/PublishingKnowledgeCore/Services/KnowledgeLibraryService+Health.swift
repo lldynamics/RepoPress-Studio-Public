@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 import PublishingCoreSupport
 
 extension KnowledgeLibraryService {
@@ -360,5 +361,145 @@ extension KnowledgeLibraryService {
       }
     }
     return removedCount
+  }
+}
+
+/// A preview always belongs to exactly one local revision. Only newly recognized
+/// pages are shown to the user, while the candidate retains all existing pages.
+public struct KnowledgePDFRepairPreview: Sendable {
+  public let refresh: KnowledgeSourceRefreshPreview
+  public let recovered: [KnowledgeExtractedSection]
+  public let stillMissing: [Int]
+}
+
+extension KnowledgeLibraryService {
+  private struct PDFRepairSource {
+    let document: KnowledgeDocument
+    let revision: KnowledgeDocumentRevision
+    let original: Data
+    let text: String
+    let sections: [Int: KnowledgeExtractedSection]
+    let missing: [Int]
+  }
+
+  func missingPDFPages(documentID: UUID, revisionID: UUID) throws -> [Int] {
+    try pdfRepairSource(documentID: documentID, revisionID: revisionID).missing
+  }
+
+  func pdfRepairPreview(
+    documentID: UUID, revisionID: UUID, pages: Set<Int>,
+    extractor: KnowledgeContentExtractionService? = nil,
+    execution: KnowledgeImportExecution? = nil
+  ) throws -> KnowledgePDFRepairPreview {
+    let source = try pdfRepairSource(documentID: documentID, revisionID: revisionID)
+    let document = source.document
+    let revision = source.revision
+    let options = KnowledgeImportOptions()
+    guard !pages.isEmpty, pages.count <= options.maximumPDFOCRPageCount,
+      pages.isSubset(of: source.missing)
+    else { throw KnowledgeLibraryError.sourceRefreshUnavailable }
+    let extraction = try (extractor ?? contentExtractionService).extractPDF(
+      data: source.original, sourceName: document.sourceName, options: options,
+      execution: execution, pageNumbers: pages)
+    try Task.checkCancellation()
+    var merged = source.sections
+    for section in extraction.sections {
+      guard let locator = section.locator, let page = Self.pdfPageNumber(locator),
+        pages.contains(page), merged[page] == nil
+      else { throw KnowledgeLibraryError.sourceRefreshUnavailable }
+      merged[page] = section
+    }
+    let sections = merged.keys.sorted().compactMap { merged[$0] }
+    guard sections.reduce(0, { $0 + $1.text.utf8.count }) <= 16 * 1024 * 1024 else {
+      throw KnowledgeLibraryError.sourceLimitExceeded(document.sourceName)
+    }
+    let text = normalizedText(from: sections)
+    var candidate = KnowledgeImportCandidate(
+      existingDocumentID: documentID, expectedCurrentRevisionID: revisionID,
+      disposition: extraction.sections.isEmpty ? .duplicate : .update, kind: .pdf,
+      title: document.title, authors: document.authors, language: document.language,
+      summary: document.summary, tags: document.tags, sourceURL: document.sourceURL,
+      sourceName: document.sourceName, sourceModifiedAt: revision.sourceModifiedAt,
+      originalFilenameExtension: "pdf", originalData: source.original,
+      originalContentHash: revision.originalContentHash, normalizedText: text,
+      normalizedContentHash: KnowledgeChunkingService.contentHash(for: text),
+      sections: sections, warnings: extraction.warnings)
+    candidate.preservesPDFMetadata = true
+    let refresh = KnowledgeSourceRefreshPreview(
+      documentID: documentID, currentRevision: revision,
+      importPreview: KnowledgeImportPreview(
+        sourceName: document.sourceName, candidates: [candidate], warnings: extraction.warnings),
+      difference: revisionDifferenceService.difference(previousText: source.text, currentText: text)
+    )
+    return KnowledgePDFRepairPreview(
+      refresh: refresh, recovered: extraction.sections,
+      stillMissing: pages.filter { merged[$0] == nil }.sorted())
+  }
+
+  private func pdfRepairSource(documentID: UUID, revisionID: UUID) throws -> PDFRepairSource {
+    try Task.checkCancellation()
+    let database = try database()
+    guard let document = try database.document(id: documentID),
+      document.kind == .pdf, !document.isArchived, document.currentRevisionID == revisionID,
+      let revision = try database.revision(id: revisionID), revision.documentID == documentID,
+      let reference = revision.originalStorageReference,
+      let url = safeStorageFileURL(for: reference)
+    else { throw KnowledgeLibraryError.sourceRefreshUnavailable }
+    let data = try BoundedFileReader.data(
+      at: url, maximumByteCount: KnowledgeLibraryFileReadLimits.binaryDocumentByteCount)
+    let text = try normalizedText(revisionID: revisionID)
+    guard KnowledgeChunkingService.contentHash(for: data) == revision.originalContentHash,
+      KnowledgeChunkingService.contentHash(for: text) == revision.normalizedContentHash,
+      let pdf = PDFDocument(data: data), (1...2000).contains(pdf.pageCount)
+    else { throw KnowledgeLibraryError.unreadableSource(document.sourceName) }
+
+    // Chunks overlap. Recover exact page text from the normalized artifact and
+    // verify every boundary against the stored locator order before merging.
+    let locators = try database.indexedPageLocators(documentID: documentID, revisionID: revisionID)
+    let sections = try Self.pdfSections(text: text, locators: locators, pageCount: pdf.pageCount)
+    return PDFRepairSource(
+      document: document, revision: revision, original: data, text: text, sections: sections,
+      missing: (1...pdf.pageCount).filter { sections[$0] == nil })
+  }
+
+  private static func pdfPageNumber(_ locator: String) -> Int? {
+    guard let number = Int(locator.split(separator: " ").dropFirst().first ?? ""),
+      locator == "第 \(number) 页" || locator == "第 \(number) 页（OCR）"
+    else { return nil }
+    return number
+  }
+
+  static func pdfSections(
+    text: String, locators: [String], pageCount: Int
+  ) throws -> [Int: KnowledgeExtractedSection] {
+    let unavailable = KnowledgeLibraryError.sourceRefreshUnavailable
+    guard !locators.isEmpty, locators.count <= pageCount else { throw unavailable }
+    let boundary = try NSRegularExpression(
+      pattern: #"(?m)^\[第 [0-9]{1,4} 页(?:（OCR）)?\]$"#)
+    var ranges: [NSRange] = []
+    boundary.enumerateMatches(in: text, range: NSRange(text.startIndex..., in: text)) {
+      match, _, stop in
+      if let match { ranges.append(match.range) }
+      if ranges.count > locators.count { stop.pointee = true }
+    }
+    guard ranges.count == locators.count, ranges.first?.location == 0 else { throw unavailable }
+    let original = text as NSString
+    var last = 0
+    var sections: [Int: KnowledgeExtractedSection] = [:]
+    for (index, locator) in locators.enumerated() {
+      try Task.checkCancellation()
+      let marker = ranges[index]
+      guard let number = pdfPageNumber(locator), number > last, number <= pageCount,
+        original.substring(with: marker) == "[\(locator)]"
+      else { throw unavailable }
+      let start = NSMaxRange(marker)
+      let end = index + 1 < ranges.count ? ranges[index + 1].location : original.length
+      let body = original.substring(with: NSRange(location: start, length: end - start))
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !body.isEmpty else { throw unavailable }
+      sections[number] = KnowledgeExtractedSection(locator: locator, text: body)
+      last = number
+    }
+    return sections
   }
 }

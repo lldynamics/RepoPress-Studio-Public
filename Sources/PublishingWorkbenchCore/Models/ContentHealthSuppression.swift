@@ -24,6 +24,9 @@ public struct SEOArticleSocialImagePreference: Codable, Hashable, Identifiable, 
 /// Only optional editorial findings enter this allowlist. Unknown rules fail closed.
 public enum ContentHealthRuleID: String, Codable, CaseIterable, Sendable {
   case shortBody = "content.body.short"
+  case editorialMarker = "content.body.editorial-marker"
+  case duplicateParagraph = "content.body.duplicate-paragraph"
+  case mergeConflict = "content.body.merge-conflict"
   case draftFlag = "content.publication.draft"
   case futureDate = "content.date.future"
   case slugFormat = "content.slug.format"
@@ -165,7 +168,8 @@ extension PreflightIssue {
     // Check fields and categories too: a rule identifier alone must never opt a
     // repository, path, security, or future unknown finding into suppression.
     switch rule {
-    case .shortBody, .unregisteredBodyImage, .brokenInternalLink, .unreachableExternalLink:
+    case .shortBody, .editorialMarker, .duplicateParagraph, .mergeConflict, .unregisteredBodyImage,
+      .brokenInternalLink, .unreachableExternalLink:
       guard structuredField == .body else { return false }
     case .draftFlag:
       guard structuredField == .draft else { return false }

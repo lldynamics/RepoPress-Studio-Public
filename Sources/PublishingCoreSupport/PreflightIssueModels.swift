@@ -81,6 +81,8 @@ public struct PreflightIssue: Identifiable, Codable, Hashable, Sendable {
   public var code: PreflightIssueCode?
   public var ruleID: String?
   public var fingerprintContext: String?
+  /// UTF-16 range in the inspected Markdown. Only current results may navigate here.
+  public var bodyRange: NSRange?
 
   public init(
     id: UUID = UUID(),
@@ -92,7 +94,8 @@ public struct PreflightIssue: Identifiable, Codable, Hashable, Sendable {
     relatedValue: String? = nil,
     code: PreflightIssueCode? = nil,
     ruleID: String? = nil,
-    fingerprintContext: String? = nil
+    fingerprintContext: String? = nil,
+    bodyRange: NSRange? = nil
   ) {
     self.id = id
     self.severity = severity
@@ -104,6 +107,7 @@ public struct PreflightIssue: Identifiable, Codable, Hashable, Sendable {
     self.code = code
     self.ruleID = ruleID
     self.fingerprintContext = fingerprintContext
+    self.bodyRange = bodyRange
   }
 }
 

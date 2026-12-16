@@ -64,10 +64,16 @@ final class RPWorkspaceExchangeCodecTests: XCTestCase {
   }
 
   func testGoldenFixturesV1V2V3DecodeAndReencodeWithExactPayloadDigests() throws {
-    let expectations: [(name: String, version: Int, digest: String)] = [
-      ("portable-workspace-v1", 1, "58bb2856281f5f4fab30858bd7c451a34d8f8655809f3851741d9ec62e12f3d7"),
-      ("portable-workspace-v2", 2, "b3771e7dd2e14aeaffe2f86e3cee9f985d4213f9bc395463a2efe06660084297"),
-      ("portable-workspace-v3", 3, "8a15bb118697062895a0193dc720d903366e7ea7e4e4604a4a7648119a1288e0"),
+    struct Fixture {
+      let name: String
+      let version: Int
+      let digest: String
+    }
+
+    let expectations = [
+      Fixture(name: "portable-workspace-v1", version: 1, digest: "58bb2856281f5f4fab30858bd7c451a34d8f8655809f3851741d9ec62e12f3d7"),
+      Fixture(name: "portable-workspace-v2", version: 2, digest: "b3771e7dd2e14aeaffe2f86e3cee9f985d4213f9bc395463a2efe06660084297"),
+      Fixture(name: "portable-workspace-v3", version: 3, digest: "8a15bb118697062895a0193dc720d903366e7ea7e4e4604a4a7648119a1288e0"),
     ]
     for item in expectations {
       let package = try RPWorkspaceExchangeCodec.decode(fixtureData(item.name))
@@ -174,6 +180,16 @@ final class RPWorkspaceExchangeCodecTests: XCTestCase {
       bytes: bytes,
       sha256: validDigest
     )
+    let draftWithCover = makeDraft(attachments: [first], coverAttachmentID: first.id)
+    XCTAssertNoThrow(try RPWorkspaceExchangeCodec.encode(.init(profiles: [], drafts: [draftWithCover])))
+
+    var unknownRole = first
+    unknownRole.role = "unknown"
+    let invalidRoleDraft = makeDraft(attachments: [unknownRole])
+    XCTAssertThrowsError(try RPWorkspaceExchangeCodec.encode(.init(profiles: [], drafts: [invalidRoleDraft]))) { error in
+      XCTAssertEqual(error as? RPWorkspaceExchangeCodecError, .invalidFormat)
+    }
+
     let duplicatePath = RPWorkspaceExchangeAttachment(
       id: UUID(),
       originalFilename: "b.png",

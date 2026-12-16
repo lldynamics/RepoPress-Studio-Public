@@ -160,7 +160,7 @@ final class WorkbenchPersistenceStore: ObservableObject {
   @Published private(set) var successfulSaveSequence: UInt64 = 0
   @Published var status = "尚未保存"
 
-  private var autosaveTask: Task<Void, Never>?
+  private let autosave = WorkbenchSaveDebouncer(idle: .milliseconds(750), maximumWait: .seconds(5))
   private var activeBackgroundSave: WorkbenchBackgroundSaveRequest?
   private var pendingBackgroundSave: WorkbenchBackgroundSaveRequest?
   private let revisionState = WorkbenchPersistenceRevisionState()
@@ -192,8 +192,7 @@ final class WorkbenchPersistenceStore: ObservableObject {
   }
 
   func protectWritesForUnrecoverableSnapshot(message: String) {
-    autosaveTask?.cancel()
-    autosaveTask = nil
+    autosave.cancel()
     advanceRevision()
     isRecoveryWriteProtected = true
     recoveryMessage = message
@@ -263,24 +262,21 @@ final class WorkbenchPersistenceStore: ObservableObject {
   }
 
   func saveImmediately(snapshot: WorkbenchSnapshot) {
-    autosaveTask?.cancel()
-    autosaveTask = nil
+    autosave.cancel()
     markUnsavedChanges()
     guard !isRecoveryWriteProtected else { return }
     saveInBackground(snapshot: snapshot)
   }
 
   func saveImmediately(input: WorkbenchPersistenceSnapshotInput) {
-    autosaveTask?.cancel()
-    autosaveTask = nil
+    autosave.cancel()
     markUnsavedChanges()
     guard !isRecoveryWriteProtected else { return }
     saveInBackground(input: input)
   }
 
   func flush(snapshot: WorkbenchSnapshot) -> Bool {
-    autosaveTask?.cancel()
-    autosaveTask = nil
+    autosave.cancel()
     advanceRevision()
     if isRecoveryWriteProtected {
       status = "恢复保护中：原始数据尚未被覆盖"
@@ -293,8 +289,7 @@ final class WorkbenchPersistenceStore: ObservableObject {
   }
 
   func flush(input: WorkbenchPersistenceSnapshotInput) -> Bool {
-    autosaveTask?.cancel()
-    autosaveTask = nil
+    autosave.cancel()
     advanceRevision()
     if isRecoveryWriteProtected {
       status = "恢复保护中：原始数据尚未被覆盖"
@@ -326,25 +321,13 @@ final class WorkbenchPersistenceStore: ObservableObject {
   }
 
   func scheduleAutosave(snapshot: @escaping @MainActor () -> WorkbenchSnapshot?) {
-    autosaveTask?.cancel()
     markUnsavedChanges()
-    guard !isRecoveryWriteProtected else { return }
-    autosaveTask = Task { [weak self] in
-      do {
-        try await Task.sleep(nanoseconds: 750_000_000)
-      } catch {
-        return
-      }
-      guard !Task.isCancelled, let self else { return }
-      self.autosaveTask = nil
-      guard let snapshot = snapshot() else { return }
-      self.saveInBackground(snapshot: snapshot)
-    }
+    enqueueAutosave { snapshot().map(WorkbenchBackgroundSavePayload.snapshot) }
   }
 
   func scheduleAutosave(input: @escaping @MainActor () -> WorkbenchPersistenceSnapshotInput?) {
     markUnsavedChanges()
-    enqueueAutosave(input: input)
+    enqueueAutosave { input().map(WorkbenchBackgroundSavePayload.input) }
   }
 
   /// A rejected staged write superseded any pending snapshot. Requeue the live
@@ -353,23 +336,16 @@ final class WorkbenchPersistenceStore: ObservableObject {
     input: @escaping @MainActor () -> WorkbenchPersistenceSnapshotInput?
   ) {
     guard hasUnsavedChanges else { return }
-    enqueueAutosave(input: input)
+    enqueueAutosave { input().map(WorkbenchBackgroundSavePayload.input) }
   }
 
-  private func enqueueAutosave(input: @escaping @MainActor () -> WorkbenchPersistenceSnapshotInput?)
-  {
-    autosaveTask?.cancel()
+  private func enqueueAutosave(
+    _ payload: @escaping @MainActor () -> WorkbenchBackgroundSavePayload?
+  ) {
     guard !isRecoveryWriteProtected else { return }
-    autosaveTask = Task { [weak self] in
-      do {
-        try await Task.sleep(nanoseconds: 750_000_000)
-      } catch {
-        return
-      }
-      guard !Task.isCancelled, let self else { return }
-      self.autosaveTask = nil
-      guard let input = input() else { return }
-      self.saveInBackground(input: input)
+    autosave.schedule { [weak self] in
+      guard let self, !self.isRecoveryWriteProtected, let current = payload() else { return }
+      self.enqueueBackgroundSave(current)
     }
   }
 
@@ -400,8 +376,7 @@ final class WorkbenchPersistenceStore: ObservableObject {
   }
 
   func waitForPendingSave() async {
-    let pendingAutosave = autosaveTask
-    await pendingAutosave?.value
+    await autosave.wait()
     await waitForCurrentBackgroundSave()
   }
 

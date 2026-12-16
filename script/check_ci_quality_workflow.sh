@@ -74,8 +74,23 @@ fi
 if grep -F 'DEVELOPER_DIR:' "$SHARED_SWIFT_WORKFLOW" | grep -Fv 'DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer' >/dev/null; then
   fail "shared Swift Core workflow contains a different DEVELOPER_DIR"
 fi
-grep -Fq "uses: $CHECKOUT_ACTION" "$SHARED_SWIFT_WORKFLOW" \
-  || fail "shared Swift Core workflow must pin actions/checkout to the approved commit"
+grep -Fq 'ShareExtension/**' "$TOOLING_WORKFLOW" \
+  || fail "release-tooling workflow must trigger on ShareExtension changes"
+grep -Fq 'ShortcutExtension/**' "$TOOLING_WORKFLOW" \
+  || fail "release-tooling workflow must trigger on ShortcutExtension changes"
+for shared_workflow in \
+  "$ROOT_DIR/.github/workflows/shared-contracts.yml" \
+  "$ROOT_DIR/.github/workflows/shared-dotnet-core.yml" \
+  "$SHARED_SWIFT_WORKFLOW"; do
+  [[ -f "$shared_workflow" ]] || fail "missing shared workflow: $(basename "$shared_workflow")"
+  grep -Eq '^concurrency:' "$shared_workflow" \
+    || fail "$(basename "$shared_workflow") must declare a concurrency group"
+  grep -Fq "uses: $CHECKOUT_ACTION" "$shared_workflow" \
+    || fail "$(basename "$shared_workflow") must pin actions/checkout to the approved commit"
+  if grep -Eq 'runs-on:[[:space:]]*(ubuntu|windows)-latest|-[[:space:]]*(ubuntu|windows)-latest' "$shared_workflow"; then
+    fail "$(basename "$shared_workflow") must pin runner versions instead of floating *-latest labels"
+  fi
+done
 if grep -Fq 'safari-web-extension-packager' "$WORKFLOW" \
   || grep -Fq 'safari-web-extension-packager' "$TOOLING_WORKFLOW"; then
   fail "CI still requires the removed Safari extension packager"
@@ -443,12 +458,17 @@ grep -Fq 'GITHUB_STEP_SUMMARY' "$TOOLING_WORKFLOW" \
 if grep -Fq 'brew install ripgrep' "$PUBLIC_QUALITY_WORKFLOW"; then
   fail "public quality workflow must not depend on Homebrew ripgrep installation"
 fi
+grep -Fq -- '--check browser-workbench' <<<"$quick_lane_body" \
+  || fail "quality-quick on macOS must run --check browser-workbench to cover Darwin native modules"
+grep -Fq -- '--check browser-workbench' <<<"$(sed -n '/^  build-and-test:/,$p' "$PUBLIC_QUALITY_WORKFLOW")" \
+  || fail "public macOS build-and-test job must run --check browser-workbench to cover Darwin native modules"
 for public_check in \
   ui-product-contract \
   accessibility-static \
   repository-source-boundary \
   build-version \
-  shared-repopress-source-lock; do
+  shared-repopress-source-lock \
+  signing-identity-consistency; do
   grep -Fq -- "--check $public_check" "$PUBLIC_QUALITY_WORKFLOW" \
     || fail "public quality workflow must run --check $public_check"
 done

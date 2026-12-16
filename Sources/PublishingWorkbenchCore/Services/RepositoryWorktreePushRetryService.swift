@@ -131,12 +131,8 @@ public struct RepositoryWorktreePushRetryService: Sendable {
           ?? CoreL10n.text("推送未完成，请检查网络或仓库权限后重试。")
       )
     }
-    let remoteAfterPush = try requiredRemoteSHA(branch: snapshot.branch, root: rootURL)
-    guard remoteAfterPush.caseInsensitiveCompare(snapshot.localHeadSHA) == .orderedSame else {
-      throw RepositoryWorktreePublishError.commitSucceededButPushFailed(
-        commitSHA: snapshot.localHeadSHA,
-        message: "推送完成后远端分支又发生变化，未将其误报为精确推送成功。"
-      )
+    let remoteAfterPush = try Self.verifiedRemoteAfterPush(commitSHA: snapshot.localHeadSHA) {
+      try requiredRemoteSHA(branch: snapshot.branch, root: rootURL)
     }
     return RepositoryWorktreePublishResult(
       commitSHA: snapshot.localHeadSHA,
@@ -145,6 +141,25 @@ public struct RepositoryWorktreePushRetryService: Sendable {
       remoteCommitSHA: remoteAfterPush,
       committedPaths: snapshot.paths
     )
+  }
+
+  /// A failed read after a successful push command cannot establish whether
+  /// the commit arrived. Keep the original commit available for verification.
+  static func verifiedRemoteAfterPush(
+    commitSHA: String, readRemote: () throws -> String
+  ) throws -> String {
+    let remote: String
+    do {
+      remote = try readRemote()
+    } catch {
+      throw RepositoryWorktreePublishError.commitSucceededButPushFailed(
+        commitSHA: commitSHA, message: CoreL10n.text("待核对远端"))
+    }
+    guard remote.caseInsensitiveCompare(commitSHA) == .orderedSame else {
+      throw RepositoryWorktreePublishError.commitSucceededButPushFailed(
+        commitSHA: commitSHA, message: "推送完成后远端分支又发生变化，未将其误报为精确推送成功。")
+    }
+    return remote
   }
 
   func inspect(profile: SiteProfile) throws -> RepositoryWorktreePushRetrySnapshot {

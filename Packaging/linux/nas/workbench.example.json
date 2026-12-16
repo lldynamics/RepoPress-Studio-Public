@@ -3,6 +3,11 @@
   "edition": "nas",
   "dataDir": "/data",
   "readingRefreshMinutes": 0,
+  "backupSchedule": {
+    "enabled": false,
+    "intervalHours": 24,
+    "maxRetained": 7
+  },
   "sites": [
     {
       "id": "1c98e115-b794-4df8-9980-a7af9088aa07",

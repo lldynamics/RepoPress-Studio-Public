@@ -4,13 +4,25 @@ import PublishingCoreSupport
 
 extension MacMarkdownTextView.Coordinator {
   func updateRepresentedText(_ text: String) -> Bool {
+    if compositionBaseBody != nil {
+      if MarkdownSourceEquality.matches(text, lastCommittedText)
+        || pendingTextBindingValue.map({ MarkdownSourceEquality.matches(text, $0) }) == true
+      {
+        return false
+      }
+      compositionBaseBody = nil
+    }
     if let pendingTextBindingValue {
-      if text == pendingTextBindingValue || text == lastCommittedText {
+      // During a typing burst SwiftUI usually echoes the committed binding.
+      // Check that shared value before comparing the entire AppKit snapshot.
+      if MarkdownSourceEquality.matches(text, lastCommittedText)
+        || MarkdownSourceEquality.matches(text, pendingTextBindingValue)
+      {
         return false
       }
       cancelPendingBindingWrites()
     }
-    guard representedText != text else { return false }
+    guard !MarkdownSourceEquality.matches(representedText, text) else { return false }
     representedText = text
     documentEnvelope.invalidate()
     lastCommittedText = text
@@ -109,7 +121,9 @@ extension MacMarkdownTextView.Coordinator {
         signpostState
       )
     }
-    let nextText = pendingTextBindingValue
+    // Only convert the surviving document of a burst. SwiftUI and the
+    // committed snapshot can then compare the same native UTF-8 storage.
+    let nextText = pendingTextBindingValue.map { Self.nativeEditorSnapshot($0) }
     let previousText = lastCommittedText
     let nextSelectedRange = pendingSelectedRangeBindingValue
     let nextFrontMatterSelection = pendingFrontMatterBindingValue
@@ -120,9 +134,9 @@ extension MacMarkdownTextView.Coordinator {
     bindingFlushTask = nil
 
     if let nextText {
-      representedText = nextText
+      if compositionBaseBody == nil { representedText = nextText }
       lastCommittedText = nextText
-      if text != nextText {
+      if !MarkdownSourceEquality.matches(text, nextText) {
         text = nextText
       }
     }
@@ -138,7 +152,11 @@ extension MacMarkdownTextView.Coordinator {
         isFrontMatterSelection = nextFrontMatterSelection
       }
     }
-    if notifyingDocumentCommit, let nextText, previousText != nextText {
+    // SwiftUI onChange uses canonical equivalence and will not deliver a
+    // normalization-only change. Forward that specific edit synchronously.
+    if let nextText, !MarkdownSourceEquality.matches(previousText, nextText),
+      notifyingDocumentCommit || previousText == nextText
+    {
       onDocumentTextCommitted?(previousText, nextText)
     }
   }

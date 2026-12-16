@@ -142,11 +142,17 @@ final class MarkdownInlineAttachmentOverlayView: NSView {
 
 @MainActor
 enum MarkdownInlineFormulaPresentation {
+  private static var cacheRetentionEnabled = true
   private static let cache: NSCache<NSString, NSAttributedString> = {
     let cache = NSCache<NSString, NSAttributedString>()
     cache.countLimit = 128
     return cache
   }()
+
+  static func setCacheRetentionEnabled(_ isEnabled: Bool) {
+    cacheRetentionEnabled = isEnabled
+    if !isEnabled { cache.removeAllObjects() }
+  }
 
   static func size(
     for formula: String,
@@ -200,7 +206,7 @@ enum MarkdownInlineFormulaPresentation {
       range: NSRange(location: 0, length: rendered.length)
     )
     let immutable = NSAttributedString(attributedString: rendered)
-    cache.setObject(immutable, forKey: cacheKey)
+    if cacheRetentionEnabled { cache.setObject(immutable, forKey: cacheKey) }
     return immutable
   }
 
@@ -439,6 +445,11 @@ actor MarkdownInlineAttachmentImageCache {
     if let cached = values[source.key] {
       touch(source.key)
       return cached.payload
+    }
+    // The editor only needs the current file revision, even if its new
+    // contents fail to decode or are too large to retain.
+    for stale in order.filter({ $0.path == source.key.path }) {
+      removeValue(for: stale)
     }
 
     decodeCount += 1

@@ -237,6 +237,206 @@ test('Writing module uses the embed bridge or delayed workbench owner for outlin
   }
 });
 
+test('Writing tabs keep pins first, deduplicate open articles and omit inaccessible rows', () => {
+  const rows = [{ id: 'one' }, { id: 'two' }, { id: 'three' }];
+  assert.deepEqual(Core.writingTabs(rows, ['two', 'hidden'], ['one', 'two', 'three', 'one'], 'one'),
+    ['two', 'one', 'three']);
+  assert.deepEqual(Core.writingTabs([], ['hidden'], ['hidden'], undefined), []);
+  assert.deepEqual(Core.writingTabs(rows, [], ['one'], 'new'), ['one', 'new']);
+});
+
+test('Writing tabs and filters share stash reads only during the current render', () => {
+  const source = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench.js'), 'utf8');
+  const functions = source.slice(source.indexOf('  function renderPins('), source.indexOf('  function comparisonEntry('))
+    + source.slice(source.indexOf('  function renderList('), source.indexOf('  function validateDoc('));
+  const reads = [], filtered = [];
+  const element = {
+    value: '', textContent: 'Current', querySelector: () => ({}), querySelectorAll: () => [],
+    setAttribute() {}, replaceChildren() {}
+  };
+  let tabs;
+  const context = {
+    articles: ['active', 'saved', 'empty', 'closed'].map(id => ({ id, title: id })),
+    article: { id: 'active' }, pins: ['saved'], openTabs: ['active', 'empty'], closedTabs: [],
+    currentSiteID: 'first', searchPending: false, searchError: '', changed: () => false,
+    $: () => element, ui: x => x, syncWritingFilterPills() {},
+    selectTab() {}, closeTabs() {}, togglePinID() {}, moveTab() {},
+    readStash(id) {
+      reads.push(id);
+      return id === 'saved' ? {title: context.currentSiteID, body: 'local'} : null;
+    },
+    UI: {renderWritingTabs(_, items) { tabs = items; }},
+    Core: {...Core, matchesWritingFilter(_, item, local, pinned) {
+      filtered.push([item.id, local?.title, pinned]);
+      return false;
+    }}
+  };
+  runInNewContext(functions, context);
+  for (const site of ['first', 'second']) {
+    context.currentSiteID = site;
+    reads.length = filtered.length = 0;
+    context.renderList();
+    assert.deepEqual(reads.sort(), ['closed', 'empty', 'saved']);
+    assert.equal(tabs.find(row => row.id === 'saved').title, site);
+    assert.equal(tabs.find(row => row.id === 'empty').dirty, false);
+    assert.deepEqual(filtered.find(row => row[0] === 'saved'), ['saved', site, true]);
+  }
+});
+
+test('Writing filters respect saved state, visible draft types and pending edits', () => {
+  const matches = Core.matchesWritingFilter;
+  const post = { siteDraft: false, articleState: 'published', isPrivate: false };
+  assert.equal(matches('published', post), true);
+  const pushed = { siteDraft: false, articleState: 'pushed', publicationStage: 'deployed' };
+  assert.equal(matches('pushed', pushed), true);
+  assert.equal(matches('published', pushed), false);
+  assert.equal(matches('pushed', post), false);
+  assert.equal(matches('pushed', pushed, { siteDraft: true }), false);
+  assert.equal(matches('published', { siteDraft: false }), false);
+  assert.equal(matches('published', post, { siteDraft: true }), false);
+  assert.equal(matches('ready', { ...post, articleState: 'ready' }), true);
+  assert.equal(matches('ready', post), false);
+  for (const scope of ['attention', 'pendingChanges', 'checkFailed']) {
+    assert.equal(matches(scope, post), false);
+    assert.equal(matches(scope, { ...post, reviewMatch: scope }), true);
+    assert.equal(matches(scope, { ...post, localDraft: true, reviewMatch: scope }), false);
+  }
+  assert.equal(matches('siteDraft', post, { siteDraft: true }), true);
+  const draft = { localDraft: true, siteDraft: true };
+  assert.equal(matches('siteDraft', draft), false);
+  assert.equal(matches('localOnly', draft), true);
+  assert.equal(matches('article', { ...post, localDraft: true }), false);
+  assert.equal(matches('private', post, { isPrivate: true }), true);
+  assert.equal(matches('unsaved', post, { title: 'new' }), true);
+  assert.equal(matches('unsaved', post, null), false);
+  assert.equal(matches('pinned', post, null, true), true);
+});
+
+test('Writing sort uses publication dates independently of modification dates and honors edits', () => {
+  const a = { item: { title: 'Alpha', updatedAt: '2026-03-15', date: '2026-03-01' }, local: { title: 'Zulu' } };
+  const b = { item: { title: 'Beta', updatedAt: '2026-03-04', date: '2026-03-03' } };
+  for (const [key, first] of Object.entries({
+    updatedDesc: a, updatedAsc: b, dateAsc: a, dateDesc: b, titleAsc: b, titleDesc: a
+  })) assert.equal([b, a].sort((x, y) => Core.compareWritingRows(x, y, key))[0], first, key);
+  a.local.date = '2026-04-01';
+  assert.ok(Core.compareWritingRows(a, b, 'dateAsc') > 0);
+});
+
+test('Heading navigation follows textarea offsets, excludes fences and resets at siblings', () => {
+  const text = '前言 🌿\n# Notes\n### A\n~~~md\n# Example\n~~~\n正文\n## B\n# End';
+  const index = Core.headingIndex(text);
+  const titles = cursor => Core.headingPath(index, cursor).map(item => item.title);
+  assert.deepEqual(titles(0), []);
+  assert.deepEqual(titles(text.indexOf('# Notes')), ['Notes']);
+  assert.deepEqual(titles(text.indexOf('正文')), ['Notes', 'A']);
+  assert.deepEqual(titles(text.indexOf('## B')), ['Notes', 'B']);
+  assert.deepEqual(titles(text.length), ['End']);
+});
+
+test('Writing tabs reorder without duplicates and comparison aligns repeated headings in order', () => {
+  const tabs = ['one','two','three'];
+  assert.deepEqual(Core.moveWritingTab(tabs, 'one', 'three'), ['two','three','one']);
+  assert.deepEqual(Core.moveWritingTab(tabs, 'three', 'one'), ['three','one','two']);
+  assert.deepEqual(Core.moveWritingTab(tabs, 'other', 'one'), tabs);
+  const a = '# A\n## B\n~~~\n## B\n~~~\n## B';
+  const b = '# A\n\n\n## B\n\n## B\n# A';
+  assert.deepEqual(Core.chapterAnchors(a, b), [[0,0], [a.indexOf('## B'),b.indexOf('## B')], [a.lastIndexOf('## B'),b.lastIndexOf('## B')]]);
+  const points = [[0,0],[100,300],[500,700]];
+  assert.equal(Core.chapterPosition(points, 50), 150);
+  assert.equal(Core.chapterPosition(points, 450, true), 250);
+  const change = Core.comparisonChanges('a\nold\nb\nc', 'a\nnew\nb\nextra\nc');
+  assert.deepEqual(change.rows.map(row => [row.kind,row.line,row.text]),
+    [['removed',2,'old'], ['added',2,'new'], ['added',4,'extra']]);
+  assert.deepEqual(Core.comparisonChanges('same','same').rows, []);
+  assert.equal(Core.comparisonChanges('a\nb\nc', '1\n2\n3', 2).truncated, true);
+});
+
+test('Version restore keeps typing and IME edits made during the request for manual review', async () => {
+  const source = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench.js'), 'utf8');
+  const handler = source.slice(source.indexOf("$('restore-version').onclick ="), source.indexOf("$('version-list').addEventListener('change'"));
+  for (const mode of ['unchanged', 'new input', 'composition', 'site changed']) {
+    const fields = { 'restore-version': {}, 'version-list': {value:'v'} };
+    let finish, body = 'original', held = null;
+    const ctx = {
+      $: key => fields[key], ui: key => key, window:{confirm:()=>true}, perform: work=>work(),
+      token:'session', currentSiteID:'site', currentIsLocalDraft:false, article:{id:'one',version:'1'},
+      composing:false, conflict:null, changed:()=>body !== 'original', snapshot:()=>({...ctx.article,body}),
+      editorStillMatches:before=>before.body === body, api:()=>new Promise(resolve=>{finish=resolve;}),
+      stash:()=>{held=body;}, clearTimeout, autosaveTimer:null, queueDraftRefresh(){}, notice(){},
+      validateDoc:doc=>doc, showArticle:doc=>{body=doc.body;}, reviewBeforeSave:false
+    };
+    runInNewContext(handler, ctx);
+    const request = fields['restore-version'].onclick();
+    if (mode === 'new input') body = 'fresh words';
+    if (mode === 'composition') ctx.composing = true;
+    if (mode === 'site changed') ctx.currentSiteID = 'other';
+    finish({id:'one',version:'2',body:'restored'});
+    await request;
+    assert.equal(body, mode === 'unchanged' ? 'restored' : mode === 'new input' ? 'fresh words' : 'original');
+    if (mode === 'new input' || mode === 'composition') {
+      assert.equal(held, body);
+      assert.equal(ctx.reviewBeforeSave, true);
+    }
+  }
+});
+
+test('Draft notifications coalesce while saving or composing, including an update during refresh', async () => {
+  const source = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench.js'), 'utf8');
+  const queue = source.slice(source.indexOf('  function queueDraftRefresh()'), source.indexOf('  function handleSSEEvent('));
+  const timers = [];
+  let loads = 0;
+  const ctx = { areas:{writing:true}, token:'paired', currentSiteID:'site', busy:false, saveBusy:true,
+    composing:true, checkingForeground:false, needsWritingSiteRefresh:false, refreshingWritingSite:false,
+    draftRefreshTimer:null, draftRefreshRunning:false, draftRefreshPending:false,
+    setTimeout:fn=>timers.push(fn), list:async()=>{if (++loads===1) ctx.queueDraftRefresh();}, refreshOnReturn:async()=>{} };
+  runInNewContext(queue, ctx);
+  ctx.queueDraftRefresh();ctx.queueDraftRefresh();
+  assert.equal(timers.length,0);
+  ctx.saveBusy=false;ctx.scheduleDraftRefresh();
+  assert.equal(timers.length,0);
+  ctx.composing=false;ctx.scheduleDraftRefresh();ctx.scheduleDraftRefresh();
+  assert.equal(timers.length,1);
+  await timers.shift()();
+  assert.equal(timers.length,1);
+  await timers.shift()();
+  assert.equal(loads,2);
+  assert.equal(timers.length,0);
+});
+
+test('Two-document comparison scrolls proportionally both ways only while visible and linked', () => {
+  const nodes = new Map();
+  function $(id) {
+    if (!nodes.has(id)) nodes.set(id, Object.assign(new EventTarget(), {
+      close() {}, replaceChildren() {}, getAttribute(name) { return this[name]; },
+      setAttribute(name, value) { this[name] = value; }, scrollTop: 0, clientHeight: 100
+    }));
+    return nodes.get(id);
+  }
+  const view = UI.connectComparison({ $, ui: value => value });
+  const left = $('body'), right = $('compare-body');
+  left.scrollHeight = 900;
+  right.scrollHeight = 500;
+  left.scrollTop = 200;
+  view.show({ title: 'Notes', body: 'saved' });
+  assert.equal(right.scrollTop, 0);
+  $('compare-sync').onclick();
+  assert.equal(right.scrollTop, 100);
+  left.scrollTop = 600;
+  right.dispatchEvent(new Event('scroll'));
+  assert.equal(left.scrollTop, 600, 'an old scroll echo must not reset a new position');
+  left.dispatchEvent(new Event('scroll'));
+  assert.equal(right.scrollTop, 300);
+  right.scrollTop = 200;
+  right.dispatchEvent(new Event('scroll'));
+  assert.equal(left.scrollTop, 400);
+  view.reset();
+  assert.equal(right.value, '');
+  assert.equal($('comparison-title').textContent, '');
+  right.scrollTop = 0;
+  right.dispatchEvent(new Event('scroll'));
+  assert.equal(left.scrollTop, 400);
+});
+
 test('Core: createSessionStore caches in memory and tracks failed writes', () => {
   const okStorage = createFakeStorage(false);
   const store = Core.createSessionStore(okStorage);
@@ -577,6 +777,198 @@ test('Transport: a silent stream is replaced and an old response cannot reconnec
   assert.deepEqual(events, ['online', 'disconnected', 'online']);
 });
 
+test('Recovery: merge preserves independent changes, untouched metadata and the latest revision', () => {
+  const original = Object.freeze({
+    id:'article', version:'v1', body:'🍎\r\nA\r\nB\r\nC\r\nD\r\nE\r\n',
+    title:'Original', tags:['A'], authors:['Owner'], summary:'', siteDraft:false, isPrivate:false
+  });
+  const local = Object.freeze({
+    ...original, body:'🍎\nLocal A\nB\nC\nD\nE\nExtra\n',
+    summary:'Local summary', authors:['New author'], isPrivate:true
+  });
+  const remote = Object.freeze({
+    ...original, version:'v2', body:'🍎\nA\nB\nRemote C\nE\n', title:'Saved', tags:['B']
+  });
+  const result = Recovery.combineArticleEdits(original, local, remote);
+  assert.deepEqual(result, {
+    ...remote, body:'🍎\nLocal A\nB\nRemote C\nE\nExtra\n',
+    summary:'Local summary', authors:['New author'], isPrivate:true
+  });
+  assert.equal(local.version, 'v1');
+  assert.equal(remote.body, '🍎\nA\nB\nRemote C\nE\n');
+  const quiet = Recovery.combineArticleEdits(original, {...original, title:'Local'},
+    {...original, version:'v2', body:'Entirely new'});
+  assert.equal(quiet.title, 'Local');
+  assert.equal(quiet.body, 'Entirely new');
+});
+
+test('Recovery: ambiguous, overlapping or unverified edits require a manual decision', () => {
+  const base = {id:'a', version:'v1', title:'Title', body:'A\nB\nC', tags:['first']};
+  const mine = {...base, body:'A\nleft\nC'};
+  const latest = {...base, version:'v2', body:'A\nB\nright'};
+  for (const [original, local, saved] of [
+    [null, mine, latest], [base, {...mine, version:'stale'}, latest],
+    [base, mine, {...latest, id:'other'}], [base, mine, {...latest, isLocalDraft:true}],
+    [base, mine, {...latest, version:'v1'}], [base, mine, {...latest, sourceOnly:true}],
+    [base, {...mine, tags:['mine']}, {...latest, tags:['latest']}],
+    [base, {...mine, title:'mine'}, {...latest, title:'latest'}],
+    [base, {...mine, coverAttachmentID:'gone'}, {...latest, attachments:[]}],
+    [base, mine, {...latest, body:'A\nright\nC'}], [base, mine, {...latest, body:'A\nC'}],
+    [base, {...mine, body:'A\nleft\nB\nC'}, {...latest, body:'A\nright\nB\nC'}],
+    [base, {...mine, body:'B\nA\nC'}, latest],
+    [{...base, body:'A\nB\nB\nC'}, {...mine, body:'A\nB\nC'}, {...latest, body:'A\nright\nB\nC'}],
+    [base, {...mine, body:'A\n<<<<<<< HEAD\nB\nC'}, latest],
+    [base, {...mine, body:'A\n'.repeat(20001)}, latest],
+    [base, {...mine, body:'🍎'.repeat(262145)}, {...latest, body:base.body}],
+  ]) assert.equal(Recovery.combineArticleEdits(original, local, saved), null);
+  const same = Recovery.combineArticleEdits(base, {...mine, body:'A\nB\nsame\nC'},
+    {...latest, body:'A\nB\nsame\nC', tags:['new']});
+  assert.equal(same.body, 'A\nB\nsame\nC');
+  assert.deepEqual(same.tags, ['new']);
+});
+
+test('Recovery: merge is symmetric for separate first, adjacent, last and multiline edits', () => {
+  const lines = Array.from({length: 9}, (_, i) => 'line ' + i);
+  for (let a = 0; a < lines.length; a++) for (let b = 0; b < lines.length; b++) {
+    if (a === b) continue;
+    const base = {id:'doc', version:'1', body:lines.join('\n')};
+    const first = lines.with(a, 'A 🍎\nextra');
+    const second = lines.with(b, 'B e\u0301');
+    const merged = Recovery.combineArticleEdits(base, {...base, body:first.join('\n')},
+      {...base, version:'2', body:second.join('\n')});
+    assert.equal(merged?.body, first.with(b, second[b]).join('\n'));
+  }
+});
+
+test('Recovery: paragraph and field choices are explicit, reversible and keep clean changes', () => {
+  const base = {id:'a', version:'v1', body:'One\r\n\r\nTwo\r\n\r\nThree\r\n', title:'Title', tags:['old']};
+  const mine = {...base, body:'本地一\n\n本地二\n\nThree\n', title:'Local', tags:[], summary:'Note'};
+  const saved = {...base, body:'远端一\n\n远端二\n\n更新三\n', version:'v2', title:'Saved', tags:['new']};
+  const plan = Recovery.planArticleMerge(base, mine, saved);
+  assert.deepEqual(plan.conflicts.map(c => c.key), ['body','body','title','tags']);
+  assert.deepEqual(plan.conflicts.slice(0,2).map(c => c.start), [0,2]);
+  for (const incomplete of [[], ['mine'], ['mine',,'mine','mine'], ['mine','latest','other','latest']]) {
+    assert.equal(plan.resolve(incomplete), null);
+  }
+  const picked = plan.resolve(['latest','mine','latest','mine']);
+  assert.deepEqual(picked, {
+    id:'a', version:'v2', body:'远端一\n\n本地二\n\n更新三\n', title:'Saved', tags:[], summary:'Note'
+  });
+  assert.deepEqual(plan.resolve(['mine','latest','mine','latest']), {
+    ...picked, body:'本地一\n\n远端二\n\n更新三\n', title:'Local', tags:['new']
+  });
+  assert.equal(picked.body, '远端一\n\n本地二\n\n更新三\n');
+});
+
+test('Recovery: custom passages preserve clean edits, replace whole ranges and never replace fields', () => {
+  const base = {id:'a', version:'v1', title:'Base', body:'A\nB\nC\nD\nE\nF\nG\n'};
+  const mine = {...base, title:'Here', body:'A\nHere\nC\nD\nMine\nF\nG\n', tags:['local']};
+  const saved = {...base, version:'v2', title:'There', body:'A\nThere\nC\nD\nTheirs\nF\nRemote\n'};
+  const plan = Recovery.planArticleMerge(base, mine, saved);
+  const mixed = [{text:'手写 🍎\r\nSecond\rThird '}, {text:''}, 'latest'];
+  assert.deepEqual(plan.resolve(mixed), {
+    id:'a', version:'v2', title:'There', tags:['local'], body:'A\n手写 🍎\nSecond\nThird \nC\nD\nF\nRemote\n'
+  });
+  assert.equal(mixed[0].text, '手写 🍎\r\nSecond\rThird ');
+  assert.equal(plan.resolve([{text:''}, 'mine', 'mine']).body, 'A\nC\nD\nMine\nF\nRemote\n');
+  for (const choices of [
+    ['mine', 'latest', {text:'not a title'}], [null, 'latest', 'mine'],
+    [{text:false}, 'latest', 'mine'], [{text:'mixed\n<<<<<<< HEAD\n'}, 'mine', 'latest'],
+    [{text:'mine'}, {text:''}]
+  ]) assert.equal(plan.resolve(choices), null);
+  assert.equal(plan.resolve(['mine', 'latest', 'mine']).body, 'A\nHere\nC\nD\nTheirs\nF\nRemote\n');
+});
+
+test('Recovery: source-only custom text checks the whole result in UTF-8 without truncation', () => {
+  const base = {id:'article', version:'a', sourceOnly:true, body:'A\noriginal\nB'};
+  const mine = {...base, body:'A\nlocal\nB'};
+  const saved = {...base, version:'b', body:'A\nremote\nB'};
+  const plan = Recovery.planArticleMerge(base, mine, saved);
+  const text = '🍎'.repeat((1024 * 1024 - 4) / 4);
+  const result = plan.resolve([{text}]);
+  assert.equal(result.version, 'b');
+  assert.equal(Buffer.byteLength(result.body), 1024 * 1024);
+  assert.equal(plan.resolve([{text:text+'!'}]), null);
+  assert.equal(plan.preview([{text:text+'!'}]).tooLarge, true);
+  assert.equal(plan.resolve([{text:''}]).body, 'A\nB');
+  const full = Recovery.planArticleMerge({...base, body:'One'}, {...mine, body:'Two'},
+    {...saved, body:'Three'});
+  assert.equal(full.resolve([{text:''}]).body, '');
+  assert.equal(full.resolve([{text:'<b>literal</b>\r\n'}]).body, '<b>literal</b>\n');
+});
+
+test('Recovery: a broad deletion and overlapping edits form one complete choice', () => {
+  const base = {id:'a', version:'v1', body:'A\nB\nC\nD\nE\nF'};
+  const mine = {...base, body:'A\nE\nFinal'};
+  const saved = {...base, version:'v2', body:'A\nNew B\nC\nNew D\nE\nF'};
+  const plan = Recovery.planArticleMerge(base, mine, saved);
+  assert.equal(plan.conflicts.length, 1);
+  assert.deepEqual(plan.conflicts[0].base, ['B','C','D']);
+  assert.deepEqual(plan.conflicts[0].mine, []);
+  assert.deepEqual(plan.conflicts[0].latest, ['New B','C','New D']);
+  assert.equal(plan.resolve(['mine']).body, mine.body);
+  assert.equal(plan.resolve(['latest']).body, 'A\nNew B\nC\nNew D\nE\nFinal');
+});
+
+test('Recovery: all pairs of single ranges preserve both edits or offer both exact variants', () => {
+  const lines = ['甲', 'B', '🍎', 'D', '末', 'e\u0301'];
+  const base = {id:'article', version:'v1', body:lines.join('\n')};
+  function edits(side) {
+    const ranges = [];
+    for (let start = 0; start <= lines.length; start++) {
+      for (let end = start; end <= lines.length; end++) {
+        for (const replacement of [[], [side], [side, side + '2']]) {
+          if (end !== start || replacement.length) ranges.push({start, end, replacement});
+        }
+      }
+    }
+    return ranges;
+  }
+  function apply(...changes) {
+    const result = lines.slice();
+    for (const edit of changes.sort((a,b) => b.start - a.start)) {
+      result.splice(edit.start, edit.end - edit.start, ...edit.replacement);
+    }
+    return result.join('\n');
+  }
+  for (const a of edits('local')) for (const b of edits('remote')) {
+    const mine = {...base, body:apply(a)}, latest = {...base, version:'v2', body:apply(b)};
+    const plan = Recovery.planArticleMerge(base, mine, latest);
+    const overlap = a.start === b.start || (a.start < b.end && b.start < a.end);
+    if (!overlap) {
+      // Includes an empty body on one side and an append on the other.
+      assert.equal(plan.resolve()?.body, apply(a, b));
+    } else if (mine.body === latest.body) {
+      assert.equal(plan.resolve()?.body, mine.body);
+    } else {
+      assert.equal(plan.resolve(), null);
+      assert.equal(plan.conflicts.length, 1);
+      assert.equal(plan.resolve(['mine']).body, mine.body);
+      assert.equal(plan.resolve(['latest']).body, latest.body);
+    }
+  }
+});
+
+test('Recovery: source-only insertions, missing ancestors and stale or too-large choices', () => {
+  const base = {id:'a', version:'one', sourceOnly:true, body:'A\nB\n'};
+  const mine = {id:'a', version:'one', body:'A\nMine\nB\n'};
+  const saved = {...base, version:'two', body:'A\nSaved\nB\n', title:'File title'};
+  const plan = Recovery.planArticleMerge(base, mine, saved);
+  assert.deepEqual(plan.conflicts[0].base, []);
+  assert.deepEqual(plan.resolve(['mine']), {...mine, version:'two'});
+  assert.equal(plan.resolve(['latest']).body, saved.body);
+  for (const original of [null, {...base, version:'old'}, {...base, id:'other'}]) {
+    assert.equal(Recovery.combineArticleEdits(original, mine, saved, ['mine']), null);
+  }
+  const large = Recovery.planArticleMerge(base, {...mine, body:'A\n' + '文'.repeat(350000) + '\nB\n'}, saved);
+  assert.equal(large.resolve(['mine']), null);
+  assert.equal(large.resolve(['latest']).body, saved.body);
+  const cover = Recovery.planArticleMerge({...base, sourceOnly:false},
+    {...mine, coverAttachmentID:'missing'}, {...saved, sourceOnly:false, coverAttachmentID:'kept'});
+  assert.equal(cover.resolve(['mine','mine']), null);
+  assert.equal(cover.resolve(['latest','latest']).coverAttachmentID, 'kept');
+});
+
 test('Recovery: offline candidate collection, resume decision, ordering, and writer rotation', () => {
   const serverDoc = { body: 'Server', title: 'T', summary: '', slug: 's', date: '', coverAttachmentID: '', siteDraft: false, tags: [], categories: [], authors: [] };
   const candidates = Recovery.collectOfflineCandidates({
@@ -677,6 +1069,8 @@ test('Search: command palette matching and saved query deduplication', () => {
   const filtered = Search.matchCommands(commands, '> 体检', false);
   assert.equal(filtered.isCommandMode, true);
   assert.deepEqual(filtered.matched.map(c => c.label), ['站点体检']);
+  const explicit = Search.matchCommands(commands, '体检', false, true);
+  assert.deepEqual(explicit, filtered);
 
   const writingOnly = Search.matchCommands(commands, '体检', true);
   assert.equal(writingOnly.isCommandMode, false);
@@ -812,4 +1206,442 @@ test('Search: matchCommands supports English and Chinese keyword aliases', () =>
   assert.deepEqual(byAlias.matched.map(c => c.label), ['页内查找与替换']);
   const byShortcut = Search.matchCommands(commands, '>shortcuts', false);
   assert.deepEqual(byShortcut.matched.map(c => c.label), ['键盘快捷键一览']);
+});
+
+test('writing handoff checks the device, visible row and freshly opened revision before seeking', () => {
+  const mark = {id:'abc', version:'rev1', deviceID:'FEEDCAFE', deviceName:'Tablet',
+    savedAt:'2026-12-03T12:00:00Z', caret:0};
+  const row = {id:'abc', title:'Post'};
+  assert.equal(Core.writingHandoffRow(mark, [row], 'FEEDCAFE'), null);
+  assert.equal(Core.writingHandoffRow(mark, [row], 'OTHER'), row);
+  assert.equal(Core.writingHandoffRow(mark, [{...row, version:'rev2'}], 'OTHER'), null);
+  assert.equal(Core.writingHandoffRow(mark, [{...row, isPrivate:true}], 'OTHER'), null);
+  assert.equal(Core.writingHandoffRow(mark, [], 'OTHER'), null);
+  assert.equal(Core.writingHandoffRow({...mark, savedAt:'bad'}, [row], 'OTHER'), null);
+  const body = '# 章节\n~~~\n# ignored\n~~~\n哈哈😀 end\n## Later';
+  const doc = { ...row, version:mark.version, body:body.replaceAll('\n','\r\n') };
+  assert.deepEqual(Core.writingHandoffTarget(mark, doc, body), {caret:0, heading:'章节'});
+  mark.caret = body.indexOf(' end');
+  assert.deepEqual(Core.writingHandoffTarget(mark, doc, body), {caret:mark.caret, heading:'章节'});
+  for (const caret of [-1, 2.1, body.length + 1, mark.caret - 1]) {
+    assert.equal(Core.writingHandoffTarget({...mark, caret}, doc, body), null);
+  }
+  assert.equal(Core.writingHandoffTarget(mark, doc, body + ' local edit'), null);
+  for (const change of [{isPrivate:true}, {version:'rev2'}, {id:'other'}]) {
+    assert.equal(Core.writingHandoffTarget(mark, {...doc, ...change}, body), null);
+  }
+});
+
+test('Writing: local checkpoint, workspace, file, Git and deployment have distinct evidence', () => {
+  const saved = (stage, next = {}) => Publish.savePresentation({ article: { publicationStage:stage }, ...next });
+  for (const stage of ['verifiedOnline', 'deployed']) {
+    assert.equal(saved(stage).status, '线上版本与此提交一致');
+    assert.equal(saved(stage, {dirty:true, checkpointFailed:true}).dot, 'conflict');
+    assert.equal(saved(stage, {dirty:true, pendingCheckpoint:true}).status, '有修改，尚未保存到 Mac');
+    assert.equal(saved(stage, {dirty:true}).status, '修改已暂存于浏览器，尚未保存到 Mac');
+    assert.equal(saved(stage, {composing:true}).status, '正在输入，尚未确认');
+  }
+  for (const stage of ['pushed','waitingForDeployment','verifyingArticle']) {
+    assert.equal(saved(stage).status, '已推送，尚未确认上线');
+  }
+  assert.equal(saved('committedLocally').status, '仅保存在本地仓库');
+  assert.equal(saved('draft', {linux:true}).status, '已写入站点文件。');
+  assert.equal(saved('draft', {local:true}).status, '已保存到本地草稿。');
+  assert.equal(saved('', {article:{filePending:true}}).status, '工作区已保存，项目文件待写入');
+  const session = Core.createSessionStore(null);
+  session.remember('checkpoint', 'text');
+  assert.equal(session.failedWrites.has('checkpoint'), true);
+  session.remember('checkpoint', null);
+  assert.equal(session.failedWrites.has('checkpoint'), false);
+});
+
+test('Recovery preview shows the direction of restoration for body and fields', () => {
+  const preview = Recovery.restorePreview({ added:1, removed:2,
+    changes:[{label:'标题',current:'当前',restored:'存档'}],
+    lines:[{kind:'added',text:'current'}, {kind:'removed',text:'old'}] });
+  assert.match(preview, /标题 · 当前 → 存档/);
+  assert.match(preview, /− current/);
+  assert.match(preview, /\+ old/);
+});
+
+test('Areas lifecycle invokes all onLeave callbacks on reset and area deactivation without overwriting', async () => {
+  const source = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-areas.js'), 'utf8');
+  const makeNode = (tag = 'div', attrs = {}) => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      dataset: { ...(attrs.dataset || {}) },
+      attributes: new Map(),
+      children: [],
+      hidden: false,
+      scrollTop: 0,
+      textContent: attrs.textContent || '',
+      value: '',
+      className: '',
+      classList: { add() {}, remove() {} },
+      setAttribute(k, v) { this.attributes.set(k, String(v)); },
+      removeAttribute(k) { this.attributes.delete(k); },
+      hasAttribute(k) { return this.attributes.has(k); },
+      getAttribute(k) { return this.attributes.get(k); },
+      addEventListener() {},
+      querySelector() { return makeNode('button'); },
+      querySelectorAll() { return []; },
+      append(...nodes) { this.children.push(...nodes); },
+      replaceChildren(...nodes) { this.children = [...nodes]; }
+    };
+    return el;
+  };
+  const buttons = ['writing', 'images', 'site'].map(area => makeNode('button', { dataset: { area }, textContent: area }));
+  const workspace = makeNode('div');
+  workspace.querySelectorAll = () => buttons;
+  const panel = makeNode('div');
+  const recovery = makeNode('details');
+  const langSelect = makeNode('select');
+  const windowObj = {
+    RepoPressEnglish: {},
+    scrollY: 0,
+    scrollTo() {},
+    matchMedia: () => ({ matches: false }),
+    addEventListener() {}
+  };
+  const context = vm.createContext({
+    navigator: { language: 'en' },
+    window: windowObj,
+    NodeFilter: { SHOW_TEXT: 4 },
+    sessionStorage: {},
+    document: {
+      documentElement: { dataset: { workbenchHost: 'mac' } },
+      body: { dataset: {}, append() {} },
+      visibilityState: 'visible',
+      getElementById(id) {
+        if (id === 'workbench-language') return langSelect;
+        if (id === 'workspace') return workspace;
+        if (id === 'area-panel') return panel;
+        if (id === 'area-recovery') return recovery;
+        return makeNode();
+      },
+      createElement: tag => makeNode(tag),
+      createTreeWalker: () => ({ nextNode: () => null }),
+      querySelectorAll: () => [],
+      addEventListener() {}
+    }
+  });
+  vm.runInContext(source, context);
+  const events = [];
+  windowObj.RepoPressAreas.register('images', ctx => {
+    ctx.onLeave(() => events.push('cleanup-1'));
+    ctx.onLeave(() => events.push('cleanup-2'));
+  });
+  const controller = windowObj.RepoPressAreas.connect({
+    api: async () => ({}),
+    notice() {},
+    canNavigate: () => true,
+    onWriting() {},
+    onLeaveWriting() {},
+    onSessionStatus() {},
+    readState: () => null,
+    saveState() {},
+    openWriting() {},
+    hasEdits: () => false
+  });
+
+  controller.setAvailable(['images', 'site']);
+  await controller.select('images');
+  controller.reset();
+  assert.deepEqual(events, ['cleanup-1', 'cleanup-2']);
+  // Calling reset again must not re-fire already cleared callbacks.
+  controller.reset();
+  assert.deepEqual(events, ['cleanup-1', 'cleanup-2']);
+
+  controller.setAvailable(['images']);
+  await controller.select('images');
+  controller.setAvailable(['writing']);
+  assert.deepEqual(events, ['cleanup-1', 'cleanup-2', 'cleanup-1', 'cleanup-2']);
+});
+
+test('workbench-areas ui() replaces standalone Mac host references without corrupting Machine or Macro', () => {
+  const source = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-areas.js'), 'utf8');
+  const langSelect = { value: '', onchange: null };
+  const context = vm.createContext({
+    window: { RepoPressEnglish: {} },
+    navigator: { language: 'en-US' },
+    localStorage: { getItem: () => 'en', setItem() {} },
+    location: { reload() {} },
+    NodeFilter: { SHOW_TEXT: 4 },
+    document: {
+      documentElement: { dataset: { workbenchHost: 'linux', workbenchEdition: 'nas' } },
+      body: { dataset: {} },
+      getElementById: id => (id === 'workbench-language' ? langSelect : null),
+      createTreeWalker: () => ({ nextNode: () => null }),
+      querySelectorAll: () => [],
+      addEventListener() {}
+    }
+  });
+  vm.runInContext(source, context);
+  assert.equal(context.ui('Saved to Mac.'), 'Saved to NAS.');
+  assert.equal(context.ui('从 Mac 端同步'), '从 NAS 端同步');
+  assert.equal(context.ui('Machine learning and Macro expansion'), 'Machine learning and Macro expansion');
+});
+
+test('Core: extractPairingCode parses raw codes, URLs with #code/?code, and terminal lines', () => {
+  const hex = 'a'.repeat(64);
+  assert.equal(Core.extractPairingCode(hex), hex);
+  assert.equal(Core.extractPairingCode(`  https://nas.local:18462/#code=${hex}  `), hex);
+  assert.equal(Core.extractPairingCode(`http://192.168.1.10:18462/?foo=1&code=${hex}`), hex);
+  assert.equal(Core.extractPairingCode(`Pair within two minutes: https://nas.example/#code=${hex}`), hex);
+  assert.equal(Core.extractPairingCode('   '), '');
+});
+
+test('Core: formattedRange supports touch indent, outdent, moveUp, and moveDown', () => {
+  const indented = Core.formattedRange('indent', 'alpha\nbeta\ngamma', 2, 8);
+  assert.equal(indented.replacement, '  alpha\n  beta');
+  assert.equal(indented.from, 0);
+  assert.equal(indented.to, 10);
+  assert.equal(indented.selectFrom, 4);
+  assert.equal(indented.selectTo, 12);
+
+  const outdented = Core.formattedRange('outdent', '  alpha\n\tbeta', 4, 11);
+  assert.equal(outdented.replacement, 'alpha\nbeta');
+  assert.equal(outdented.selectFrom, 2);
+  assert.equal(outdented.selectTo, 8);
+
+  const movedUp = Core.formattedRange('moveUp', 'first\nsecond\nthird', 8, 8);
+  assert.equal(movedUp.from, 0);
+  assert.equal(movedUp.to, 12);
+  assert.equal(movedUp.replacement, 'second\nfirst');
+  assert.equal(Core.formattedRange('moveUp', 'first\nsecond', 1, 1), null);
+
+  const movedDown = Core.formattedRange('moveDown', 'first\nsecond\nthird', 2, 2);
+  assert.equal(movedDown.from, 0);
+  assert.equal(movedDown.to, 12);
+  assert.equal(movedDown.replacement, 'second\nfirst');
+  assert.equal(Core.formattedRange('moveDown', 'first\nsecond', 8, 8), null);
+});
+
+test('Transport: isSSEStale and reconnectSSEIfStale replace stale streams on mobile wake', async () => {
+  let opens = 0;
+  let aborts = 0;
+  const fetchImpl = (_url, init) => {
+    opens += 1;
+    init.signal?.addEventListener('abort', () => { aborts += 1; });
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(': ping\n\n'));
+      }
+    });
+    return Promise.resolve({ ok: true, status: 200, body: stream });
+  };
+  const transport = Transport.createTransport({
+    fetchImpl,
+    getToken: () => 'tok',
+    getTabID: () => 'tab1',
+    getDeviceKey: () => null,
+    getSiteID: () => 's1',
+    isOnline: () => true,
+    setOnline() {},
+    onOffline() {},
+    onExpired() {},
+    onNotice() {},
+    onRenderControls() {},
+    onSiteRefresh() {},
+    onSSEConnected() {},
+    onSSEEvent() {},
+    streamIdleMs: 60000
+  });
+  transport.startSSE();
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(opens, 1);
+  assert.equal(transport.isSSEActive(), true);
+  assert.equal(transport.isSSEStale(60000), false);
+  // Stale threshold of 0ms forces an immediate abort & fresh reconnect
+  assert.equal(transport.reconnectSSEIfStale(0), true);
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(aborts, 1);
+  assert.equal(opens, 2);
+  transport.stopSSE();
+});
+
+test('Mobile UX contracts: P0/P1/P2 markup, CSS safety, and helper exports are present', () => {
+  const html = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench.html'), 'utf8');
+  const css = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench.css'), 'utf8');
+  const libraryJS = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-library.js'), 'utf8');
+  const siteJS = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-site.js'), 'utf8');
+  const aiJS = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-ai.js'), 'utf8');
+  const areasJS = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-areas.js'), 'utf8');
+
+  assert.match(html, /apple-mobile-web-app-capable/u);
+  assert.match(html, /id="image-file"[^>]*multiple/u);
+  assert.match(html, /id="mobile-remember-banner"/u);
+  assert.match(html, /id="pair-standalone-hint"/u);
+  assert.match(html, /id="inspector-sheet-toggle"/u);
+  assert.match(html, /data-format="indent"/u);
+  assert.match(html, /data-action="quick-ai"/u);
+
+  assert.match(css, /-webkit-text-size-adjust:\s*100%/u);
+  assert.match(css, /\.site-workspace:not\(\.showing-detail\)\s+\.site-sidebar/u);
+  assert.match(css, /\.library-workspace\.showing-detail\.inspector-open\s+\.library-inspector/u);
+  assert.match(css, /body\.mobile-body-keyboard\s+#format-toolbar/u);
+  assert.match(css, /\.library-selection-bar\.at-selection\.is-touch-docked/u);
+  assert.match(css, /\.podcast-player\.is-collapsed/u);
+
+  assert.match(libraryJS, /library-doc-inspector-toggle/u);
+  assert.match(libraryJS, /navigator\.mediaSession/u);
+  assert.match(libraryJS, /reading-article-footer/u);
+  assert.match(libraryJS, /window\.addEventListener\('scroll',\s*updateReadingProgress/u);
+  assert.match(siteJS, /window\.innerWidth\s*<=\s*650\)\s*ctx\.showDetail\(\)/u);
+  assert.match(aiJS, /document\.addEventListener\('selectionchange'/u);
+  assert.match(aiJS, /wasNearBottom/u);
+  assert.match(areasJS, /prepareImageUpload/u);
+});
+
+test('Wave 2 NAS parity UI contracts: partial restore, slug redirect, rich-text, devices, backups, health suppressions, auto-WebP, AI batch', () => {
+  const wbJS = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench.js'), 'utf8');
+  const siteJS = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-site.js'), 'utf8');
+  const mediaJS = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-media.js'), 'utf8');
+  const aiJS = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-ai.js'), 'utf8');
+  const transportJS = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-transport.js'), 'utf8');
+
+  assert.match(wbJS, /version-partial-restore/u);
+  assert.match(wbJS, /unpublish-impact/u);
+  assert.match(wbJS, /slug-impact/u);
+  assert.match(wbJS, /slug-apply/u);
+  assert.match(wbJS, /export-richtext/u);
+  assert.match(wbJS, /repopress\.autoWebP/u);
+
+  assert.match(siteJS, /showDevices/u);
+  assert.match(siteJS, /device-revoke/u);
+  assert.match(siteJS, /site\/backups/u);
+  assert.match(siteJS, /site\/backup-run/u);
+  assert.match(siteJS, /site\/backup-download/u);
+  assert.match(siteJS, /site\/health-suppress/u);
+  assert.match(siteJS, /site\/link-audit/u);
+
+  assert.match(mediaJS, /auto-webp-wrap/u);
+  assert.match(mediaJS, /repopress\.autoWebP/u);
+  assert.match(transportJS, /site\/backup-download/u);
+
+  assert.match(aiJS, /ai\/test/u);
+  assert.match(aiJS, /ai\/batch-preview/u);
+  assert.match(aiJS, /ai\/batch-apply/u);
+});
+
+test('Wave 3 NAS parity UI contracts: AI review modes, writing stats heatmap, workspace exchange, RSS smart view management', () => {
+  const wbJS = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench.js'), 'utf8');
+  const css = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench.css'), 'utf8');
+  const siteJS = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-site.js'), 'utf8');
+  const aiJS = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-ai.js'), 'utf8');
+  const libraryJS = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-library.js'), 'utf8');
+
+  assert.match(aiJS, /terminologyReview/u);
+  assert.match(aiJS, /internalLinksReview/u);
+  assert.match(aiJS, /preview\.mode === 'review'/u);
+
+  assert.match(wbJS, /writing-stats/u);
+  assert.match(wbJS, /writing-heatmap-grid/u);
+  assert.match(css, /\.writing-heatmap-cell/u);
+
+  assert.match(siteJS, /showWorkspaceExchange/u);
+  assert.match(siteJS, /site\/exchange-export/u);
+  assert.match(siteJS, /site\/exchange-preview/u);
+  assert.match(siteJS, /site\/exchange-import/u);
+
+  assert.match(libraryJS, /reading\/smart-view-save/u);
+  assert.match(libraryJS, /reading\/smart-view-remove/u);
+});
+
+test('Wave 4 Core block builders: tables, dynamic-fence code blocks, callouts, details, and footnote numbering', () => {
+  const table = Core.buildMarkdownTable({ cols: 3, rows: 2, align: 'center', headers: ['功能', 'NAS|版'] });
+  assert.match(table, /^\| 功能 \| NAS\\\|版 \| 列 3 \|\n\| :---: \| :---: \| :---: \|/u);
+  assert.equal(table.split('\n').length, 4);
+
+  const code = Core.buildCodeBlock({ language: 'markdown', code: '```js\nconsole.log(1)\n```' });
+  assert.ok(code.startsWith('````markdown\n'));
+  assert.ok(code.endsWith('\n````'));
+
+  const callout = Core.buildCalloutBlock({ kind: 'WARNING', title: '注意', body: '第一行\n\n第二行' });
+  assert.equal(callout, '> [!WARNING] 注意\n> 第一行\n>\n> 第二行');
+
+  const details = Core.buildDetailsBlock({ summary: '展开<配置>', body: '详细内容' });
+  assert.equal(details, '<details>\n<summary>展开配置</summary>\n\n详细内容\n</details>');
+
+  const sampleBody = '正文[^1]与[^3]\n```md\n[^99]\n```\n';
+  assert.equal(Core.nextFootnoteIndex(sampleBody), 4);
+  const fn = Core.buildFootnoteInsertion({ bodyText: sampleBody, noteText: '来源链接' });
+  assert.equal(fn.number, 4);
+  assert.equal(fn.reference, '[^4]');
+  assert.equal(fn.definition, '[^4]: 来源链接');
+});
+
+test('Wave 4 Offline reader store: caches docs with LRU eviction, queues offline reading states, and clears on sign-out', async () => {
+  const source = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-areas.js'), 'utf8');
+  const fakeStorage = createFakeStorage();
+  const listeners = new Map();
+  const context = vm.createContext({
+    navigator: { language: 'zh-Hans' },
+    localStorage: fakeStorage,
+    window: {
+      RepoPressEnglish: {},
+      addEventListener(name, fn) { listeners.set(name, fn); }
+    },
+    NodeFilter: { SHOW_TEXT: 4 },
+    document: {
+      documentElement: { dataset: { workbenchHost: 'linux', workbenchMode: 'full', workbenchEdition: 'nas' } },
+      getElementById: () => ({}), createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => []
+    }
+  });
+  vm.runInContext(source, context);
+
+  const store = context.window.RepoPressAreas.createOfflineReaderStore({ storage: fakeStorage, indexedDBImpl: null });
+  await store.put('reading', { id: 'r1', title: 'Offline RSS', body: 'Full text body', read: false, starred: false });
+  await store.put('library', { id: 'l1', title: 'Saved Note', body: 'Knowledge text' });
+  assert.equal(await store.count('reading'), 1);
+  assert.equal(await store.count('library'), 1);
+  assert.equal((await store.get('reading', 'r1')).title, 'Offline RSS');
+  assert.equal((await store.list('reading', { query: 'full text' })).length, 1);
+
+  await store.queueReadingState('r1', { read: true, starred: true });
+  assert.equal(store.pendingReadingStates().length, 1);
+  assert.equal((await store.get('reading', 'r1')).read, true);
+
+  const applied = [];
+  const flushed = await store.flushReadingStates(async patch => { applied.push(patch); });
+  assert.equal(flushed.flushed, 1);
+  assert.equal(flushed.remaining, 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(applied)), [{ id: 'r1', read: true, starred: true }]);
+
+  // Verify workbench-disconnect clears the singleton offline cache
+  await context.window.RepoPressAreas.offlineReader.put('reading', { id: 'x', title: 'Private', body: 'Secret' });
+  assert.equal(await context.window.RepoPressAreas.offlineReader.count('reading'), 1);
+  listeners.get('workbench-disconnect')?.();
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(await context.window.RepoPressAreas.offlineReader.count('reading'), 0);
+});
+
+test('Wave 4 Mobile UX & A11y contracts: insert-block sheet, offline cache hooks, ARIA states & high-contrast tokens', () => {
+  const html = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench.html'), 'utf8');
+  const css = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench.css'), 'utf8');
+  const wbJS = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench.js'), 'utf8');
+  const libraryJS = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-library.js'), 'utf8');
+  const siteJS = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-site.js'), 'utf8');
+  const mediaJS = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-media.js'), 'utf8');
+  const aiJS = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-ai.js'), 'utf8');
+
+  assert.match(html, /id="insert-block-btn"[^>]*aria-haspopup="dialog"/u);
+  assert.match(wbJS, /function openInsertBlockDialog/u);
+  assert.match(wbJS, /id = 'insert-block-dialog'/u);
+  assert.match(css, /\.insert-block-tabs button\.is-active \{ background: var\(--primary-fill\); color: var\(--on-primary\)/u);
+  assert.match(libraryJS, /openOfflineCacheDialog/u);
+  assert.match(libraryJS, /aria-haspopup', 'menu'/u);
+  assert.match(libraryJS, /sidebarToggleBtn\.setAttribute\('aria-expanded'/u);
+  assert.equal(/[^a-zA-Z0-9_.]api\(/u.test(libraryJS), false, 'workbench-library.js must use ctx.api(...) instead of bare api(...)');
+  assert.match(libraryJS, /window\.RepoPressCore\.markdownToHTML/u);
+  assert.match(libraryJS, /window\.RepoPressCore\.safeExternalURLString/u);
+  const coreMod = require(path.join(RESOURCES_DIR, 'workbench-core.js'));
+  assert.equal(coreMod.safeExternalURLString('https://user:pass@example.com/a'), null);
+  assert.equal(coreMod.safeExternalURLString('/docs/guide', 'https://example.com/base/'), 'https://example.com/docs/guide');
+  assert.equal(coreMod.markdownToHTML('[cred](https://u:p@example.com/x)').includes('href='), false);
+  assert.match(wbJS, /openInsertBlockDialog\(insertBlockBtn\)/u);
+  assert.match(css, /\.area-form label\.inline-check \{ display: inline-flex;/u);
+  assert.match(siteJS, /sidebarToggle\.setAttribute\('aria-expanded'/u);
+  assert.match(mediaJS, /toggle-sidebar'\)\?\.setAttribute\('aria-expanded'/u);
+  assert.match(aiJS, /dlg\.setAttribute\('aria-labelledby', titleID\)/u);
 });

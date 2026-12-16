@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// Holds weak references to native editors and delayed session saves so the
 /// AppKit termination delegate can drain both before WorkbenchStore establishes
@@ -46,6 +46,17 @@ enum MacMarkdownEditorTerminationFlushRegistry {
 
   static func unregister(_ sessionSave: MacMarkdownEditorSessionSaveCoordinator) {
     sessionSaves.removeValue(forKey: ObjectIdentifier(sessionSave))
+  }
+
+  /// A restore may originate in a different window. Never discard a
+  /// native edit that has not yet reached the shared draft buffer.
+  static func hasUncommittedInput(for draftID: UUID) -> Bool {
+    coordinators.values.contains { entry in
+      guard let editor = entry.value, editor.currentDocumentID == draftID else { return false }
+      return editor.pendingTextBindingValue != nil || editor.textView?.hasMarkedText() == true
+        || editor.isAwaitingDocumentValidation || !editor.hasValidDocumentBodyMapping
+        || editor.isWritingToolsSessionActive
+    }
   }
 
   static func flushPendingWritesForTermination() {

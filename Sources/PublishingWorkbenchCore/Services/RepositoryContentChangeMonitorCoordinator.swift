@@ -43,8 +43,7 @@ public final class RepositoryContentChangeMonitorCoordinator: ObservableObject {
   private enum ImportSlot: Hashable { case discovery }
   private let imports = RepositoryBackgroundTasks<ImportSlot, Void>()
   private var writingPreparations: Set<UUID> = []
-  private var importPendingPaths = Set<String>()
-  private var importPendingFullScan = false
+  private var pendingImport = RepositoryContentChangeBatch()
   private var configurationTask: Task<Void, Never>?
 
   public init(store: WorkbenchStore) {
@@ -105,7 +104,7 @@ public final class RepositoryContentChangeMonitorCoordinator: ObservableObject {
     let lease = UUID()
     if writingPreparations.isEmpty {
       if imports.task(for: .discovery) != nil {
-        enqueueImport(repositoryPaths: nil)
+        pendingImport.merge(nil)
       }
       imports.cancel(.discovery)
     }
@@ -138,18 +137,8 @@ public final class RepositoryContentChangeMonitorCoordinator: ObservableObject {
     guard isStarted, !store.isSafeMode else { return }
     // A full discovery subsumes deferred paths, including paths associated
     // with the old profile when the user changes sites while paused.
-    enqueueImport(repositoryPaths: writingPreparations.isEmpty ? repositoryPaths : nil)
+    pendingImport.merge(writingPreparations.isEmpty ? repositoryPaths : nil)
     startPendingImport()
-  }
-
-  private func enqueueImport(repositoryPaths: [String]?) {
-    if let repositoryPaths {
-      guard !importPendingFullScan else { return }
-      importPendingPaths.formUnion(repositoryPaths)
-    } else {
-      importPendingFullScan = true
-      importPendingPaths.removeAll()
-    }
   }
 
   private func startPendingImport() {
@@ -159,16 +148,8 @@ public final class RepositoryContentChangeMonitorCoordinator: ObservableObject {
       !imports.hasPendingTask(for: .discovery)
     else { return }
 
-    let repositoryPaths: [String]?
-    if importPendingFullScan {
-      repositoryPaths = nil
-    } else if !importPendingPaths.isEmpty {
-      repositoryPaths = importPendingPaths.sorted()
-    } else {
-      return
-    }
-    importPendingFullScan = false
-    importPendingPaths.removeAll()
+    guard !pendingImport.isEmpty else { return }
+    let repositoryPaths = pendingImport.drain()
     let profile = store.activeProfile
     _ = imports.start(for: .discovery) { [weak self] requestID in
       guard let self else { return }
@@ -278,8 +259,7 @@ public final class RepositoryContentChangeMonitorCoordinator: ObservableObject {
   }
 
   private func cancelPendingImport() {
-    importPendingPaths.removeAll()
-    importPendingFullScan = false
+    pendingImport = RepositoryContentChangeBatch()
     imports.cancel(.discovery)
   }
 }

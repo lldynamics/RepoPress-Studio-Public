@@ -71,13 +71,17 @@ extension PublishingStore {
     _ = createDraft(store: store, selectCreatedDraft: true)
   }
 
-  func createDraft(store: WorkbenchStore, selectCreatedDraft: Bool) -> UUID {
-    let draft = applyingNewArticleFrontMatterPreset(
-      to: ArticleDraft.empty(profile: store.activeProfile), store: store)
+  func createDraft(store: WorkbenchStore, selectCreatedDraft: Bool, localOnly: Bool = false) -> UUID
+  {
+    let empty =
+      localOnly
+      ? ArticleDraft.emptyGeneralDraft(editingProfile: store.activeProfile)
+      : ArticleDraft.empty(profile: store.activeProfile)
+    let draft = applyingNewArticleFrontMatterPreset(to: empty, store: store)
     drafts.insert(draft, at: 0)
-    editorFocusRequest = EditorFocusRequest(draftID: draft.id, field: "title")
     if selectCreatedDraft {
-      draftListContentScope = .currentSite
+      editorFocusRequest = EditorFocusRequest(draftID: draft.id, field: "title")
+      draftListContentScope = localOnly ? .general : .currentSite
       draftNavigationHistory.recordVisit(draft.id)
       selectedDraftID = draft.id
       selectedSection = .writing
@@ -92,20 +96,7 @@ extension PublishingStore {
   }
 
   public func createGeneralDraft(store: WorkbenchStore) {
-    let draft = applyingNewArticleFrontMatterPreset(
-      to: ArticleDraft.emptyGeneralDraft(editingProfile: store.activeProfile), store: store)
-    drafts.insert(draft, at: 0)
-    draftListContentScope = .general
-    draftNavigationHistory.recordVisit(draft.id)
-    selectedDraftID = draft.id
-    selectedSection = .writing
-    editorFocusRequest = EditorFocusRequest(draftID: draft.id, field: "title")
-    store.setAIPublishingAssistantPresented(false)
-    store.restoreSEOSocialPreviewSnapshotForCurrentSelection()
-    store.runPreflight()
-    store.scheduleImageWorkbenchReportRefresh(for: draft)
-    store.save()
-    store.scheduleDraftWordCountRefresh(for: draft.id, bodyMarkdown: draft.bodyMarkdown)
+    _ = createDraft(store: store, selectCreatedDraft: true, localOnly: true)
   }
 
   /// Inserts a complete, validated article template; cancellation never leaves an empty draft.

@@ -521,6 +521,13 @@ if is_markdown_scenario; then
     fi
   }
   trap cleanup_capture_app EXIT
+  # The PID initially belongs to /usr/bin/env. Allow it to exec the app
+  # and register with Instruments before asking xctrace to attach.
+  sleep 0.25
+  if ! kill -0 "$capture_app_pid" 2>/dev/null; then
+    echo "Markdown capture app exited before Instruments could attach" >&2
+    exit 1
+  fi
   record_command+=(--attach "$capture_app_pid")
 fi
 

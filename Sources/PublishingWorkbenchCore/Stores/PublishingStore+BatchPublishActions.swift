@@ -503,7 +503,7 @@ extension PublishingStore {
             detail: message
           )
         )
-        setPublishingActionMessage(message, status: .warning)
+        setPublishingActionMessage(message, status: .warning, diagnosis: .compareVersions)
         store.save()
         return nil
       }
@@ -534,7 +534,7 @@ extension PublishingStore {
         items: publishableItems,
         cleanupCount: 0,
         mode: mode,
-        errorMessage: message,
+        errorMessage: message, diagnosis: .classify(error),
         changedPaths: partialFailure?.changedPaths,
         commitSHA: partialFailure?.commitSHA
       )
@@ -548,7 +548,8 @@ extension PublishingStore {
           error: error
         )
       }
-      setPublishingActionMessage(message, status: .failure)
+      setPublishingActionMessage(
+        message, status: .failure, diagnosis: releaseRecord.failureDiagnosis)
       if store.shouldRefreshDeploymentStatusAfterRemoteOperation(releaseRecord) {
         await store.refreshDeploymentStatus(for: releaseRecord, updatesMessage: false)
       }

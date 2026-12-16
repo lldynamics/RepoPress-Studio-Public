@@ -2,66 +2,6 @@ import Foundation
 import PublishingKnowledgeCore
 import PublishingMarkdownCore
 
-public enum SiteLinkSyntaxKind: String, Hashable, Sendable {
-  case markdown
-  case referenceDefinition
-  case wiki
-  case autolink
-  case bareURL
-  case htmlAnchor
-}
-
-public enum SiteLinkResolution: String, Hashable, Sendable {
-  case validInternal
-  case brokenInternal
-  case ambiguousInternal
-  case pendingSlugRedirect
-  case external
-  case sameDocument
-  case ignored
-}
-
-/// One link token with the exact UTF-16 target range needed for a safe,
-/// token-aware replacement. The range covers only the path/URL, not its label,
-/// query or fragment.
-public struct SiteLinkReference: Identifiable, Hashable, Sendable {
-  public var id: String {
-    "\(sourceDraftID.uuidString):\(targetUTF16Range.location):\(targetUTF16Range.length)"
-  }
-
-  public var sourceDraftID: UUID
-  public var sourceTitle: String
-  public var anchorText: String
-  public var target: String
-  public var syntax: SiteLinkSyntaxKind
-  public var targetUTF16Range: NSRange
-  public var normalizedTarget: String?
-  public var resolvedDraftID: UUID?
-  public var resolution: SiteLinkResolution
-
-  public init(
-    sourceDraftID: UUID,
-    sourceTitle: String,
-    anchorText: String,
-    target: String,
-    syntax: SiteLinkSyntaxKind,
-    targetUTF16Range: NSRange,
-    normalizedTarget: String? = nil,
-    resolvedDraftID: UUID? = nil,
-    resolution: SiteLinkResolution
-  ) {
-    self.sourceDraftID = sourceDraftID
-    self.sourceTitle = sourceTitle
-    self.anchorText = anchorText
-    self.target = target
-    self.syntax = syntax
-    self.targetUTF16Range = targetUTF16Range
-    self.normalizedTarget = normalizedTarget
-    self.resolvedDraftID = resolvedDraftID
-    self.resolution = resolution
-  }
-}
-
 public struct SiteLinkAuditReport: Sendable {
   public var references: [SiteLinkReference]
   public var items: [SiteLinkAuditItem]
@@ -220,7 +160,7 @@ public struct SiteExternalLinkProbe: Sendable {
 }
 
 public struct SiteLinkAuditService: Sendable {
-  private struct TargetEntry: Hashable, Sendable {
+  struct TargetEntry: Hashable, Sendable {
     let draftID: UUID
     let isPendingSlugRoute: Bool
   }
@@ -236,7 +176,7 @@ public struct SiteLinkAuditService: Sendable {
 
   private static let markdownLinkExpression = try? NSRegularExpression(
     pattern:
-      #"(?<!!)\[([^\]\n]*)\]\(\s*<?([^\s)>]+)>?(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)"#
+      #"\[([^\]\n]*)\]\(\s*<?([^\s)>]+)>?(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)"#
   )
   private static let referenceDefinitionExpression = try? NSRegularExpression(
     pattern: #"(?m)^[ \t]{0,3}\[([^\]\n]+)\]:[ \t]*<?([^\s>]+)>?"#
@@ -360,7 +300,49 @@ public struct SiteLinkAuditService: Sendable {
     return result
   }
 
-  private func routeIndex(
+  /// Reuse the audit's route and token rules for one live editor buffer. Other
+  /// articles contribute destinations only, never their bodies or external probes.
+  func unlinkedArticleIDs(
+    source: ArticleDraft, body: String, siteDrafts: [ArticleDraft],
+    profile: SiteProfile, destinations: [UUID: String]
+  ) throws -> Set<UUID> {
+    let index = routeIndex(drafts: siteDrafts, profile: profile)
+    let assets = knownAssetPaths(drafts: siteDrafts)
+    let route = canonicalRoute(for: source, profile: profile)
+    let repositoryPath = (source.repositoryPath ?? profile.markdownPath(for: source))
+      .normalizedRelativePath()
+    func reference(for raw: RawLink) -> SiteLinkReference {
+      resolve(
+        raw, sourceDraft: source, sourceRoute: route, sourceRepositoryPath: repositoryPath,
+        profile: profile, index: index, knownAssets: assets)
+    }
+
+    var linked = Set<UUID>()
+    for raw in rawLinks(in: body) {
+      try Task.checkCancellation()
+      if let id = reference(for: raw).resolvedDraftID { linked.insert(id) }
+      if raw.target.hasPrefix("@/"), profile.siteKind.usesZolaFrontMatter {
+        let path = String(pathWithoutQueryOrFragment(raw.target).dropFirst(2))
+        let key = "repo:content/" + (path.removingPercentEncoding ?? path)
+        for entry in index[key] ?? [] { linked.insert(entry.draftID) }
+      }
+    }
+
+    var unlinked = Set<UUID>()
+    for (id, path) in destinations where !linked.contains(id) {
+      try Task.checkCancellation()
+      let raw = RawLink(
+        anchor: "", target: path, syntax: .markdown,
+        targetRange: NSRange(location: 0, length: path.utf16.count))
+      let match = reference(for: raw)
+      if match.resolution == .validInternal, match.resolvedDraftID == id {
+        unlinked.insert(id)
+      }
+    }
+    return unlinked
+  }
+
+  func routeIndex(
     drafts: [ArticleDraft],
     profile: SiteProfile
   ) -> [String: Set<TargetEntry>] {
@@ -519,28 +501,20 @@ public struct SiteLinkAuditService: Sendable {
     index: [String: Set<TargetEntry>]
   ) -> SiteLinkReference {
     let entries = index[key] ?? []
+    let destination = String(key.drop(while: { $0 != ":" }).dropFirst())
     let draftIDs = Set(entries.map(\.draftID))
     if draftIDs.count > 1 {
       return reference(
-        raw,
-        source: source,
-        normalizedTarget: String(
-          key.dropFirst(
-            key.firstIndex(of: ":").map { key.distance(from: key.startIndex, to: $0) + 1 } ?? 0)),
-        resolution: .ambiguousInternal
-      )
+        raw, source: source, normalizedTarget: destination, resolution: .ambiguousInternal)
     }
     guard let entry = entries.first else {
       return reference(raw, source: source, resolution: .brokenInternal)
     }
+    // The old URL's last component may still be a valid slug, title or alias.
+    // Prefer a current match deterministically, regardless of Set iteration order.
     return reference(
-      raw,
-      source: source,
-      normalizedTarget: String(
-        key.dropFirst(
-          key.firstIndex(of: ":").map { key.distance(from: key.startIndex, to: $0) + 1 } ?? 0)),
-      resolvedDraftID: entry.draftID,
-      resolution: entry.isPendingSlugRoute ? .pendingSlugRedirect : .validInternal
+      raw, source: source, normalizedTarget: destination, resolvedDraftID: entry.draftID,
+      resolution: entries.allSatisfy(\.isPendingSlugRoute) ? .pendingSlugRedirect : .validInternal
     )
   }
 
@@ -694,6 +668,13 @@ public struct SiteLinkAuditService: Sendable {
           !intersectsPreviousPass(range)
         else { continue }
         accepted.append(range)
+        // Reserve image destinations without treating them as article links.
+        // Otherwise later autolink and bare-URL passes can rewrite the image.
+        if syntax == .markdown, match.range.location > 0,
+          source.character(at: match.range.location - 1) == 33
+        {
+          continue
+        }
         var target = source.substring(with: range)
         if let transform {
           (target, range) = transform(target, range)
@@ -759,7 +740,7 @@ public struct SiteLinkAuditService: Sendable {
       targetGroup: 0
     ) { value, range in
       let trimmed = value.trimmingCharacters(in: CharacterSet(charactersIn: ".,;!"))
-      return (trimmed, NSRange(location: range.location, length: (trimmed as NSString).length))
+      return (trimmed, pathOnlyRange(for: trimmed, in: range))
     }
     return links.sorted { $0.targetRange.location < $1.targetRange.location }
   }
@@ -774,7 +755,7 @@ public struct SiteLinkAuditService: Sendable {
     )
   }
 
-  private func normalizedRoute(_ value: String, baseComponents: [String] = []) -> String {
+  func normalizedRoute(_ value: String, baseComponents: [String] = []) -> String {
     let withoutQuery = pathWithoutQueryOrFragment(value)
     let decoded = withoutQuery.removingPercentEncoding ?? withoutQuery
     var components = baseComponents
@@ -825,7 +806,7 @@ public struct SiteLinkAuditService: Sendable {
     )
   }
 
-  private func normalizedWikiKey(_ value: String) -> String {
+  func normalizedWikiKey(_ value: String) -> String {
     value
       .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
       .trimmingCharacters(in: .whitespacesAndNewlines)

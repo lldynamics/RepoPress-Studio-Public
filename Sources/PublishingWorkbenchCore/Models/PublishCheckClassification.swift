@@ -37,6 +37,9 @@ extension PreflightIssue {
 
   public static let optionalOptimizationRuleIDs: Set<String> = [
     ContentHealthRuleID.shortBody.rawValue,
+    ContentHealthRuleID.editorialMarker.rawValue,
+    ContentHealthRuleID.duplicateParagraph.rawValue,
+    ContentHealthRuleID.mergeConflict.rawValue,
     ContentHealthRuleID.slugFormat.rawValue,
     ContentHealthRuleID.missingCaption.rawValue,
     ContentHealthRuleID.largeFile.rawValue,

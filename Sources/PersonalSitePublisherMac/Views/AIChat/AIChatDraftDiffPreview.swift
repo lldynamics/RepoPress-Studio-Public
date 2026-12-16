@@ -26,6 +26,13 @@ struct AIChatDraftDiffPreview: Identifiable {
   }
 
   var citationCount: Int { citations.count }
+
+  var rewriteReview: AIRewriteReview? {
+    let original = originalDraft.bodyMarkdown
+    let proposed = updatedDraft.bodyMarkdown
+    guard !original.isEmpty, !proposed.hasPrefix(original) else { return nil }
+    return AIRewriteReview(before: original, after: proposed)
+  }
 }
 
 enum AIChatDraftDiffApplicationPolicy {
@@ -196,6 +203,7 @@ struct AIChatDraftDiffPreviewSheet: View {
             .font(.workbenchMetadata.monospacedDigit())
             .foregroundStyle(.workbenchSecondary)
         }
+        .reviewingAIRewrite(preview.rewriteReview)
 
         if !comparison.bodyLineDiffs.isEmpty {
           HStack(spacing: WorkbenchSpacing.icon) {

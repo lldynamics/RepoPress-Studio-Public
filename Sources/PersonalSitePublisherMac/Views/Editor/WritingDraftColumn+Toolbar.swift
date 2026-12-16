@@ -12,9 +12,6 @@ extension WritingDraftColumn {
           .frame(maxWidth: .infinity, alignment: .leading)
           .contentShape(Rectangle())
       }
-      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
-      .padding(.horizontal, WorkspaceSidebarMetrics.horizontalPadding)
-      .padding(.vertical, WorkspaceSidebarMetrics.toolbarVerticalPadding)
       .accessibilityIdentifier("writing-site-pages")
       Divider()
     }
@@ -23,6 +20,7 @@ extension WritingDraftColumn {
   var writingHeader: some View {
     WorkspaceContextListHeader(title: "文章") {
       HStack(spacing: 6) {
+        contentScopePicker
         // Only show "shown / total" when a filter or search hides some articles.
         Text(
           filteredDraftCount == visibleDraftCount
@@ -53,8 +51,6 @@ extension WritingDraftColumn {
           .help(String(localized: "加载草稿中…"))
       }
 
-      draftListArrangementMenus
-
       // Creation is a compact icon so the only filled primary action on screen
       // stays "准备发布"; ⌘N creates an article from anywhere.
       Button {
@@ -78,6 +74,10 @@ extension WritingDraftColumn {
       .accessibilityIdentifier("writing-create-article")
 
       Menu {
+        browserHandoffEntry
+        draftListArrangementMenus
+        Divider()
+        sitePagesEntry
         Button {
           store.createGeneralDraft()
         } label: {
@@ -118,101 +118,108 @@ extension WritingDraftColumn {
       }
 
       HStack(spacing: WorkbenchSpacing.tight) {
-        contentScopePicker
+        searchField
         draftListFilterMenu
         draftListSortMenu
       }
 
-      HStack(spacing: WorkbenchSpacing.control) {
-        Image(systemName: "magnifyingglass")
-          .foregroundStyle(.workbenchSecondary)
-          .font(.workbenchMetadata)
+      quickFilterBar
 
-        // Short prompt so it never clips in a 240 pt sidebar; the accessibility
-        // label keeps the full description of the searched fields.
-        TextField(
-          "搜索文章",
-          text: Binding(get: { searchText }, set: { searchText = $0 })
-        )
-        .textFieldStyle(.plain)
-        .focused($isSearchFieldFocused)
-        .accessibilityLabel("搜索标题、摘要、标签或路径")
-        .accessibilityValue(searchText.nilIfEmpty ?? String(localized: "未输入"))
-        .accessibilityIdentifier("writing-draft-search")
+      activeFilterBanner
+    }
+  }
 
-        if !searchText.isEmpty {
-          Button {
-            searchText = ""
-          } label: {
-            Image(systemName: "xmark.circle.fill")
-          }
-          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
-          .foregroundStyle(.workbenchSecondary)
-          .help(String(localized: "清除搜索"))
-          .accessibilityLabel("清除草稿搜索")
-        }
+  private var searchField: some View {
+    HStack(spacing: WorkbenchSpacing.control) {
+      Image(systemName: "magnifyingglass")
+        .foregroundStyle(.workbenchSecondary)
+        .font(.workbenchMetadata)
 
-        // Full-text search is a scope of the same search, so it lives inside
-        // the field instead of occupying its own sidebar row.
+      // Short prompt so it never clips in a 240 pt sidebar; the accessibility
+      // label keeps the full description of the searched fields.
+      TextField(
+        "搜索文章",
+        text: Binding(get: { searchText }, set: { searchText = $0 })
+      )
+      .textFieldStyle(.plain)
+      .focused($isSearchFieldFocused)
+      .accessibilityLabel("搜索标题、摘要、标签或路径")
+      .accessibilityValue(searchText.nilIfEmpty ?? String(localized: "未输入"))
+      .accessibilityIdentifier("writing-draft-search")
+
+      if !searchText.isEmpty {
         Button {
-          sceneCommandRouter.draftFullTextSearchAction?.open(
-            DraftFullTextSearchRequest(
-              query: searchText.trimmingCharacters(in: .whitespacesAndNewlines),
-              scope: store.draftListContentScope == .general ? .generalDrafts : .currentSite
-            )
-          )
+          searchText = ""
         } label: {
-          Image(systemName: "doc.text.magnifyingglass")
+          Image(systemName: "xmark.circle.fill")
         }
         .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
         .foregroundStyle(.workbenchSecondary)
-        .help("在命令面板中搜索文章正文")
-        .accessibilityLabel("在命令面板中搜索文章正文")
-        .accessibilityIdentifier("writing-draft-full-text-search")
+        .help(String(localized: "清除搜索"))
+        .accessibilityLabel("清除草稿搜索")
+      }
+
+      // Full-text search is a scope of the same search, so it lives inside
+      // the field instead of occupying its own sidebar row.
+      Button {
+        sceneCommandRouter.draftFullTextSearchAction?.open(
+          DraftFullTextSearchRequest(
+            query: searchText.trimmingCharacters(in: .whitespacesAndNewlines),
+            scope: store.draftListContentScope == .general ? .generalDrafts : .currentSite
+          )
+        )
+      } label: {
+        Image(systemName: "doc.text.magnifyingglass")
+      }
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+      .foregroundStyle(.workbenchSecondary)
+      .help("在命令面板中搜索文章正文")
+      .accessibilityLabel("在命令面板中搜索文章正文")
+      .accessibilityIdentifier("writing-draft-full-text-search")
+    }
+    .padding(.horizontal, WorkbenchSpacing.control)
+    .padding(.vertical, WorkbenchSpacing.icon)
+    .background(
+      WorkbenchBackgroundStyle.control,
+      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
+  }
+
+  @ViewBuilder
+  private var activeFilterBanner: some View {
+    // Quick filters and the search field already display their active state.
+    // Only show this banner when an overflow menu filter is active.
+    if filter != .all && !DraftListFilter.primaryFilters.contains(filter) {
+      HStack(spacing: WorkbenchSpacing.icon) {
+        Image(systemName: "line.3.horizontal.decrease.circle.fill")
+          .font(.workbenchMetadata)
+          .foregroundStyle(workbenchAccentColor)
+        Text(String(format: String(localized: "已筛选：%@"), filter.localizedDisplayName))
+          .font(.workbenchMetadata)
+          .foregroundStyle(.workbenchSecondary)
+          .lineLimit(1)
+
+        Spacer(minLength: 0)
+
+        Button {
+          filter = .all
+        } label: {
+          HStack(spacing: 2) {
+            Text(String(localized: "清除筛选"))
+            Image(systemName: "xmark")
+              .font(.system(size: WorkbenchIconSize.indicator, weight: .bold))
+          }
+          .font(.workbenchMetadata)
+          .foregroundStyle(workbenchAccentColor)
+        }
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+        .help(String(localized: "重置所有筛选与搜索条件"))
       }
       .padding(.horizontal, WorkbenchSpacing.control)
-      .padding(.vertical, WorkbenchSpacing.icon)
+      .padding(.vertical, WorkbenchSpacing.tight)
       .background(
-        WorkbenchBackgroundStyle.control,
-        in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
-
-      quickFilterBar
-
-      // Quick filters and the search field already display their active state.
-      // Only show this banner when an overflow menu filter is active.
-      if filter != .all && !DraftListFilter.primaryFilters.contains(filter) {
-        HStack(spacing: WorkbenchSpacing.icon) {
-          Image(systemName: "line.3.horizontal.decrease.circle.fill")
-            .font(.workbenchMetadata)
-            .foregroundStyle(workbenchAccentColor)
-          Text(String(format: String(localized: "已筛选：%@"), filter.localizedDisplayName))
-            .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
-            .lineLimit(1)
-
-          Spacer(minLength: 0)
-
-          Button {
-            filter = .all
-          } label: {
-            HStack(spacing: 2) {
-              Text(String(localized: "清除筛选"))
-              Image(systemName: "xmark")
-                .font(.system(size: WorkbenchIconSize.indicator, weight: .bold))
-            }
-            .font(.workbenchMetadata)
-            .foregroundStyle(workbenchAccentColor)
-          }
-          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
-          .help(String(localized: "重置所有筛选与搜索条件"))
-        }
-        .padding(.horizontal, WorkbenchSpacing.control)
-        .padding(.vertical, WorkbenchSpacing.tight)
-        .background(
-          workbenchAccentColor.opacity(WorkbenchOpacity.accentBackground),
-          in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-        )
-      }
+        workbenchAccentColor.opacity(WorkbenchOpacity.accentBackground),
+        in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+      )
     }
   }
 
@@ -237,7 +244,12 @@ extension WritingDraftColumn {
         }
       }
     }
+    .padding(2)
     .frame(maxWidth: .infinity, alignment: .leading)
+    .background(
+      WorkbenchBackgroundStyle.control,
+      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+    )
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("writing-draft-quick-filters")
   }
@@ -254,13 +266,10 @@ extension WritingDraftColumn {
         .frame(maxWidth: .infinity)
         .padding(.horizontal, WorkbenchSpacing.tight)
         .padding(.vertical, WorkbenchSpacing.tight)
-        .foregroundStyle(
-          isSelected ? AnyShapeStyle(workbenchAccentColor) : AnyShapeStyle(.workbenchSecondary)
-        )
+        .foregroundStyle(isSelected ? WorkbenchTheme.primaryActionForeground : Color.primary)
         .background(
-          (isSelected ? workbenchAccentColor : WorkbenchTheme.secondaryText)
-            .opacity(isSelected ? WorkbenchOpacity.selectionBackground : 0.08),
-          in: Capsule()
+          isSelected ? workbenchProminentActionFill : Color.clear,
+          in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge)
         )
     }
     .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.bubble))
@@ -339,7 +348,7 @@ extension WritingDraftColumn {
         .disabled(selectedDraftIDs.isEmpty)
       }
     } label: {
-      WorkspaceSidebarHeaderIcon(writingDraftDisplayModeIcon(effectiveDisplayMode))
+      Label("文章显示选项", systemImage: writingDraftDisplayModeIcon(effectiveDisplayMode))
     }
     .menuStyle(.borderlessButton)
     .menuIndicator(.hidden)

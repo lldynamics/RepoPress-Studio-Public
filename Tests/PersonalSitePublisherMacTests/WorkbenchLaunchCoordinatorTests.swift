@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import PublishingBackupCore
 import PublishingBrowserWorkbenchCore
 import PublishingCoreSupport
 import SwiftUI
@@ -12,6 +13,113 @@ import os
 
 @MainActor
 final class WorkbenchLaunchCoordinatorTests: XCTestCase {
+  func testFirstLaunchInspectsDefaultOnceAndOnlyCountsSiblingMarkers() throws {
+    let parent = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: parent) }
+    let root = parent.appendingPathComponent("RepoPress Data", isDirectory: true)
+    let sibling = parent.appendingPathComponent("Other", isDirectory: true)
+    try FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: true)
+    try Data("invalid".utf8).write(to: WorkbenchDataRootLayout(rootURL: sibling).manifestURL)
+    var inspected: [String] = []
+    func inspect(_ url: URL) -> WorkbenchDataRootProbeResult {
+      inspected.append(url.path)
+      return WorkbenchDataRootInspector().probe(at: url)
+    }
+
+    let fresh = WorkbenchLaunchCoordinator.probeFirstLaunchRoots(root, in: parent, inspect: inspect)
+    XCTAssertEqual(fresh.probe, .new)
+    XCTAssertFalse(fresh.multipleRoots)
+    XCTAssertEqual(inspected, [root.path, parent.path])
+    guard
+      case .notFound(.incompatible(.malformedManifest)) =
+        WorkbenchLaunchCoordinator.resolveDataRootSelection(parent)
+    else { return XCTFail("Explicit selection must still validate the only child") }
+
+    _ = try WorkbenchDataRootManifestStore().initializeNewRoot(at: root, appVersion: "test")
+    inspected.removeAll()
+    let ambiguous = WorkbenchLaunchCoordinator.probeFirstLaunchRoots(
+      root, in: parent, inspect: inspect)
+    XCTAssertTrue(ambiguous.multipleRoots)
+    XCTAssertEqual(inspected, [root.path, parent.path])
+
+    try FileManager.default.removeItem(at: sibling)
+    inspected.removeAll()
+    let sole = WorkbenchLaunchCoordinator.probeFirstLaunchRoots(root, in: parent, inspect: inspect)
+    guard case .existing = sole.probe else { return XCTFail("Expected the default workspace") }
+    XCTAssertFalse(sole.multipleRoots)
+    XCTAssertEqual(inspected, [root.path, parent.path])
+  }
+
+  func testContainingDirectoryStopsProbingAfterSecondRoot() {
+    let parent = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let children = (0..<1_000).map { parent.appendingPathComponent("child-\($0)") }
+    var probed: [URL] = []
+    let selection = WorkbenchLaunchCoordinator.resolveChildRoots(
+      children, parentProbe: .incompatible(.missingManifestForNonEmptyRoot)
+    ) { child in
+      probed.append(child)
+      return child == children[1] || child == children[3]
+    }
+    guard case .multipleRoots = selection else { return XCTFail("Expected ambiguous roots") }
+    XCTAssertEqual(probed, Array(children.prefix(4)))
+  }
+
+  func testHistoryRechecksChosenSnapshotBeforePreviewAndNeverArmsRestore() async throws {
+    let parent = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: parent) }
+    let harness = try makeHarness(rootURL: nil)
+    defer { harness.cleanup() }
+    let coordinator = WorkbenchLaunchCoordinator(
+      pathStore: harness.pathStore, sessionRecovery: harness.sessionRecovery,
+      legacyDataAvailability: { false })
+    await coordinator.createNewDataRoot(in: parent)
+    let store = try XCTUnwrap(coordinator.store)
+    let data = store.dataManagement
+    let scheduler = WorkspaceBackupScheduler(
+      store: store, defaults: harness.defaults,
+      defaultDestinationFolderURL: parent.appendingPathComponent("snapshots", isDirectory: true))
+    scheduler.setSelectedCategories([.workbench])
+    store.createDraft()
+    await scheduler.runBackupNow()
+    let first = try XCTUnwrap(scheduler.recentBackups.first)
+    store.createDraft()
+    let draftIDs = store.drafts.map(\.id)
+    await scheduler.runBackupNow()
+    await scheduler.refreshRecentBackups()
+    let rows = scheduler.recentBackups
+    XCTAssertEqual(rows.count, 2)
+    XCTAssertEqual(AutomaticBackupHistoryView.filtered(rows, containing: .workbench), rows)
+    XCTAssertEqual(AutomaticBackupHistoryView.filtered(rows, containing: nil), rows)
+    XCTAssertTrue(AutomaticBackupHistoryView.filtered(rows, containing: .rssReader).isEmpty)
+    let older = try XCTUnwrap(rows.first { $0.manifestDigest == first.manifestDigest })
+    let newer = try XCTUnwrap(rows.first { $0.manifestDigest != first.manifestDigest })
+    XCTAssertEqual(
+      older.backupURL.standardizedFileURL.path, first.backupURL.standardizedFileURL.path)
+    let reviewed = try await StorageRestorePreview.inspect(
+      older.backupURL, target: data.workspaceRestoreDirectory, data: data,
+      history: (scheduler, older))
+    guard case .workspace(let preview) = reviewed.content else { return XCTFail("Wrong preview") }
+    XCTAssertEqual(preview.availableCategories, [.workbench])
+    XCTAssertEqual(preview.backupPreview.draftCount, first.draftCount)
+    XCTAssertEqual(newer.draftCount, first.draftCount + 1)
+    // Replace the old path with another valid backup between listing and opening.
+    try FileManager.default.moveItem(
+      at: older.backupURL, to: parent.appendingPathComponent("kept.psworkspacebackup"))
+    try FileManager.default.copyItem(at: newer.backupURL, to: older.backupURL)
+    do {
+      _ = try await StorageRestorePreview.inspect(
+        older.backupURL, target: data.workspaceRestoreDirectory, data: data,
+        history: (scheduler, older))
+      XCTFail("A different valid backup must require a new selection")
+    } catch WorkspaceBackupError.stagingFailed {
+      // The history entry's identity no longer matches the inspected manifest.
+    }
+    XCTAssertEqual(store.drafts.map(\.id), draftIDs)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: data.workspacePendingRestoreURL.path))
+    XCTAssertFalse(coordinator.restoreExitRequest.isPending)
+    await scheduler.stopAndWaitForBackgroundWork()
+  }
+
   func testSetupUsesInjectedLegacyProbeWithoutReadingProductionData() throws {
     let harness = try makeHarness(rootURL: nil)
     defer { harness.cleanup() }
@@ -801,6 +909,105 @@ final class WorkbenchLaunchCoordinatorTests: XCTestCase {
       FileManager.default.fileExists(atPath: pendingKnowledgeURL.path),
       "工作区恢复失败后应保留独立资料库恢复包，留待后续处理。"
     )
+  }
+
+  #if DEBUG
+    func testDemoLaunchDefersAllFilesUntilStartAndUsesSelectedRoots() async throws {
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: root) }
+      let harness = try makeHarness(rootURL: nil)
+      defer { harness.cleanup() }
+      let file = root.appendingPathComponent("fixture/workbench.json")
+      let library = root.appendingPathComponent("separate-library")
+      let coordinator = WorkbenchLaunchCoordinator.demo(
+        fileURL: file, knowledgeRoot: library, isUITest: false,
+        sessionRecovery: harness.sessionRecovery)
+      XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+      XCTAssertNil(coordinator.store)
+      await coordinator.start()
+      XCTAssertEqual(coordinator.phase, .ready)
+      XCTAssertEqual(coordinator.store?.activeProfile.name, "示例个人网站")
+      XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+      XCTAssertTrue(FileManager.default.fileExists(atPath: library.path))
+      XCTAssertNotNil(coordinator.rssStore)
+    }
+
+    func testDemoLaunchDoesNotReseedWhenAnExternalWriterHoldsTheWorkspace() async throws {
+      try await checkBlockedDemoLaunch(externalWriter: true, isUITest: true)
+    }
+
+    func testDemoLaunchPreservesUnreadableFilesOutsideUITests() async throws {
+      try await checkBlockedDemoLaunch(externalWriter: false, isUITest: false)
+    }
+
+    private func checkBlockedDemoLaunch(externalWriter: Bool, isUITest: Bool) async throws {
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: root) }
+      try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+      let harness = try makeHarness(rootURL: nil)
+      defer { harness.cleanup() }
+      let file = root.appendingPathComponent("fixture.json")
+      let original = Data("unreadable fixture".utf8)
+      try original.write(to: file)
+      let lease =
+        externalWriter
+        ? try WorkbenchDataAccessLease(rootURL: root, access: .externalWrite) : nil
+      defer { withExtendedLifetime(lease) {} }
+      let coordinator = WorkbenchLaunchCoordinator.demo(
+        fileURL: file, knowledgeRoot: nil, isUITest: isUITest,
+        sessionRecovery: harness.sessionRecovery)
+      coordinator.legacyDataAvailability = { false }
+      await coordinator.start()
+      XCTAssertEqual(coordinator.phase, .needsDataRoot)
+      XCTAssertNotNil(coordinator.dataRootMessage)
+      XCTAssertNil(coordinator.store)
+      XCTAssertNil(coordinator.rssStore)
+      XCTAssertEqual(try Data(contentsOf: file), original)
+      if !externalWriter {
+        XCTAssertNoThrow(try WorkbenchDataAccessLease(rootURL: root, access: .externalWrite))
+      }
+      let rss = root.appendingPathComponent("RSSReader")
+      XCTAssertFalse(FileManager.default.fileExists(atPath: rss.path))
+    }
+  #endif
+
+  func testCancelledFilePreparationRemainsOffMainAndIsNotRepeated() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let harness = try makeHarness(rootURL: nil)
+    defer { harness.cleanup() }
+    let recorder = PathProbeRecorder()
+    let resume = DispatchSemaphore(value: 0)
+    let coordinator = WorkbenchLaunchCoordinator(
+      persistence: WorkbenchPersistence(fileURL: root.appendingPathComponent("workbench.json")),
+      knowledgeLibraryService: KnowledgeLibraryService(
+        rootURL: root.appendingPathComponent("Notes")),
+      rssReaderFileURL: root.appendingPathComponent("RSSReader/reader.sqlite"),
+      managedAttachmentFileStore: ManagedAttachmentFileStore(
+        rootDirectoryURL: root.appendingPathComponent("ManagedAttachments")),
+      workspaceBackupDirectoryURL: root.appendingPathComponent("WorkspaceBackups"),
+      sessionRecovery: harness.sessionRecovery,
+      prepareExplicitFiles: { _ in
+        recorder.record(isMainThread: Thread.isMainThread)
+        if resume.wait(timeout: .now() + 5) == .timedOut { XCTFail("Startup did not yield") }
+      })
+    let launch = Task { await coordinator.start() }
+    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while recorder.mainThreadFlags.isEmpty && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    XCTAssertEqual(recorder.mainThreadFlags, [false])
+    XCTAssertThrowsError(try WorkbenchDataAccessLease(rootURL: root, access: .externalWrite))
+    XCTAssertNil(coordinator.store)
+    XCTAssertNil(coordinator.rssStore)
+    launch.cancel()
+    resume.signal()
+    await launch.value
+    XCTAssertNil(coordinator.store)
+    XCTAssertNil(coordinator.rssStore)
+    await coordinator.start()
+    XCTAssertEqual(coordinator.phase, .ready)
+    XCTAssertEqual(recorder.mainThreadFlags, [false])
   }
 
   func testCancelledStartCanBeRetried() async throws {

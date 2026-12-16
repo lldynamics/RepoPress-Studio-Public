@@ -28,6 +28,7 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
     WorkbenchLaunchCoordinator.legacyDataIsAvailable
   }
   private let explicitRuntimePaths: WorkbenchRuntimePaths?
+  private var prepareExplicitFiles: (@Sendable (WorkbenchRuntimePaths) throws -> Void)?
   private let sessionRecovery: WorkbenchSessionRecovery
   private var applyWorkspaceRestore = WorkbenchLaunchPreparation.applyWorkspaceRestore
   private var dataRootSession: WorkbenchDataRootSession?
@@ -61,6 +62,7 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
     managedAttachmentFileStore: ManagedAttachmentFileStore,
     workspaceBackupDirectoryURL: URL,
     sessionRecovery: WorkbenchSessionRecovery? = nil,
+    prepareExplicitFiles: (@Sendable (WorkbenchRuntimePaths) throws -> Void)? = nil,
     applyWorkspaceRestore:
       @escaping @Sendable (WorkbenchRuntimePaths) -> WorkspaceBackupRestoreStartupOutcome =
       WorkbenchLaunchPreparation.applyWorkspaceRestore
@@ -76,6 +78,7 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
       ),
       sessionRecovery: sessionRecovery
     )
+    self.prepareExplicitFiles = prepareExplicitFiles
     self.applyWorkspaceRestore = applyWorkspaceRestore
   }
 
@@ -427,24 +430,19 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
   }
 
   private func prepareRuntime(using paths: WorkbenchRuntimePaths) async {
-    guard !Task.isCancelled else {
+    do {
+      try Task.checkCancellation()
+      phase = .preparing(String(localized: "正在准备工作台…"))
+      try await prepareLaunchFiles(paths, seed: prepareExplicitFiles)
+      prepareExplicitFiles = nil  // A cancelled launch can retry without reseeding.
+      try Task.checkCancellation()
+    } catch is CancellationError {
       didStart = false
       return
-    }
-    do {
-      if explicitRuntimePaths != nil {
-        // Explicit fixture/embedded runtimes may use a fresh persistence
-        // subdirectory, just as the existing store initialization does.
-        try FileManager.default.createDirectory(
-          at: paths.persistence.fileURL.deletingLastPathComponent(),
-          withIntermediateDirectories: true)
-      }
-      try retainExternalAccessLease(for: paths.persistence.fileURL)
     } catch {
       showDataRootSetup(message: friendlyMessage(for: error), severity: .error)
       return
     }
-    phase = .preparing(String(localized: "正在准备工作台…"))
     let safeMode = isSafeMode
     let applyWorkspaceRestore = applyWorkspaceRestore
     let preparation = await Task.detached(priority: .utility) {
@@ -463,20 +461,20 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
       }
       return
     }
-    // Pending restores may atomically replace the RSSReader directory. Open
-    // SQLite only after that filesystem transaction has reached a terminal
-    // state so the live handle cannot remain attached to the recovery inode.
+    // Restores can replace both stores. Only after the transaction has finished
+    // can we decode the workspace and bootstrap the independent RSS database together.
+    async let snapshot = preparation.loadSnapshotSource()
     let rssBootstrap = await RSSReaderStore.prepareBootstrap(
-      fileURL: paths.rssReaderFileURL,
-      pageSize: RSSReaderBootstrap.defaultPageSize
-    )
-    let rssStore = RSSReaderStore(
-      fileURL: paths.rssReaderFileURL,
-      bootstrap: rssBootstrap
-    )
+      fileURL: paths.rssReaderFileURL)
+    let snapshotSource = await snapshot
+    guard !Task.isCancelled else {
+      didStart = false
+      return
+    }
+    let rssStore = RSSReaderStore(fileURL: paths.rssReaderFileURL, bootstrap: rssBootstrap)
     WorkbenchLaunchDemoSupport.prepareRSSReaderFixture(in: rssStore)
     let workbenchStore = paths.makeWorkbenchStore(
-      snapshotSource: preparation.snapshotSource, safeMode: isSafeMode)
+      snapshotSource: snapshotSource, safeMode: isSafeMode)
     workbenchStore.reportStartupWorkspaceBackupRestoreOutcome(
       preparation.workspaceRestoreOutcome
     )

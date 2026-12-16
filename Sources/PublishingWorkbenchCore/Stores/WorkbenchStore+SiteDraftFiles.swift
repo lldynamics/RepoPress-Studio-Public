@@ -50,7 +50,7 @@ extension WorkbenchStore {
       }
       guard !Task.isCancelled,
         self.siteDraftFileSaveGenerations[draft.id] == generation,
-        let currentDraft = self.drafts.first(where: { $0.id == draft.id }),
+        let currentDraft = self.draft(for: draft.id),
         !currentDraft.isGeneralDraft,
         currentDraft.repositoryPath?.nilIfEmpty != nil
       else {
@@ -141,9 +141,7 @@ extension WorkbenchStore {
 
       for staleCandidate in staleCandidates {
         guard !Task.isCancelled,
-          let currentDraft = self.drafts.first(where: {
-            $0.id == staleCandidate.draft.id
-          }),
+          let currentDraft = self.draft(for: staleCandidate.draft.id),
           currentDraft == staleCandidate.draft,
           currentDraft.repositoryPath?.normalizedRelativePath().nilIfEmpty
             == staleCandidate.repositoryPath
@@ -196,7 +194,7 @@ extension WorkbenchStore {
 
   func refreshSiteDraftFileAutosave(for draftIDs: [UUID]) {
     for draftID in draftIDs {
-      guard let draft = drafts.first(where: { $0.id == draftID }) else {
+      guard let draft = self.draft(for: draftID) else {
         cancelSiteDraftFileAutosave(for: draftID)
         continue
       }
@@ -279,7 +277,7 @@ extension WorkbenchStore {
 
     var succeeded = true
     for draftID in pendingIDs.sorted(by: { $0.uuidString < $1.uuidString }) {
-      guard let draft = drafts.first(where: { $0.id == draftID }),
+      guard let draft = self.draft(for: draftID),
         !draft.isGeneralDraft
       else {
         siteDraftFileSaveStates[draftID] = nil
@@ -349,7 +347,7 @@ extension WorkbenchStore {
   public func writeSiteDraftToProject(draftID: UUID) async -> Bool {
     guard !isPreparingSafeTermination else { return false }
     flushDraftBodyEditorBuffer(for: draftID)
-    guard let draft = drafts.first(where: { $0.id == draftID }) else {
+    guard let draft = self.draft(for: draftID) else {
       setPublishActionMessage(CoreL10n.text("找不到要加入项目的草稿。"), status: .warning)
       return false
     }
@@ -387,7 +385,7 @@ extension WorkbenchStore {
       )
       siteDraftFileWritesInProgress.remove(draftID)
 
-      guard let currentDraft = drafts.first(where: { $0.id == draftID }),
+      guard let currentDraft = self.draft(for: draftID),
         !currentDraft.isGeneralDraft
       else {
         siteDraftFileSaveStates[draftID] = nil
@@ -406,7 +404,7 @@ extension WorkbenchStore {
         profile: profile
       )
 
-      guard let latestDraft = drafts.first(where: { $0.id == draftID }) else {
+      guard let latestDraft = self.draft(for: draftID) else {
         siteDraftFileSaveStates[draftID] = nil
         return true
       }
@@ -432,11 +430,11 @@ extension WorkbenchStore {
     } catch {
       siteDraftFileWritesInProgress.remove(draftID)
       guard siteDraftFileSaveGenerations[draftID] == generation,
-        drafts.first(where: { $0.id == draftID }).map({
+        self.draft(for: draftID).map({
           matchesCurrentSiteDraftWriteProfile(profile, draft: $0)
         }) == true
       else {
-        if let currentDraft = drafts.first(where: { $0.id == draftID }),
+        if let currentDraft = self.draft(for: draftID),
           !currentDraft.isGeneralDraft,
           currentDraft.repositoryPath?.nilIfEmpty != nil
         {
@@ -489,7 +487,7 @@ extension WorkbenchStore {
     siteDraftFileAutosaveTasks[draftID] = nil
     siteDraftFileWritesInProgress.remove(draftID)
 
-    guard let currentDraft = drafts.first(where: { $0.id == draftID }),
+    guard let currentDraft = self.draft(for: draftID),
       !currentDraft.isGeneralDraft,
       currentDraft.repositoryPath?.nilIfEmpty != nil,
       currentDraft.belongs(toSiteProfileID: profile.id)
@@ -510,7 +508,7 @@ extension WorkbenchStore {
       profile: profile
     )
 
-    guard let latestDraft = drafts.first(where: { $0.id == draftID }) else {
+    guard let latestDraft = self.draft(for: draftID) else {
       siteDraftFileSaveStates[draftID] = nil
       return
     }
@@ -543,11 +541,11 @@ extension WorkbenchStore {
     siteDraftFileAutosaveTasks[draftID] = nil
     siteDraftFileWritesInProgress.remove(draftID)
     guard siteDraftFileSaveGenerations[draftID] == generation,
-      drafts.first(where: { $0.id == draftID }).map({
+      self.draft(for: draftID).map({
         matchesCurrentSiteDraftWriteProfile(profile, draft: $0)
       }) == true
     else {
-      if let currentDraft = drafts.first(where: { $0.id == draftID }),
+      if let currentDraft = self.draft(for: draftID),
         !currentDraft.isGeneralDraft
       {
         scheduleSiteDraftFileAutosave(for: currentDraft, immediate: true)
@@ -577,7 +575,7 @@ extension WorkbenchStore {
     writtenDraft: ArticleDraft,
     profile: SiteProfile
   ) {
-    guard let index = publishingStore.drafts.firstIndex(where: { $0.id == draftID }) else {
+    guard let index = publishingStore.documents.draftIndex(for: draftID) else {
       return
     }
     guard publishingStore.drafts[index].belongs(toSiteProfileID: profile.id) else {

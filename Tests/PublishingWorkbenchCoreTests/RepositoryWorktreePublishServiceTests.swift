@@ -305,6 +305,25 @@ final class RepositoryWorktreePublishServiceTests: XCTestCase {
       try git(["rev-parse", "HEAD"], at: fixture.worktree).trimmedForPublishing, fixture.initialSHA)
   }
 
+  func testSharedStagedOnlyArticleSurvivesWholeRepositoryReview() throws {
+    let data = try WritingIntegrityFixture.load()
+    let fixture = try makeFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.base) }
+    let path = fixture.worktree.appendingPathComponent(data.stagedPath)
+    try Data(data.stagedBody.utf8).write(to: path)
+    _ = try git(["add", "--", data.stagedPath], at: fixture.worktree)
+    try FileManager.default.removeItem(at: path)
+    XCTAssertThrowsError(
+      try RepositoryWorktreePublishService().prepare(
+        profile: fixture.profile, commitMessage: "Publish")
+    ) { error in
+      guard case .dirtyIndex = error as? RepositoryWorktreePublishError else {
+        return XCTFail("Expected the staged-only article to block review")
+      }
+    }
+    XCTAssertEqual(try git(["show", ":" + data.stagedPath], at: fixture.worktree), data.stagedBody)
+  }
+
   func testRejectsDirtyIndexWithoutChangingIt() throws {
     let fixture = try makeFixture()
     defer { try? FileManager.default.removeItem(at: fixture.base) }

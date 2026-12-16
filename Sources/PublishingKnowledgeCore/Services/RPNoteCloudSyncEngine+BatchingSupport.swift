@@ -102,9 +102,20 @@ extension RPNoteCloudSyncEngine {
         guard pendingNames.contains(name), !attemptedInCurrentSend.contains(name),
           inFlight[name] == nil
         else { continue }
-        let candidate = try await adapter.localChange(id: id)
-        guard generation == lifecycleGeneration else { return nil }
-        guard let change = candidate else { continue }
+        let change: RPNoteCloudLocalChange
+        do {
+          let candidate = try await adapter.localChange(id: id)
+          guard generation == lifecycleGeneration else { return nil }
+          guard let candidate else { continue }
+          change = candidate
+        } catch {
+          // Keep the failing save pending. Earlier prepared groups must still be returned.
+          guard generation == lifecycleGeneration else { return nil }
+          setNoteFailure(id: id, error: error)
+          attemptedInCurrentSend.insert(name)
+          status = .failed(error.localizedDescription)
+          continue
+        }
         let group: RecordGroup
         do {
           group = try await makeRecordGroup(for: change)

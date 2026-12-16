@@ -467,7 +467,11 @@ extension WorkspaceAccessibilityUITests {
       )
     ).firstMatch
     XCTAssertTrue(bodyHit.waitForExistence(timeout: 10))
-    application.typeKey(.return, modifierFlags: [])
+    // The live search posts its results before the selection is synchronized.
+    let selected = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "isSelected == true"), object: bodyHit)
+    XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed)
+    query.typeKey(.return, modifierFlags: [])
     assertDisappears(palette)
 
     application.typeKey("f", modifierFlags: [.option, .command])
@@ -583,7 +587,14 @@ extension WorkspaceAccessibilityUITests {
         ?? application.menuButtons["写作工具"]
       application.activate()
       writingTools.click()
-      XCTAssertTrue(application.menuItems["文章大纲"].waitForExistence(timeout: 3))
+      if !writingTools.menus.firstMatch.waitForExistence(timeout: 1) {
+        application.activate()
+        writingTools.click()
+      }
+      let outline = writingTools.menuItems.matching(identifier: "markdown-outline-button")
+        .firstMatch
+      XCTAssertTrue(outline.waitForExistence(timeout: 3))
+      XCTAssertEqual(outline.title, "文章大纲")
       application.typeKey(.escape, modifierFlags: [])
     } else {
       for (identifier, expectedItem) in [
@@ -611,8 +622,9 @@ extension WorkspaceAccessibilityUITests {
     let title = element(identifier: "markdown-article-title")
     let metadata = element(identifier: "markdown-article-path-menu")
     let floatingToolbar = element(identifier: "markdown-editor-floating-toolbar")
-    XCTAssertLessThanOrEqual(title.frame.maxY, metadata.frame.minY)
-    XCTAssertLessThanOrEqual(metadata.frame.maxY, floatingToolbar.frame.minY)
+    XCTAssertLessThanOrEqual(floatingToolbar.frame.maxY, title.frame.minY)
+    XCTAssertLessThanOrEqual(floatingToolbar.frame.maxY, metadata.frame.minY)
+    XCTAssertLessThanOrEqual(title.frame.maxX, metadata.frame.minX)
     XCTAssertTrue(window.frame.contains(floatingToolbar.frame))
     metadata.click()
     XCTAssertTrue(application.menuItems["复制相对路径"].waitForExistence(timeout: 3))
@@ -905,8 +917,9 @@ extension WorkspaceAccessibilityUITests {
     let path = element(identifier: "markdown-article-path-menu")
     XCTAssertTrue(path.waitForExistence(timeout: 10), file: file, line: line)
     let floatingToolbar = element(identifier: "markdown-editor-floating-toolbar")
-    XCTAssertLessThanOrEqual(title.frame.maxY, path.frame.minY, file: file, line: line)
-    XCTAssertLessThanOrEqual(path.frame.maxY, floatingToolbar.frame.minY, file: file, line: line)
+    XCTAssertLessThanOrEqual(floatingToolbar.frame.maxY, title.frame.minY, file: file, line: line)
+    XCTAssertLessThanOrEqual(floatingToolbar.frame.maxY, path.frame.minY, file: file, line: line)
+    XCTAssertLessThanOrEqual(title.frame.maxX, path.frame.minX, file: file, line: line)
     XCTAssertTrue(
       window.frame.contains(title.frame),
       "The long title field must remain inside the workbench window.",
@@ -927,7 +940,7 @@ extension WorkspaceAccessibilityUITests {
       element(identifier: "workspace-inspector-toggle").click()
     }
     XCTAssertTrue(tabs.waitForExistence(timeout: 5))
-    tabs.radioButtons["信息"].click()
+    selectInspectorTab("信息", in: tabs)
     let inspector = element(identifier: "article-inspector")
     XCTAssertTrue(inspector.waitForExistence(timeout: 5))
     let picker = element(identifier: "article-state-picker")
@@ -962,7 +975,8 @@ extension WorkspaceAccessibilityUITests {
     // Park the pointer in the editor: no status-bar hover or overflow menu
     // opening may be needed to install either keyboard command.
     editor.click()
-    XCTAssertTrue(element(identifier: "markdown-cursor-position-button").waitForExistence(timeout: 5))
+    XCTAssertTrue(
+      element(identifier: "markdown-cursor-position-button").waitForExistence(timeout: 5))
     XCTAssertFalse(element(identifier: "markdown-version-history-button").exists)
 
     application.typeKey("l", modifierFlags: [.command])
@@ -1076,7 +1090,7 @@ extension WorkspaceAccessibilityUITests {
       element(identifier: "workspace-inspector-toggle").click()
     }
     XCTAssertTrue(tabs.waitForExistence(timeout: 5))
-    tabs.radioButtons["信息"].click()
+    selectInspectorTab("信息", in: tabs)
     let inspector = element(identifier: "article-inspector")
     XCTAssertTrue(inspector.waitForExistence(timeout: 5))
     let publishDates = inspector.datePickers.matching(
@@ -1225,10 +1239,10 @@ extension WorkspaceAccessibilityUITests {
     XCTAssertLessThan(toolbar.frame.width, editor.frame.width)
     XCTAssertGreaterThanOrEqual(toolbar.frame.minX, editor.frame.minX)
     XCTAssertLessThanOrEqual(toolbar.frame.maxX, editor.frame.maxX)
-    XCTAssertLessThanOrEqual(title.frame.maxY, path.frame.minY)
-    XCTAssertLessThanOrEqual(path.frame.maxY, toolbar.frame.minY)
-    let pathOrigin = path.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
-      .withOffset(CGVector(dx: 24, dy: 0))
+    XCTAssertLessThanOrEqual(toolbar.frame.maxY, title.frame.minY)
+    XCTAssertLessThanOrEqual(toolbar.frame.maxY, path.frame.minY)
+    XCTAssertLessThanOrEqual(title.frame.maxX, path.frame.minX)
+    let pathOrigin = path.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
     pathOrigin.click()
     if !path.menus.firstMatch.waitForExistence(timeout: 1) {
       pathOrigin.click()
@@ -1239,12 +1253,42 @@ extension WorkspaceAccessibilityUITests {
     application.typeKey(.escape, modifierFlags: [])
   }
 
+  func testWritingFocusIsSharedByShortcutToolbarAndEditorMenu() throws {
+    launchApplication(surface: "writing", screenshotContentSize: CGSize(width: 1440, height: 820))
+    let focus = element(identifier: "workspace-writing-focus")
+    let rail = "workspace-primary-navigation-rail"
+    let list = "writing-draft-list"
+    let inspector = "workspace-inspector"
+    for identifier in [rail, list, inspector] { assertIdentifierExists(identifier) }
+    application.activate()
+    application.typeKey("f", modifierFlags: [.command, .shift])
+    for identifier in [rail, list, inspector] { assertIdentifierDisappears(identifier) }
+    assertIdentifierExists("markdown-document-editor")
+    focus.click()
+    for identifier in [rail, list, inspector] { assertIdentifierExists(identifier) }
+
+    element(identifier: "markdown-editor-more-actions-menu").click()
+    let toggle = application.menuItems.matching(identifier: "markdown-focus-mode-toggle").firstMatch
+    XCTAssertTrue(toggle.waitForExistence(timeout: 3))
+    toggle.click()
+    for identifier in [rail, list, inspector] { assertIdentifierDisappears(identifier) }
+    application.typeKey("f", modifierFlags: [.command, .shift])
+    for identifier in [rail, list, inspector] { assertIdentifierExists(identifier) }
+
+    element(identifier: "workspace-inspector-toggle").click()
+    assertIdentifierDisappears(inspector)
+    focus.click()
+    assertIdentifierDisappears(rail)
+    focus.click()
+    assertIdentifierExists(list)
+    XCTAssertFalse(element(identifier: inspector).exists)
+  }
+
   func testWritingInspectorYieldsToTypingAndNarrowingBeforeArticleList() throws {
     launchApplication(surface: "writing", screenshotContentSize: CGSize(width: 1440, height: 820))
     let window = application.windows.firstMatch
-    // Raise the fixture through a clear title-bar area before checking controls.
-    window.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0))
-      .withOffset(CGVector(dx: 0, dy: 10)).click()
+    // The trailing title-bar area can contain the publish action.
+    activateWindow(window)
     let inspector = element(identifier: "workspace-inspector")
     let editor = element(identifier: "markdown-document-editor")
     XCTAssertTrue(inspector.waitForExistence(timeout: 10))
@@ -1286,8 +1330,8 @@ extension WorkspaceAccessibilityUITests {
     launchApplication(
       surface: "seo-social-preview", screenshotContentSize: CGSize(width: 1180, height: 820))
     let window = application.windows.firstMatch
-    window.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0))
-      .withOffset(CGVector(dx: 0, dy: 10)).click()
+    // The trailing title-bar area can contain the publish action.
+    activateWindow(window)
     let inspectorToggle = element(identifier: "workspace-inspector-toggle")
     XCTAssertTrue(inspectorToggle.waitForExistence(timeout: 10))
     XCTAssertTrue(element(identifier: "writing-draft-list").exists)

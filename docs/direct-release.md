@@ -40,7 +40,7 @@ Git 历史。准备更新已有公开仓时，传入它的独立 checkout，先�
 
 ## 一次性凭据配置
 
-公开稳定渠道由打包脚本固定 Sparkle 公钥。先在发行机钥匙串中找到或恢复与当前公钥匹配的私钥；`generate_keys --account "RepoPress" -p` 只查询公钥。若使用其他钥匙串账户名，设置 `REPOPRESS_SPARKLE_KEY_ACCOUNT`。正式打包会核对密钥是否匹配。下面的生成密钥命令仅用于建立全新渠道。Apple 公证凭据可在发行机上单独配置：
+公开稳定渠道由打包脚本固定 Sparkle 公钥。先在发行机钥匙串中找到或恢复与当前公钥匹配的私钥；打包与 appcast 脚本默认读取钥匙串账户 `ed25519`（可通过 `REPOPRESS_SPARKLE_KEY_ACCOUNT` 覆盖），`generate_keys --account "RepoPress" -p` 可查询对应账户公钥。正式打包会核对密钥是否匹配。下面的生成密钥命令仅用于建立全新渠道。Apple 公证凭据可在发行机上单独配置：
 
 ```bash
 .build/artifacts/sparkle/Sparkle/bin/generate_keys --account "RepoPress"
@@ -58,6 +58,7 @@ xcrun notarytool store-credentials "RepoPress-Notary"
 ```bash
 export DIRECT_DISTRIBUTION_APPLICATION_IDENTITY="Developer ID Application: ..."
 export DIRECT_DISTRIBUTION_NOTARY_PROFILE="RepoPress-Notary"
+export REPOPRESS_SPARKLE_KEY_ACCOUNT="RepoPress" # 若钥匙串使用默认账户 ed25519 则可省略
 ./script/package_direct_release.sh --github-releases --dry-run
 ./script/package_direct_release.sh --github-releases --release
 ```

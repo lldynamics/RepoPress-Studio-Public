@@ -24,7 +24,8 @@ public final class WorkbenchStore: ObservableObject {
   let draftRecoveryJournal: DraftRecoveryJournal
   let draftRecoveryWriteCoordinator = DraftRecoveryJournalWriteCoordinator()
   var draftRecoveryRecords: [UUID: DraftRecoveryRecord]
-  var draftRecoveryWriteTask: Task<Void, Never>?
+  let draftRecoveryAutosave = WorkbenchSaveDebouncer(
+    idle: .milliseconds(250), maximumWait: .seconds(1))
   var draftRecoveryWriteGeneration: UInt64 = 0
 
   /// Safe mode keeps the persisted workspace available while skipping
@@ -117,8 +118,7 @@ public final class WorkbenchStore: ObservableObject {
   private var childStoreCancellables = Set<AnyCancellable>()
   var preflightRefreshTask: Task<Void, Never>?
   var preflightRefreshGeneration: UInt64 = 0
-  var draftBodyCommitTasks: [UUID: Task<Void, Never>] = [:]
-  var draftBodyCommitFirstStagedAt: [UUID: Date] = [:]
+  var draftBodyCommitTasks: [UUID: WorkbenchSaveDebouncer] = [:]
   var draftWordCountRefreshTasks: [UUID: Task<Void, Never>] = [:]
   var draftWordCountBackfillTask: Task<Void, Never>?
   var siteDraftFileAutosaveTasks: [UUID: Task<Void, Never>] = [:]
@@ -375,19 +375,8 @@ public final class WorkbenchStore: ObservableObject {
         && (snapshot?.softwareGuideSeedVersion ?? 0)
           < ArticleDraft.currentSoftwareGuideSeedVersion
     }
-    var initialDrafts: [ArticleDraft]
-    if !snapshotDrafts.isEmpty {
-      initialDrafts = snapshotDrafts.map { draft in
-        var normalized = draft
-        normalized.normalizeLegacyScope()
-        return normalized
-      }
-    } else if shouldInstallDefaultSoftwareGuides {
-      initialDrafts = []
-    } else {
-      initialDrafts = [ArticleDraft.empty(profile: activeProfile)]
-    }
-    let draftsBeforeSoftwareGuideSeed = initialDrafts
+    var initialDrafts = ArticleDraft.normalizingLegacyScopes(in: snapshotDrafts)
+    let startupWordCountBackfillDrafts: [ArticleDraft]
     var initialSoftwareGuideSeedVersion = snapshot?.softwareGuideSeedVersion ?? 0
     var didInstallDefaultSoftwareGuides = false
     if shouldInstallDefaultSoftwareGuides {
@@ -399,38 +388,24 @@ public final class WorkbenchStore: ObservableObject {
       initialDrafts = synchronization.drafts
       initialSoftwareGuideSeedVersion = ArticleDraft.currentSoftwareGuideSeedVersion
       didInstallDefaultSoftwareGuides = true
-    }
-    // A missing persisted word count is a migration marker, but recalculating
-    // every loaded draft during startup changes the snapshot while site-file
-    // reconciliation and other startup services are still taking their
-    // baselines. Backfill the drafts created by this startup (and managed
-    // guides whose body was refreshed), while leaving unchanged loaded drafts
-    // for the normal body-edit path.
-    let startupWordCountBackfillDrafts = initialDrafts.filter { draft in
-      guard draft.wordCountNeedsRefresh else { return false }
-      if snapshotDrafts.isEmpty {
-        return true
+      // Only the guide migration can change a loaded body. Index guides alone,
+      // since ordinary drafts may all have missing word counts on older sites.
+      var oldGuideBodies: [UUID: String] = [:]
+      for draft in snapshotDrafts where draft.softwareGuideID != nil {
+        if oldGuideBodies[draft.id] == nil { oldGuideBodies[draft.id] = draft.bodyMarkdown }
       }
-      guard
-        let previousDraft = draftsBeforeSoftwareGuideSeed.first(where: {
-          $0.id == draft.id
-        })
-      else {
-        return true
+      startupWordCountBackfillDrafts = initialDrafts.filter {
+        $0.softwareGuideID != nil && $0.wordCountNeedsRefresh
+          && oldGuideBodies[$0.id] != $0.bodyMarkdown
       }
-      return previousDraft.bodyMarkdown != draft.bodyMarkdown
+    } else if initialDrafts.isEmpty {
+      initialDrafts = [ArticleDraft.empty(profile: activeProfile)]
+      startupWordCountBackfillDrafts = initialDrafts
+    } else {
+      // Leave unchanged legacy counts for the next body edit. Recalculating
+      // them now would also change the site-file reconciliation baseline.
+      startupWordCountBackfillDrafts = []
     }
-    let unresolvedDraftRecoveryRecords = loadedDraftRecoveryRecords.filter { record in
-      guard let draft = initialDrafts.first(where: { $0.id == record.draftID }) else {
-        return true
-      }
-      return draft.bodyMarkdown != record.recoveredBodyMarkdown
-    }
-    self.draftRecoveryRecords = Self.mergedRecoveryRecords(from: unresolvedDraftRecoveryRecords)
-    self.pendingDraftRecoveries = unresolvedDraftRecoveryRecords.sorted {
-      $0.capturedAt > $1.capturedAt
-    }
-    self.draftRecoveryJournalErrorMessage = draftRecoveryLoadErrorMessage
 
     self.softwareGuideSeedVersion = initialSoftwareGuideSeedVersion
     let initialDraftListContentScope: DraftListContentScope =
@@ -506,7 +481,7 @@ public final class WorkbenchStore: ObservableObject {
         }
       )
     )
-    self.publishingStore = PublishingStore(
+    let restoredPublishingStore = PublishingStore(
       profiles: initialProfiles,
       activeProfileID: initialActiveProfileID,
       drafts: initialDrafts,
@@ -534,6 +509,16 @@ public final class WorkbenchStore: ObservableObject {
       siteMaintenanceService: siteMaintenanceService,
       imageWorkbenchService: imageWorkbenchService
     )
+    self.publishingStore = restoredPublishingStore
+    let unresolvedDraftRecoveryRecords = loadedDraftRecoveryRecords.filter { record in
+      restoredPublishingStore.draft(for: record.draftID)?.bodyMarkdown
+        != record.recoveredBodyMarkdown
+    }
+    self.draftRecoveryRecords = Self.mergedRecoveryRecords(from: unresolvedDraftRecoveryRecords)
+    self.pendingDraftRecoveries = unresolvedDraftRecoveryRecords.sorted {
+      $0.capturedAt > $1.capturedAt
+    }
+    self.draftRecoveryJournalErrorMessage = draftRecoveryLoadErrorMessage
     observedDraftIDs = Set(initialDrafts.map(\.id))
     self.publishingStore.publishSession.executionRecords = (snapshot?.publishExecutionRecords ?? [])
       .map { record in
@@ -636,14 +621,11 @@ public final class WorkbenchStore: ObservableObject {
     repositoryDeploymentCoordinator.refreshTokenAvailability(store: self)
     aiStore.refreshAIKeyAvailability()
     for failure in snapshot?.deferredProjectFileWrites ?? [] {
-      guard
-        initialDrafts.contains(where: {
-          $0.id == failure.draftID && $0.siteProfileID == failure.profileID
-            && !$0.isGeneralDraft
-            && ($0.repositoryPath
-              ?? initialProfiles.first { $0.id == failure.profileID }?.markdownPath(for: $0))?
-              .normalizedRelativePath() == failure.repositoryPath.normalizedRelativePath()
-        })
+      guard let draft = restoredPublishingStore.draft(for: failure.draftID),
+        draft.siteProfileID == failure.profileID, !draft.isGeneralDraft,
+        (draft.repositoryPath
+          ?? initialProfiles.first { $0.id == failure.profileID }?.markdownPath(for: draft))?
+          .normalizedRelativePath() == failure.repositoryPath.normalizedRelativePath()
       else { continue }
       siteDraftFileSaveFailures[failure.draftID] = failure
       siteDraftFileSaveStates[failure.draftID] = .failed(
@@ -734,55 +716,39 @@ public final class WorkbenchStore: ObservableObject {
   }
 
   func scheduleDraftRecoveryJournalWrite() {
-    draftRecoveryWriteTask?.cancel()
     draftRecoveryWriteGeneration &+= 1
-    let generation = draftRecoveryWriteGeneration
-    let journal = draftRecoveryJournal
-    let coordinator = draftRecoveryWriteCoordinator
-    draftRecoveryWriteTask = Task { [weak self] in
+    draftRecoveryAutosave.schedule { [weak self] in
+      guard let generation = self?.draftRecoveryWriteGeneration,
+        let records = self?.draftRecoveryRecords, let journal = self?.draftRecoveryJournal,
+        let coordinator = self?.draftRecoveryWriteCoordinator
+      else { return }
       do {
-        try await Task.sleep(nanoseconds: 250_000_000)
-        try Task.checkCancellation()
-        guard self?.draftRecoveryWriteGeneration == generation else { return }
-        guard
-          let records = self?.draftRecoveryRecords.values.sorted(
-            by: { $0.capturedAt > $1.capturedAt }
-          )
-        else { return }
-        try Task.checkCancellation()
         _ = try await Task.detached(priority: .utility) {
-          try coordinator.save(records, to: journal, generation: generation)
+          try coordinator.save(Array(records.values), to: journal, generation: generation)
         }.value
-        try Task.checkCancellation()
-        self?.finishDraftRecoveryJournalWrite(
-          generation: generation,
-          failureDescription: nil
-        )
-      } catch is CancellationError {
-        return
+        self?.finishDraftRecoveryJournalWrite(generation: generation, failureDescription: nil)
       } catch {
-        guard !Task.isCancelled else { return }
         self?.finishDraftRecoveryJournalWrite(
-          generation: generation,
-          failureDescription: error.localizedDescription
-        )
+          generation: generation, failureDescription: error.localizedDescription)
       }
     }
   }
 
   func waitForPendingDraftRecoveryJournalWrite() async {
-    let task = draftRecoveryWriteTask
-    await task?.value
+    await draftRecoveryAutosave.wait()
   }
 
   @discardableResult
-  func flushDraftRecoveryJournal(pruningResolvedRecords: Bool = true) -> Bool {
-    draftRecoveryWriteTask?.cancel()
-    draftRecoveryWriteTask = nil
+  func flushDraftRecoveryJournal(
+    pruningResolvedRecords: Bool = true, discarding draftID: UUID? = nil
+  ) -> Bool {
+    draftRecoveryAutosave.cancel()
     draftRecoveryWriteGeneration &+= 1
     let generation = draftRecoveryWriteGeneration
+    var retained = draftRecoveryRecords
+    if let draftID { retained.removeValue(forKey: draftID) }
     if pruningResolvedRecords {
-      let resolvedDraftIDs = draftRecoveryRecords.compactMap { draftID, record -> UUID? in
+      let resolvedDraftIDs = retained.compactMap { draftID, record -> UUID? in
         guard let draft = drafts.first(where: { $0.id == draftID }),
           draft.bodyMarkdown == record.recoveredBodyMarkdown
         else {
@@ -791,16 +757,17 @@ public final class WorkbenchStore: ObservableObject {
         return draftID
       }
       for draftID in resolvedDraftIDs {
-        draftRecoveryRecords.removeValue(forKey: draftID)
+        retained.removeValue(forKey: draftID)
       }
     }
-    refreshPendingDraftRecoveries()
     do {
       try draftRecoveryWriteCoordinator.save(
-        Array(draftRecoveryRecords.values),
+        Array(retained.values),
         to: draftRecoveryJournal,
         generation: generation
       )
+      draftRecoveryRecords = retained
+      refreshPendingDraftRecoveries()
       finishDraftRecoveryJournalWrite(
         generation: generation,
         failureDescription: nil
@@ -820,7 +787,6 @@ public final class WorkbenchStore: ObservableObject {
     failureDescription: String?
   ) {
     guard draftRecoveryWriteGeneration == generation else { return }
-    draftRecoveryWriteTask = nil
     draftRecoveryJournalErrorMessage = failureDescription.map {
       CoreL10n.format("未保存草稿恢复日志写入失败：%@", $0)
     }

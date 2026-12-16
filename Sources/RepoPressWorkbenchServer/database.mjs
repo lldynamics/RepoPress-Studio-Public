@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, statfsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -56,6 +57,14 @@ CREATE TABLE IF NOT EXISTS local_drafts (
 );
 CREATE INDEX IF NOT EXISTS idx_local_drafts_site ON local_drafts(site_id, updated_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_local_drafts_request ON local_drafts(site_id, request_id) WHERE request_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS article_identities (
+  site_id TEXT NOT NULL,
+  locator TEXT NOT NULL,
+  document_id TEXT NOT NULL,
+  PRIMARY KEY (site_id, locator),
+  UNIQUE (site_id, document_id)
+);
 
 CREATE TABLE IF NOT EXISTS article_snapshots (
   id TEXT PRIMARY KEY,
@@ -489,6 +498,10 @@ export function openWorkbenchDatabase(dataDir) {
   db.exec("CREATE INDEX IF NOT EXISTS idx_reading_external_id ON reading_entries(external_account, external_id) WHERE external_account <> ''");
   db.exec('CREATE INDEX IF NOT EXISTS idx_reading_feed_original ON reading_entries(feed_id, original_url)');
   ensureColumn('reading_highlights', 'tags_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn('library_items', 'recycle_token', 'TEXT');
+  ensureColumn('publish_receipts', 'origin_digest', 'TEXT');
+  ensureColumn('article_snapshots', 'cover_attachment_id', 'TEXT');
+  ensureColumn('article_snapshots', 'is_private', 'INTEGER');
   ensureColumn('library_items', 'pinned', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('library_items', 'language', "TEXT NOT NULL DEFAULT ''");
   ensureColumn('library_items', 'original_html', "TEXT NOT NULL DEFAULT ''");
@@ -523,6 +536,24 @@ export function openWorkbenchDatabase(dataDir) {
       CREATE INDEX IF NOT EXISTS idx_recycle_site ON recycle_bin(site_id, deleted_at DESC);
       COMMIT;
     `);
+  }
+  // Adopt older recycled generations in deletion order. Leave snapshots
+  // created after a deletion with the later occupant of the same path.
+  db.exec('SAVEPOINT adopt_recycled_versions');
+  try {
+    for (const row of db.prepare(`SELECT r.* FROM recycle_bin r WHERE NOT EXISTS
+        (SELECT 1 FROM article_identities a WHERE a.site_id=r.site_id AND a.locator='recycled:'||r.id)
+        ORDER BY deleted_at, rowid`).all()) {
+      const key = 'document:' + randomUUID();
+      db.prepare('INSERT INTO article_identities VALUES (?,?,?)').run(row.site_id, 'recycled:' + row.id, key);
+      db.prepare(`UPDATE article_snapshots SET article_id=? WHERE site_id=? AND article_id=?
+        AND is_local_draft=0 AND created_at<=?`)
+        .run(key, row.site_id, Buffer.from(row.relative_path).toString('base64url'), row.deleted_at);
+    }
+    db.exec('RELEASE adopt_recycled_versions');
+  } catch (error) {
+    db.exec('ROLLBACK TO adopt_recycled_versions; RELEASE adopt_recycled_versions');
+    throw error;
   }
   db.prepare(`INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', '2')`).run();
 

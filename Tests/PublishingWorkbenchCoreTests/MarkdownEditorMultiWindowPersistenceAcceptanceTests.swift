@@ -6,8 +6,144 @@ import XCTest
 
 @testable import PublishingWorkbenchCore
 
+struct WritingIntegrityFixture: Decodable {
+  let stagedPath: String
+  let stagedBody: String
+  let edits: [String]
+
+  static func load() throws -> Self {
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent().appendingPathComponent("Fixtures/writing-integrity.json")
+    return try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+  }
+}
+
 @MainActor
 final class MarkdownEditorMultiWindowPersistenceAcceptanceTests: XCTestCase {
+  func testSharedLiteralEditsPersistAcrossReloadWithoutConflictCopies() throws {
+    let fixture = try RejectedBodyRecoveryFixture()
+    defer { fixture.remove() }
+    let store = fixture.makeStore()
+    store.createDraft()
+    let draft = try XCTUnwrap(store.selectedDraft)
+    let count = store.drafts.count
+    var previous = draft.bodyMarkdown
+    for body in try WritingIntegrityFixture.load().edits {
+      let buffer = store.draftBodyEditorBuffer(for: draft.id)
+      let staged = try XCTUnwrap(
+        store.stageDraftBody(
+          body, for: draft.id, baseRevision: buffer.revision, replacingBaseBody: previous,
+          preserveRejectedBody: true))
+      XCTAssertTrue(staged.wasAccepted)
+      XCTAssertNil(staged.conflictRecovery)
+      XCTAssertTrue(store.saveDraftImmediately(draftID: draft.id))
+      let reopened = fixture.makeStore()
+      let saved = try XCTUnwrap(reopened.draft(for: draft.id))
+      XCTAssertTrue(saved.bodyMarkdown.utf8.elementsEqual(body.utf8))
+      XCTAssertEqual(reopened.drafts.count, count)
+      previous = body
+    }
+  }
+
+  func testLiveBufferRejectsCanonicallyEquivalentButByteDistinctBaseAtCurrentRevision() throws {
+    let fixture = try RejectedBodyRecoveryFixture()
+    defer { fixture.remove() }
+    let store = fixture.makeStore()
+    store.createDraft()
+    let draft = try XCTUnwrap(store.selectedDraft)
+    let prefix = String(repeating: "段落🌲\r\n", count: 5_000)
+    let current = prefix + "é e\u{301}"
+    let stale = prefix + "e\u{301} é"
+    XCTAssertEqual(current, stale)
+    XCTAssertEqual(current.utf8.count, stale.utf8.count)
+    let staged = try XCTUnwrap(
+      store.stageDraftBody(current, for: draft.id, baseRevision: 0, preserveRejectedBody: true))
+    let copy = String(decoding: Array(current.utf8), as: UTF8.self)
+    let echo = try XCTUnwrap(
+      store.stageDraftBody(
+        copy, for: draft.id, baseRevision: staged.buffer.revision, replacingBaseBody: copy,
+        preserveRejectedBody: true))
+    XCTAssertTrue(echo.wasAccepted)
+    XCTAssertEqual(echo.buffer.revision, staged.buffer.revision)
+    let conflict = try XCTUnwrap(
+      store.stageDraftBody(
+        stale + "!", for: draft.id, baseRevision: staged.buffer.revision,
+        replacingBaseBody: stale, preserveRejectedBody: true))
+    XCTAssertFalse(conflict.wasAccepted)
+    XCTAssertNotNil(conflict.conflictRecovery)
+    let retained = store.draftBodyEditorBuffer(for: draft.id).bodyMarkdown
+    XCTAssertTrue(retained.utf8.elementsEqual(current.utf8))
+  }
+
+  func testMetadataFromAnotherWindowKeepsCommittedBodyAndWordCountAcrossReload() async throws {
+    let fixture = try RejectedBodyRecoveryFixture()
+    defer { fixture.remove() }
+    let store = fixture.makeStore()
+    store.createDraft()
+    var titleWindow = try XCTUnwrap(store.selectedDraft)
+    let id = titleWindow.id
+    let body = "第一窗口的新正文 🧑🏽‍💻\r\nCafe\u{301}\n"
+    let original = store.draftBodyEditorBuffer(for: id)
+    let staged = try XCTUnwrap(store.stageDraftBody(body, for: id, baseRevision: original.revision))
+    XCTAssertTrue(staged.wasAccepted)
+    store.flushDraftBodyEditorBuffer(for: id)
+    await store.waitForPendingDraftWordCountRefreshes()
+    XCTAssertTrue(store.saveCurrentStateSynchronously())
+    let committed = try XCTUnwrap(store.draft(for: id))
+    XCTAssertEqual(committed.editorMetadataRevision, titleWindow.editorMetadataRevision)
+    XCTAssertFalse(committed.wordCountNeedsRefresh)
+    XCTAssertGreaterThan(committed.wordCount, 0)
+    let clean = store.draftBodyEditorBuffer(for: id)
+    XCTAssertFalse(clean.isDirty)
+
+    // Body timestamps can coincide. The binding's purpose determines what it owns.
+    titleWindow.updatedAt = committed.updatedAt
+    titleWindow.title = "另一窗口只改标题"
+    titleWindow.tags = ["writing"]
+    XCTAssertTrue(store.updateDraftMetadataFromEditor(titleWindow))
+    let combined = try XCTUnwrap(store.draft(for: id))
+    XCTAssertEqual(Array(combined.bodyMarkdown.utf8), Array(body.utf8))
+    XCTAssertEqual(combined.wordCount, committed.wordCount)
+    XCTAssertFalse(combined.wordCountNeedsRefresh)
+    XCTAssertEqual(combined.writingActivity, committed.writingActivity)
+    XCTAssertEqual(store.draftBodyEditorBuffer(for: id), clean)
+    XCTAssertTrue(store.flushPendingChanges())
+    let reopened = fixture.makeStore()
+    let saved = try XCTUnwrap(reopened.draft(for: id))
+    XCTAssertEqual(Array(saved.bodyMarkdown.utf8), Array(body.utf8))
+    XCTAssertEqual(saved.title, titleWindow.title)
+    XCTAssertEqual(saved.tags, titleWindow.tags)
+    XCTAssertEqual(saved.wordCount, committed.wordCount)
+  }
+
+  func testMetadataMergeKeepsPendingInputAndRejectsStaleMetadataOrDeletedDraft() throws {
+    let fixture = try RejectedBodyRecoveryFixture()
+    defer { fixture.remove() }
+    let store = fixture.makeStore()
+    store.createDraft()
+    var edit = try XCTUnwrap(store.selectedDraft)
+    var stale = edit
+    let buffer = store.draftBodyEditorBuffer(for: edit.id)
+    let accepted = try XCTUnwrap(
+      store.stageDraftBody("尚未自动保存", for: edit.id, baseRevision: buffer.revision))
+    let recovery = try XCTUnwrap(store.draftRecoveryRecords[edit.id])
+    edit.summary = "有效的摘要"
+    XCTAssertTrue(store.updateDraftMetadataFromEditor(edit))
+    XCTAssertEqual(store.draftBodyEditorBuffer(for: edit.id), accepted.buffer)
+    XCTAssertEqual(store.draftRecoveryRecords[edit.id], recovery)
+    stale.summary = "陈旧的摘要"
+    XCTAssertFalse(store.updateDraftMetadataFromEditor(stale))
+    XCTAssertEqual(store.draft(for: edit.id)?.summary, edit.summary)
+    XCTAssertEqual(store.draft(for: edit.id)?.bodyMarkdown, accepted.buffer.bodyMarkdown)
+    XCTAssertTrue(store.flushPendingChanges())
+    let saved = try XCTUnwrap(fixture.makeStore().draft(for: edit.id))
+    XCTAssertEqual(saved.bodyMarkdown, accepted.buffer.bodyMarkdown)
+    XCTAssertEqual(saved.summary, edit.summary)
+    store.deleteDraft(id: edit.id)
+    XCTAssertFalse(store.updateDraftMetadataFromEditor(saved))
+    XCTAssertNil(store.draft(for: edit.id))
+  }
+
   func testStaleWindowWritesFlushAndReloadLatestBodyMetadataAndSessionState() throws {
     let rootURL = try TestWorkbenchFactory.temporaryDirectoryURL(
       prefix: "MarkdownEditorMultiWindowPersistence"

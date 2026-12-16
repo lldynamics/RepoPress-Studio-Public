@@ -22,6 +22,12 @@ extension WorkbenchStore {
     publishingStore.setPublishActionMessage(message, status: status, source: source)
   }
 
+  func setGitActionFailure(_ error: any Error, status: PublishActionMessageStatus = .failure) {
+    publishingStore.setPublishActionMessage(
+      error.localizedDescription, status: status, source: .gitOperation, diagnosis: .classify(error)
+    )
+  }
+
   func setGitActionMessage(
     _ message: String?,
     status: PublishActionMessageStatus

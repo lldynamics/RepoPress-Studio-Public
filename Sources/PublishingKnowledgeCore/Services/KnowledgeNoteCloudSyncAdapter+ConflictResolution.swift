@@ -1,6 +1,20 @@
 import Foundation
 
 extension KnowledgeNoteCloudSyncAdapter {
+  func invalidateRestoredDeletions(_ ids: Set<UUID>) {
+    // Invalidate queued deletions before releasing the gate. The next scan persists
+    // the new revision. A restart also reconciles against the live database first.
+    for id in ids {
+      let key = Self.key(id)
+      guard var entry = state?.entries[key], entry.pendingKind == .tombstone else { continue }
+      entry.pendingKind = nil
+      entry.pendingRevision = nil
+      entry.pendingDeletedAt = nil
+      entry.cachedLocalFingerprint = nil
+      state?.entries[key] = entry
+    }
+  }
+
   func computeLocalChangesLocked(includeBodies: Bool) async throws -> (
     ids: [UUID], changes: [RPNoteCloudLocalChange]
   ) {
@@ -25,6 +39,12 @@ extension KnowledgeNoteCloudSyncAdapter {
       let key = Self.key(id)
       var entry = updated.entries[key] ?? Entry()
       let fingerprint = fingerprints[id]
+      if !includeBodies, entry.pendingKind == .note, entry.pendingRevision != nil,
+        let fingerprint, entry.cachedLocalFingerprint == fingerprint
+      {
+        ids.append(id)
+        continue
+      }
       if entry.baselineKind == .note,
         entry.pendingKind == nil,
         entry.localBaselineRevision != nil,
@@ -60,11 +80,7 @@ extension KnowledgeNoteCloudSyncAdapter {
         entry.pendingRevision = nil
       }
       entry.currentRevision = revision
-      entry.cachedLocalFingerprint =
-        (entry.baselineKind == .note && entry.pendingKind == nil
-          && entry.localBaselineRevision == revision)
-        ? fingerprint
-        : nil
+      entry.cachedLocalFingerprint = fingerprint
       updated.entries[key] = entry
       if entry.pendingKind == .note, let pendingRevision = entry.pendingRevision {
         ids.append(id)

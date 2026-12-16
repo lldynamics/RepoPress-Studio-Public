@@ -39,6 +39,28 @@ exit 0
 EOF
 chmod +x "$fixture_root/bin/xcrun"
 
+if [[ -x /usr/libexec/PlistBuddy ]]; then
+  # A capture app that exits during launch must not produce a trace receipt.
+  short_lived="$fixture_root/ShortLived.app"
+  mkdir -p "$short_lived/Contents/MacOS"
+  /usr/libexec/PlistBuddy -c 'Add :PersonalSitePublisherScreenshotCaptureBuild bool true' \
+    "$short_lived/Contents/Info.plist" >/dev/null
+  # Use an already installed executable so a new shell script's launch
+  # overhead does not dominate the short pre-attach window on a busy host.
+  ln -s /usr/bin/true "$short_lived/Contents/MacOS/PersonalSitePublisherMac"
+  if PATH="$fixture_root/bin:$PATH" bash "$SCRIPT" --scenario markdown-typing \
+    --skip-build --app-bundle "$short_lived" --output-directory "$fixture_root/early-exit" \
+    --note "early exit fixture" >"$fixture_root/early-exit.log" 2>&1; then
+    echo "a short-lived application unexpectedly completed a recording" >&2
+    exit 1
+  fi
+  if ! grep -Fq 'Markdown capture app exited before Instruments could attach' "$fixture_root/early-exit.log"; then
+    echo "expected the pre-attach exit diagnostic, got:" >&2
+    cat "$fixture_root/early-exit.log" >&2
+    exit 1
+  fi
+fi
+
 custom_build_bundle="$fixture_root/isolated output/RepoPress Review.app"
 set +e
 build_output="$(
@@ -367,6 +389,7 @@ def write_table(path: Path, columns: list[str], rows: list[dict[str, str]]) -> N
 
 
 def signpost_rows(
+    typing_draw_count: int | None = None,
     include_fallback: bool = False,
     include_deactivation: bool = False,
     inline_attachment_count: int = 0,
@@ -499,6 +522,16 @@ def signpost_rows(
                 },
             ]
         )
+        if is_typing and typing_draw_count is not None:
+            probe = {
+                "name": "AutoTypingToDraw",
+                "subsystem": APP_SUBSYSTEM,
+                "identifier": f"typing-draw-{index}",
+                "process": APP,
+            }
+            rows.append(dict(probe, **{"event-type": "Begin", "time": str(begin + 2_000_000)}))
+            if index < typing_draw_count:
+                rows.append(dict(probe, **{"event-type": "End", "time": str(begin + 14_000_000)}))
     for index in range(inline_attachment_count):
         begin = START + 150_000_000 + index * 100_000_000
         rows.extend(
@@ -625,6 +658,7 @@ def analyze_fixture(
     root: Path,
     name: str,
     *,
+    typing_draw_count=None,
     fallback=False,
     deactivation=False,
     scenario="markdown-scroll",
@@ -647,6 +681,7 @@ def analyze_fixture(
         signposts,
         ["name", "subsystem", "event-type", "time", "identifier", "message", "process", "thread"],
         signpost_rows(
+            typing_draw_count=typing_draw_count,
             include_fallback=fallback,
             include_deactivation=deactivation,
             inline_attachment_count=inline_attachment_count,
@@ -957,6 +992,22 @@ with tempfile.TemporaryDirectory() as temporary_directory:
     assert typing_report["validation"][
         "inlineAttachmentSettleGraceMilliseconds"
     ] == 500.0
+    assert typing_report["automaticTyping"]["editToDraw"] is None
+    for count in (0, 3, 5):
+        probe, valid, passed = analyze_fixture(
+            root, f"typing-to-draw-{count}", scenario="markdown-typing",
+            typing_draw_count=count, drawings_attachment_count=1,
+        )
+        assert valid and passed
+        assert probe["automaticTyping"]["stepP95Milliseconds"] == 1.0
+        assert probe["automaticTyping"]["editToDraw"] == {
+            "sampleCount": count,
+            "unmatchedBeginCount": 5 - count,
+            "allStepsDrawn": count == 5,
+            "medianMilliseconds": 12.0 if count else None,
+            "p95Milliseconds": 12.0 if count else None,
+            "maximumMilliseconds": 12.0 if count else None,
+        }
 
     manual_typing_report, interaction_valid, performance_passed = analyze_fixture(
         root,
@@ -973,6 +1024,7 @@ with tempfile.TemporaryDirectory() as temporary_directory:
     assert not manual_typing_report["performancePassed"]
     assert manual_typing_report["manualScroll"] is None
     assert manual_typing_report["automaticTyping"]["programmaticEditing"] is False
+    assert manual_typing_report["automaticTyping"]["editToDraw"] is None
     assert manual_typing_report["automaticTyping"]["imeComposition"] is None
     assert manual_typing_report["inlineAttachmentEvidence"][
         "settleGraceMilliseconds"

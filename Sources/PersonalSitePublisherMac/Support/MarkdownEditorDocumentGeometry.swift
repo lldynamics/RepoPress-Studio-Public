@@ -50,14 +50,47 @@ enum MarkdownEditorDocumentGeometry {
     return viewport.intersects(insertionRect) ? nil : insertionRect
   }
 
-  static func height(in textView: NSTextView) -> CGFloat? {
+  struct EstimateInput: Equatable {
+    let containerWidth: CGFloat
+    let fontSize: CGFloat
+    let lineSpacing: CGFloat
+    let verticalInset: CGFloat
+    let calibratedSampleRange: NSRange
+    let calibratedSampleHeight: CGFloat?
+  }
+
+  /// Usage bounds and the visible rect are live. Only reuse the expensive
+  /// line scan when the literal source and every calibration input match.
+  final class EstimateCache {
+    private var cached: (source: NSString, input: EstimateInput, height: CGFloat)?
+    private(set) var scanCount = 0
+
+    func estimate(in source: NSString, input: EstimateInput) -> CGFloat {
+      if let cached, input == cached.input, source.length == cached.source.length,
+        source === cached.source || CFStringCompare(source, cached.source, []) == .compareEqualTo
+      {
+        return cached.height
+      }
+      scanCount += 1
+      let height = MarkdownColdStartHeightEstimator.estimatedDocumentHeight(
+        in: source, containerWidth: input.containerWidth, fontSize: input.fontSize,
+        lineSpacing: input.lineSpacing, verticalInset: input.verticalInset,
+        calibratedSampleRange: input.calibratedSampleRange,
+        calibratedSampleHeight: input.calibratedSampleHeight)
+      if let snapshot = source.copy() as? NSString { cached = (snapshot, input, height) }
+      return height
+    }
+  }
+
+  static func height(in textView: NSTextView, cache: EstimateCache? = nil) -> CGFloat? {
     guard let layoutManager = textView.textLayoutManager else { return nil }
-    let source = textView.string as NSString
     let hasFoldedBodySections =
       !((textView as? DroppableMarkdownTextView)?.markdownFoldedSectionDrawings.isEmpty ?? true)
-    if source.length >= MarkdownColdStartHeightEstimator.thresholdUTF16Length,
-      !hasFoldedBodySections
+    if !hasFoldedBodySections,
+      MarkdownTextKit2RangeAdapter.documentLength(in: textView)
+        >= MarkdownColdStartHeightEstimator.thresholdUTF16Length
     {
+      let source = textView.string as NSString
       let visibleMaxY = textView.enclosingScrollView?.documentVisibleRect.maxY ?? 0
       let usageMaxY = layoutManager.usageBoundsForTextContainer.maxY
       // Defer synchronous full-document tail layout on cold start of ultra-long manuscripts
@@ -79,8 +112,7 @@ enum MarkdownEditorDocumentGeometry {
       let lineSpacing =
         (textView.defaultParagraphStyle?.lineSpacing)
         ?? ((textView.typingAttributes[.paragraphStyle] as? NSParagraphStyle)?.lineSpacing ?? 6)
-      let estimated = MarkdownColdStartHeightEstimator.estimatedDocumentHeight(
-        in: source,
+      let input = EstimateInput(
         containerWidth: containerWidth,
         fontSize: fontSize,
         lineSpacing: lineSpacing,
@@ -88,6 +120,7 @@ enum MarkdownEditorDocumentGeometry {
         calibratedSampleRange: sampleRange,
         calibratedSampleHeight: sampleHeight
       )
+      let estimated = (cache ?? EstimateCache()).estimate(in: source, input: input)
       if visibleMaxY < estimated * 0.82 {
         let combined = max(usageMaxY + textView.textContainerInset.height * 2, estimated)
         return combined.isFinite ? max(0, combined) : nil
@@ -128,7 +161,7 @@ enum MarkdownEditorDocumentGeometry {
   }
 
   static func ensureSelectionLayout(in textView: NSTextView) {
-    let length = (textView.string as NSString).length
+    let length = MarkdownTextKit2RangeAdapter.documentLength(in: textView)
     let location = min(max(0, textView.selectedRange().location - 1), max(0, length - 1))
     let range = NSRange(location: location, length: min(1, length))
     if let textRange = MarkdownTextKit2RangeAdapter.textRange(for: range, in: textView) {
@@ -141,6 +174,12 @@ enum MarkdownEditorDocumentGeometry {
   /// without reentering layout or cancelling its resize/selection requests.
   @MainActor
   final class Observer {
+    private var cache = EstimateCache()
+
+    func height(in textView: NSTextView) -> CGFloat? {
+      MarkdownEditorDocumentGeometry.height(in: textView, cache: cache)
+    }
+
     private weak var manager: NSTextLayoutManager?
     private var observation: NSKeyValueObservation?
     private var storageObservation: AnyCancellable?
@@ -151,6 +190,7 @@ enum MarkdownEditorDocumentGeometry {
 
     func observe(_ manager: NSTextLayoutManager?, onChange: @escaping @MainActor () -> Void) {
       guard self.manager !== manager else { return }
+      cache = EstimateCache()
       observation = nil
       storageObservation = nil
       self.manager = manager

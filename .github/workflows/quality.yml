@@ -66,6 +66,7 @@ jobs:
             --check swift-module-boundaries --check ui-product-contract \
             --check accessibility-static --check repository-source-boundary \
             --check build-version --check shared-repopress-source-lock \
+            --check signing-identity-consistency \
             --result-json .build/public-quality.json
       - name: Build strictly and run complete test inventory
         run: |
@@ -83,6 +84,13 @@ jobs:
             --check swift-coverage \
             --result-json .build/pr-coverage-gate-result.json \
             --summary-markdown .build/pr-coverage-gate-summary.md
+      - name: Set up Node.js for macOS workbench native checks
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Test browser workbench and macOS native module
+        run: ./script/check_release_gate.sh --check browser-workbench
       - name: Publish public quality summary
         if: always()
         run: |

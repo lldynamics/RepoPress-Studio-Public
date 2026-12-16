@@ -1,3 +1,4 @@
+import { buildFolderGraph } from './library-folders.mjs';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
@@ -64,105 +65,6 @@ function sliceSafeUTF16(text, start, maxLength) {
     if (code >= 0xD800 && code <= 0xDBFF) end -= 1;
   }
   return { slice: text.slice(from, end), next: end < text.length ? end : null };
-}
-
-function buildFolderGraph(db, activeRows = null) {
-  const stored = db.prepare(
-    'SELECT id, name, parent_id, default_corpus_role, created_at, updated_at FROM library_folders ORDER BY name COLLATE NOCASE ASC, created_at ASC'
-  ).all();
-  const byID = new Map(stored.map(f => [f.id, f]));
-  const childrenByParent = new Map();
-  for (const folder of stored) {
-    const parentKey = folder.parent_id && byID.has(folder.parent_id) ? folder.parent_id : '';
-    const list = childrenByParent.get(parentKey) || [];
-    list.push(folder);
-    childrenByParent.set(parentKey, list);
-  }
-  const directCounts = new Map();
-  const legacyFolders = new Set();
-  if (activeRows) {
-    for (const row of activeRows) {
-      if (!row.folder) continue;
-      directCounts.set(row.folder, (directCounts.get(row.folder) || 0) + 1);
-      if (!byID.has(row.folder)) legacyFolders.add(row.folder);
-    }
-  }
-  const displayPathFor = id => {
-    if (!id) return '';
-    if (!byID.has(id)) return id;
-    const parts = [];
-    const seen = new Set();
-    let cursor = id;
-    while (cursor && byID.has(cursor) && !seen.has(cursor)) {
-      seen.add(cursor);
-      const node = byID.get(cursor);
-      parts.push(node.name);
-      cursor = node.parent_id || '';
-    }
-    return parts.reverse().join(' / ');
-  };
-  const descendantIDsFor = id => {
-    const result = new Set([id]);
-    const queue = [id];
-    while (queue.length) {
-      const current = queue.shift();
-      for (const child of childrenByParent.get(current) || []) {
-        if (!result.has(child.id)) {
-          result.add(child.id);
-          queue.push(child.id);
-        }
-      }
-    }
-    return result;
-  };
-  const effectiveRoleFor = id => {
-    if (!id || !byID.has(id)) return '';
-    const seen = new Set();
-    let cursor = id;
-    while (cursor && byID.has(cursor) && !seen.has(cursor)) {
-      seen.add(cursor);
-      const node = byID.get(cursor);
-      if (node.default_corpus_role) return node.default_corpus_role;
-      cursor = node.parent_id || '';
-    }
-    return '';
-  };
-  const flattened = [];
-  const visited = new Set();
-  const walk = (parentKey, depth) => {
-    for (const folder of childrenByParent.get(parentKey) || []) {
-      if (visited.has(folder.id)) continue;
-      visited.add(folder.id);
-      const descendants = descendantIDsFor(folder.id);
-      let documentCount = 0;
-      for (const descID of descendants) documentCount += directCounts.get(descID) || 0;
-      flattened.push({
-        id: folder.id,
-        name: folder.name,
-        parentID: folder.parent_id || '',
-        depth,
-        displayPath: displayPathFor(folder.id),
-        defaultCorpusRole: folder.default_corpus_role || '',
-        effectiveDefaultCorpusRole: effectiveRoleFor(folder.id),
-        documentCount
-      });
-      walk(folder.id, depth + 1);
-    }
-  };
-  walk('', 0);
-  for (const name of [...legacyFolders].sort((a, b) => a.localeCompare(b))) {
-    flattened.push({
-      id: name,
-      name,
-      parentID: '',
-      depth: 0,
-      displayPath: name,
-      defaultCorpusRole: '',
-      effectiveDefaultCorpusRole: '',
-      documentCount: directCounts.get(name) || 0
-    });
-  }
-  return { byID, flattened, displayPathFor, descendantIDsFor, effectiveRoleFor };
 }
 
 function sha256Hex(value) {
@@ -379,7 +281,7 @@ export class LibraryStore {
     }
     const bin = pref === 'auto' ? 'pdftotext' : this.tools.pdftotext;
     try {
-      await execFileAsync(bin, ['-v'], { shell: false, timeout: 3000 });
+      await execFileAsync(bin, ['-v'], { shell: false, timeout: 3000, env: { PATH: process.env.PATH } });
       this._pdftotextChecked = bin;
       return bin;
     } catch {
@@ -416,7 +318,9 @@ export class LibraryStore {
       const inPath = join(work, 'input.pdf');
       const outPath = join(work, 'output.txt');
       writeFileSync(inPath, bytes, { mode: 0o600 });
-      await execFileAsync(bin, ['-enc', 'UTF-8', inPath, outPath], { shell: false, timeout: 30_000 });
+      await execFileAsync(bin, ['-enc', 'UTF-8', inPath, outPath], {
+        shell: false, timeout: 30_000, env: { PATH: process.env.PATH }
+      });
       const raw = readFileSync(outPath, 'utf8');
       // Poppler terminates each page with a form feed, including a blank page.
       const pages = raw.replace(/\f$/u, '').split('\f').map(page => page.trim());
@@ -943,14 +847,16 @@ export class LibraryStore {
       : cleanSort === 'titleAsc'
         ? 'title COLLATE NOCASE ASC, library_items.rowid ASC'
         : 'updated_at DESC, library_items.rowid ASC';
-    let ranked = semanticIDs || [];
+    const ranked = semanticIDs || [];
+    let fullText = '';
     if (semanticIDs && !ranked.length) return { items: [], pageSize: PAGE_SIZE, more: false };
     if (q && mode === 'related' && !semanticIDs) {
       const ftsQuery = sanitizeFTSQuery(q);
       if (ftsQuery) {
         try {
-          ranked = db.prepare('SELECT id FROM library_fts WHERE library_fts MATCH ? ORDER BY bm25(library_fts) LIMIT 200')
-            .all(ftsQuery).map(row => row.id);
+          if (db.prepare('SELECT 1 FROM library_fts WHERE library_fts MATCH ? LIMIT 1').get(ftsQuery)) {
+            fullText = ftsQuery;
+          }
         } catch {}
       }
     }
@@ -965,6 +871,10 @@ export class LibraryStore {
       from = 'json_each(:ranked) AS ranked CROSS JOIN library_items ON library_items.id = ranked.value';
       args.ranked = JSON.stringify(ranked);
       order = 'ranked.key';
+    } else if (fullText) {
+      from = '(SELECT id AS match_id, rank AS relevance, rowid AS ordinal FROM library_fts WHERE library_fts MATCH :fts) AS matches JOIN library_items ON library_items.id = matches.match_id';
+      args.fts = fullText;
+      order = 'matches.relevance, matches.ordinal';
     } else if (q) {
       const fields = ['title', 'summary', 'tags_json'];
       if (mode === 'related') fields.push('body');
@@ -1018,7 +928,7 @@ export class LibraryStore {
     let querySQL = metadataSearch
       ? metadataListSQL(fields, where, this.database.metadataIndexes, args.folder !== undefined, rules.length > 0)
       : `SELECT ${fields} FROM ${from} WHERE ${where} ORDER BY ${order}`;
-    if (!metadataSearch && cleanSort !== 'updatedDesc' && !ranked.length) {
+    if (!metadataSearch && cleanSort !== 'updatedDesc' && !ranked.length && !fullText) {
       querySQL = `SELECT ${fields} FROM library_items WHERE ${where} ORDER BY ${order}`;
     }
     querySQL += ' LIMIT :rowLimit';
@@ -1067,7 +977,7 @@ export class LibraryStore {
         const signals = [];
         if (String(row.title || '').toLowerCase().includes(lowerQuery)) signals.push('title');
         if (semanticIDs) signals.push('semantic');
-        if (hitIndex >= 0 || (!semanticIDs && ranked.length)) signals.push('fullText');
+        if (hitIndex >= 0 || fullText) signals.push('fullText');
         item.signals = signals;
       }
       items.push(item);
@@ -1254,13 +1164,13 @@ export class LibraryStore {
   recycle({ items = [] }) {
     const db = this.ensureDB();
     const nowISO = new Date().toISOString();
-    const markDeleted = db.prepare('UPDATE library_items SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL');
+    const markDeleted = db.prepare('UPDATE library_items SET deleted_at = ?, recycle_token = ? WHERE id = ? AND deleted_at IS NULL');
     const delFTS = db.prepare('DELETE FROM library_fts WHERE id = ?');
     return libraryTransaction(db, () => {
       let count = 0;
       for (const entry of items) {
         const id = String(entry?.id || '');
-        const info = markDeleted.run(nowISO, id);
+        const info = markDeleted.run(nowISO, randomUUID(), id);
         if (info.changes > 0) {
           delFTS.run(id);
           count++;
@@ -1274,7 +1184,7 @@ export class LibraryStore {
     const db = this.ensureDB();
     const q = String(query || '').trim();
     const rows = db.prepare(`
-      SELECT id, title, kind, version, deleted_at, bytes
+      SELECT id, title, kind, COALESCE(recycle_token, deleted_at) AS version, deleted_at, bytes
         + COALESCE((SELECT length(data) FROM library_item_media WHERE item_id = i.id), 0)
         + COALESCE((SELECT sum(length(data)) FROM library_note_attachments WHERE item_id = i.id), 0)
         + length(CAST(original_html AS BLOB)) AS bytes
@@ -1297,16 +1207,14 @@ export class LibraryStore {
     return { items, totalBytes };
   }
 
-  emptyRecycleBin({ confirmed = false } = {}) {
-    if (!confirmed) throw new WorkbenchError(400, 'Confirm emptying the recycle bin.');
-    const { items } = this.recycleBin();
-    if (!items.length) return { count: 0 };
-    return this.recycleDelete({ items, confirmed: true });
+  emptyRecycleBin({ confirmed = false, items } = {}) {
+    if (!confirmed || !Array.isArray(items)) throw new WorkbenchError(400, 'Confirm the displayed recycle bin.');
+    return this.recycleDelete({ items, confirmed: true }, true);
   }
 
   recycleRestore({ items = [] }) {
     const db = this.ensureDB();
-    const clearDeleted = db.prepare('UPDATE library_items SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL');
+    const clearDeleted = db.prepare('UPDATE library_items SET deleted_at = NULL, recycle_token = NULL WHERE id = ? AND deleted_at IS NOT NULL AND COALESCE(recycle_token, deleted_at) = ?');
     const selectItem = db.prepare('SELECT * FROM library_items WHERE id = ?');
     const ftsStatements = {
       delFTS: db.prepare('DELETE FROM library_fts WHERE id = ?'),
@@ -1316,7 +1224,8 @@ export class LibraryStore {
       let count = 0;
       for (const entry of items) {
         const id = String(entry?.id || '');
-        const info = clearDeleted.run(id);
+        const info = clearDeleted.run(id, entry?.version ?? null);
+        if (!info.changes) throw new WorkbenchError(409, 'Recycle bin changed. Refresh before restoring.');
         if (info.changes > 0) {
           const row = selectItem.get(id);
           if (row) this.syncFTS(row, ftsStatements);
@@ -1327,10 +1236,10 @@ export class LibraryStore {
     });
   }
 
-  recycleDelete({ items = [], confirmed = false }) {
+  recycleDelete({ items = [], confirmed = false }, entireBin = false) {
     if (!confirmed) throw new WorkbenchError(400, 'Confirm permanent deletion.');
     const db = this.ensureDB();
-    const delItem = db.prepare('DELETE FROM library_items WHERE id = ? AND deleted_at IS NOT NULL');
+    const delItem = db.prepare('DELETE FROM library_items WHERE id = ? AND deleted_at IS NOT NULL AND COALESCE(recycle_token, deleted_at) = ?');
     const delFTS = db.prepare('DELETE FROM library_fts WHERE id = ?');
     const delRevisions = db.prepare('DELETE FROM library_revisions WHERE item_id = ?');
     const delAnnotations = db.prepare('DELETE FROM library_annotations WHERE item_id = ?');
@@ -1339,7 +1248,8 @@ export class LibraryStore {
       let count = 0;
       for (const entry of items) {
         const id = String(entry?.id || '');
-        const info = delItem.run(id);
+        const info = delItem.run(id, entry?.version ?? null);
+        if (!info.changes) throw new WorkbenchError(409, 'Recycle bin changed. Refresh before deleting.');
         if (info.changes > 0) {
           delFTS.run(id);
           delRevisions.run(id);
@@ -1347,6 +1257,9 @@ export class LibraryStore {
           delBacklinks.run(id);
           count++;
         }
+      }
+      if (entireBin && db.prepare('SELECT 1 FROM library_items WHERE deleted_at IS NOT NULL LIMIT 1').get()) {
+        throw new WorkbenchError(409, 'Recycle bin changed. Review all items before emptying.');
       }
       return { count };
     });

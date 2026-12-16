@@ -5,7 +5,7 @@ import SwiftUI
 struct MacMarkdownComposerView: View {
   @Environment(\.workbenchAccentColor) private var workbenchAccentColor
   @Environment(\.colorScheme) var colorScheme
-  @Binding var draft: ArticleDraft
+  @MarkdownComposerDraftAccess var draft: ArticleDraft
   let store: WorkbenchStore
   let bindingFlushClock: any Clock<Duration>
   let richTextCopyPasteboard: NSPasteboard
@@ -31,13 +31,13 @@ struct MacMarkdownComposerView: View {
   @State var editorStatisticsState = MarkdownComposerStatisticsState()
   @StateObject var zenModeController = ZenModeController()
   @StateObject var articleInfoAssist = ArticleInfoAssistController()
-  @SceneStorage("workspace.focusMode") var isFocusModeActive = false
+  @Environment(\.workspaceWritingFocus) var windowFocus
+  @State var independentFocus = false
   @State var attachmentState = MarkdownComposerAttachmentState()
   @State var selectionActionState = MarkdownComposerSelectionActionState()
   @State var selectionBubblePresentationState = MarkdownSelectionBubblePresentationState()
   @State var presentationState = MarkdownComposerPresentationState()
   @State var analysisState = MarkdownComposerAnalysisState()
-  @State var editorDocumentBodyOffsetCache: Int
   @State var markdownSSGDerivedData = MarkdownComposerSSGDerivedData.empty
   @State var editorSessionSaveCoordinator: MacMarkdownEditorSessionSaveCoordinator
   @State var pendingInlineStructuredEditApplyRequestID: UUID?
@@ -106,7 +106,7 @@ struct MacMarkdownComposerView: View {
     onPeerScrollPositionChanged: ((MarkdownScrollSyncPosition) -> Void)? = nil,
     onCommandTargetReady: ((MarkdownEditorCommandTarget) -> Void)? = nil
   ) {
-    _draft = draft
+    _draft = MarkdownComposerDraftAccess(store: store, projectedValue: draft)
     self.isActiveEditorPane = isActiveEditorPane
     self.onActivateEditorPane = onActivateEditorPane
     self.onPeerScrollPositionChanged = onPeerScrollPositionChanged
@@ -119,16 +119,6 @@ struct MacMarkdownComposerView: View {
     )
     let initialDraft = draft.wrappedValue
     let draftID = initialDraft.id
-    let initialBuffer = store.draftBodyEditorBuffer(for: draftID)
-    let initialDocument = MarkdownFrontMatterEditingService().renderDocument(
-      draft: initialDraft,
-      profile: store.profile(for: initialDraft),
-      bodyMarkdown: initialBuffer.bodyMarkdown
-    )
-    let initialBodyOffset =
-      (initialDocument as NSString).length
-      - (initialBuffer.bodyMarkdown as NSString).length
-    _editorDocumentBodyOffsetCache = State(initialValue: initialBodyOffset)
     _editorSessionSaveCoordinator = State(
       initialValue: MacMarkdownEditorSessionSaveCoordinator(draftID: draftID)
     )
@@ -153,13 +143,27 @@ struct MacMarkdownComposerView: View {
 
   private var editorWorkspaceLifecycle: some View {
     VStack(spacing: 0) {
+      MacMarkdownEditorToolbar(
+        isFocusModeActive: focusBinding,
+        store: store,
+        draftID: draft.id,
+        commandTarget: editorSessionState.commandTarget,
+        liveEditingController: editorSessionState.liveEditingController,
+        columnGeometry: editorColumnGeometry,
+        isSelectionAIActionRunning: isSelectionAIActionRunning,
+        actions: markdownEditorToolbarActions,
+        formattingToolbar: integratedFormattingToolbar
+      )
+      .opacity(zenModeController.toolbarOpacity)
+      .onHover { zenModeController.updateHovered($0) }
+      .environmentObject(zenModeController)
+      Divider()
       if !isCompactEditorHeaderEnabled || !isArticleInformationFolded || titleFocusRequestID != nil
       {
         editorTitleArea
-          .opacity(zenModeController.toolbarOpacity)
-          .onHover { zenModeController.updateHovered($0) }
-        if isArticleInformationFolded && !isInspectorShowingArticleInfo { metadataPills }
-        Divider()
+        if isArticleInformationFolded && !isInspectorShowingArticleInfo && !isFocusModeActive {
+          metadataPills
+        }
       }
       editorNotices
       if editorSessionState.rejectedBodyEdit != nil {
@@ -199,23 +203,6 @@ struct MacMarkdownComposerView: View {
         )
         Divider()
       }
-      MacMarkdownEditorToolbar(
-        isFocusModeActive: $isFocusModeActive,
-        store: store,
-        draftID: draft.id,
-        commandTarget: editorSessionState.commandTarget,
-        liveEditingController: editorSessionState.liveEditingController,
-        columnGeometry: editorColumnGeometry,
-        isSelectionAIActionRunning: isSelectionAIActionRunning,
-        actions: markdownEditorToolbarActions,
-        formattingToolbar: integratedFormattingToolbar
-      )
-      .opacity(zenModeController.toolbarOpacity)
-      .onHover { isHovered in
-        zenModeController.updateHovered(isHovered)
-      }
-      .environmentObject(zenModeController)
-      Divider()
       editorOverlaySurface
     }
     .sheet(isPresented: $isRejectedBodyEditPresented) {
@@ -367,7 +354,7 @@ struct MacMarkdownComposerView: View {
       }
       .onChange(of: editorBodyRevision) { _, _ in
         editorSessionState.findReplacePlanningCoordinator.cancel()
-        pendingFindReplacePreview = nil
+        if pendingFindReplacePreview != nil { pendingFindReplacePreview = nil }
         refreshFindMatchSnapshot()
       }
       .modifier(

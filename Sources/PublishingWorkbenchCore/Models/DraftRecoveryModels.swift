@@ -133,13 +133,14 @@ public struct DraftRecoveryJournal: Sendable {
   }
 
   public func save(_ records: [DraftRecoveryRecord]) throws {
-    let normalized =
-      records
-      .filter { !$0.recoveredBodyMarkdown.isEmpty || !$0.baselineBodyMarkdown.isEmpty }
-      .sorted { $0.capturedAt > $1.capturedAt }
+    // Even an empty in-memory baseline may differ from the last durable
+    // snapshot if the user cleared a document and then undid another edit.
+    let normalized = records.sorted { $0.capturedAt > $1.capturedAt }
     let fileManager = FileManager.default
     if normalized.isEmpty {
-      if fileManager.fileExists(atPath: fileURL.path) {
+      var isDirectory: ObjCBool = false
+      if fileManager.fileExists(atPath: fileURL.path, isDirectory: &isDirectory) {
+        guard !isDirectory.boolValue else { throw CocoaError(.fileWriteInvalidFileName) }
         try fileManager.removeItem(at: fileURL)
       }
       return

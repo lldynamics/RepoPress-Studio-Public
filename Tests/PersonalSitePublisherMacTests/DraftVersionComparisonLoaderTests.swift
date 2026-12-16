@@ -87,3 +87,86 @@ final class DraftVersionComparisonLoaderTests: XCTestCase {
     XCTAssertNotEqual(first.key, second.key)
   }
 }
+
+@MainActor
+final class DraftVersionPartialRestorePresentationTests: MarkdownEditorAppKitInteractionTestCase {
+  func testSuggestedRowsExtendManualSelectionAndRemainIndividuallyEditable() throws {
+    let old = ArticleDraft(
+      siteProfileID: UUID(), title: "Old", bodyMarkdown: "start\nomitted\nend\nbefore")
+    let snapshot = DraftVersionSnapshot(draft: old, reason: .manual)
+    var live = old
+    live.title = "New"
+    let request = DraftVersionComparisonRequest.current(
+      sourceVersion: snapshot, targetDraft: live, bodyMarkdown: "start\nend\nafter", bodyRevision: 3
+    )
+    let comparison = DraftVersionComparisonService().compare(
+      previous: old, current: request.current, includeAlignedBodyRows: true)
+    var selection = DraftVersionRestoreSelection()
+    selection.includeSuggestedRows(from: comparison)
+    XCTAssertTrue(selection.isEmpty)
+    selection.isEnabled = true
+    selection.fields = [.title]
+    selection.rowIDs = [3]
+    selection.includeSuggestedRows(from: comparison)
+    selection.includeSuggestedRows(from: comparison)
+    XCTAssertEqual(selection.fields, [.title])
+    XCTAssertEqual(selection.rowIDs, [1, 3])
+    selection.rowIDs.remove(3)
+    let plan = try XCTUnwrap(
+      selection.plan(request: request, source: snapshot, comparison: comparison))
+    XCTAssertEqual(plan.rows.map(\.id), [1])
+    XCTAssertEqual(plan.fields.map(\.field), [.title])
+    XCTAssertEqual(plan.bodyRevision, 3)
+  }
+
+  func testOnlyCurrentArticleComparisonCanProduceASelection() throws {
+    let original = ArticleDraft(
+      siteProfileID: UUID(), title: "Previous", bodyMarkdown: "removed\noriginal")
+    let source = DraftVersionSnapshot(draft: original, reason: .manual)
+    var current = original
+    current.title = "Today"
+    let request = DraftVersionComparisonRequest.current(
+      sourceVersion: source, targetDraft: current, bodyMarkdown: "original\ntyped", bodyRevision: 7)
+    let comparison = DraftVersionComparisonService().compare(
+      previous: original, current: request.current, includeAlignedBodyRows: true)
+    var selection = DraftVersionRestoreSelection()
+    selection.isEnabled = true
+    XCTAssertNil(selection.plan(request: request, source: source, comparison: comparison))
+    selection.fields = [.title]
+    selection.rowIDs = [0, 2]
+    let plan = try XCTUnwrap(
+      selection.plan(request: request, source: source, comparison: comparison))
+    XCTAssertEqual(plan.bodyRevision, 7)
+    XCTAssertEqual(plan.rows.map(\.id), [0, 2])
+    XCTAssertFalse(plan.rows[0].restoreActionLabel.isEmpty)
+    XCTAssertNotEqual(plan.rows[0].restoreActionLabel, plan.rows[1].restoreActionLabel)
+
+    let other = DraftVersionSnapshot(draft: current, reason: .manual)
+    let history = DraftVersionComparisonRequest.version(sourceVersion: source, targetVersion: other)
+    XCTAssertNil(selection.plan(request: history, source: source, comparison: comparison))
+    XCTAssertNil(selection.plan(request: request, source: other, comparison: comparison))
+    selection.isEnabled = false
+    XCTAssertNil(selection.plan(request: request, source: source, comparison: comparison))
+  }
+
+  func testOtherWindowsWithPendingInputBlockOnlyTheirArticle() {
+    let id = UUID()
+    let coordinator = makeCoordinator(source: "text", bodyMarkdown: "text", bodyUTF16Offset: 0)
+    coordinator.currentDocumentID = id
+    MacMarkdownEditorTerminationFlushRegistry.register(coordinator)
+    defer { MacMarkdownEditorTerminationFlushRegistry.unregister(coordinator) }
+    XCTAssertFalse(MacMarkdownEditorTerminationFlushRegistry.hasUncommittedInput(for: id))
+    coordinator.pendingTextBindingValue = "pending"
+    XCTAssertTrue(MacMarkdownEditorTerminationFlushRegistry.hasUncommittedInput(for: id))
+    XCTAssertFalse(MacMarkdownEditorTerminationFlushRegistry.hasUncommittedInput(for: UUID()))
+    coordinator.pendingTextBindingValue = nil
+    coordinator.isAwaitingDocumentValidation = true
+    XCTAssertTrue(MacMarkdownEditorTerminationFlushRegistry.hasUncommittedInput(for: id))
+    coordinator.isAwaitingDocumentValidation = false
+    coordinator.hasValidDocumentBodyMapping = false
+    XCTAssertTrue(MacMarkdownEditorTerminationFlushRegistry.hasUncommittedInput(for: id))
+    coordinator.hasValidDocumentBodyMapping = true
+    coordinator.isWritingToolsSessionActive = true
+    XCTAssertTrue(MacMarkdownEditorTerminationFlushRegistry.hasUncommittedInput(for: id))
+  }
+}

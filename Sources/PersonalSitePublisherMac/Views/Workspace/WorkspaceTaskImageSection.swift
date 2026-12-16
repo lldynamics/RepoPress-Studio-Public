@@ -16,6 +16,92 @@ struct WorkspaceTaskImageActions {
   let refreshReport: () -> Void
 }
 
+extension DraftAttachment {
+  fileprivate var isArticleCoverCandidate: Bool {
+    // mediaKind distinguishes videos from everything else, including non-image assets.
+    let path = repositoryPath.nilIfEmpty ?? relativePublishPath.nilIfEmpty ?? originalFilename
+    return mediaKind == .image && AssetResourceFileSupport.kind(for: path) == .image
+  }
+}
+
+@MainActor
+struct ArticleCoverSelection {
+  @Binding var draft: ArticleDraft
+  let onChange: () -> Void
+
+  func select(_ id: UUID?, for draftID: UUID) {
+    guard draft.id == draftID, draft.coverAttachmentID != id else { return }
+    if let id, !draft.attachments.contains(where: { $0.id == id && $0.isArticleCoverCandidate }) {
+      return
+    }
+    draft.coverAttachmentID = id
+    onChange()
+  }
+}
+
+struct ArticleCoverPicker: View {
+  @Binding var draft: ArticleDraft
+  let onChange: () -> Void
+
+  var body: some View {
+    let draftID = draft.id
+    let selection = ArticleCoverSelection(draft: $draft, onChange: onChange)
+    let images = draft.attachments.filter(\.isArticleCoverCandidate)
+    let current = images.first { $0.id == draft.coverAttachmentID }
+    if !images.isEmpty {
+      Divider()
+      VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+        HStack {
+          Text("封面")
+            .font(.workbenchBody.weight(.semibold))
+          Spacer()
+          Menu {
+            ForEach(images) { image in
+              Button {
+                selection.select(image.id, for: draftID)
+              } label: {
+                if image.id == current?.id {
+                  Label(image.originalFilename, systemImage: "checkmark")
+                } else {
+                  Text(verbatim: image.originalFilename)
+                }
+              }
+            }
+            if draft.coverAttachmentID != nil {
+              Divider()
+              Button("无封面") { selection.select(nil, for: draftID) }
+            }
+          } label: {
+            Text(current == nil ? String(localized: "选择封面") : String(localized: "更换"))
+          }
+          .menuStyle(.borderlessButton)
+          .fixedSize()
+          .accessibilityIdentifier("article-cover-picker")
+          .accessibilityValue(current?.originalFilename ?? String(localized: "无封面"))
+        }
+
+        if let current {
+          if let path = current.sourceFilePath, path.hasPrefix("/") {
+            Color.clear.frame(height: 100)
+              .overlay {
+                WorkbenchThumbnailView(fileURL: URL(fileURLWithPath: path), maxPixelSize: 512)
+                  .id(current.id)
+              }
+              .clipShape(RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
+              .accessibilityElement(children: .ignore)
+              .accessibilityLabel(current.altText.nilIfEmpty ?? current.originalFilename)
+              .help(current.originalFilename)
+          } else {
+            Label(current.originalFilename, systemImage: "photo")
+              .lineLimit(1)
+              .truncationMode(.middle)
+          }
+        }
+      }
+    }
+  }
+}
+
 struct WorkspaceTaskImageSection: View {
   @WorkspaceModuleVisibilityStorage private var moduleVisibility
   @Binding var draft: ArticleDraft
@@ -105,15 +191,13 @@ struct WorkspaceTaskImageSection: View {
   }
 
   private func attachmentCoverBinding(for attachmentID: UUID) -> Binding<Bool> {
-    Binding(
+    let draftID = draft.id
+    let picker = ArticleCoverSelection(draft: $draft, onChange: actions.refreshReport)
+    return Binding(
       get: { draft.coverAttachmentID == attachmentID },
       set: { isCover in
-        if isCover {
-          draft.coverAttachmentID = attachmentID
-        } else if draft.coverAttachmentID == attachmentID {
-          draft.coverAttachmentID = nil
-        }
-        actions.refreshReport()
+        guard isCover || draft.coverAttachmentID == attachmentID else { return }
+        picker.select(isCover ? attachmentID : nil, for: draftID)
       }
     )
   }
@@ -165,6 +249,7 @@ private struct ImageMetadataEditorRow: View {
         .accessibilityValue(caption.isEmpty ? String(localized: "未填写") : caption)
 
       Toggle("设为文章封面", isOn: $isCover)
+        .disabled(!isCover && !attachment.isArticleCoverCandidate)
         .toggleStyle(.checkbox)
         .controlSize(.small)
     }

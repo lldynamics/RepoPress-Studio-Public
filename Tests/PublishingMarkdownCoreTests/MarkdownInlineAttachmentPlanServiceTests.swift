@@ -210,4 +210,31 @@ final class MarkdownInlineAttachmentPlanServiceTests: XCTestCase {
     XCTAssertTrue(MarkdownInlineAttachmentPlanService.plan(in: unclosedMath).items.isEmpty)
     XCTAssertTrue(MarkdownInlineAttachmentPlanService.plan(in: unclosedImage).items.isEmpty)
   }
+
+  func testPlanItemBinarySearchMatchesExactRangeHandlesSameLocationAndMisses() {
+    let first = MarkdownInlineAttachmentItem(
+      range: NSRange(location: 4, length: 10), kind: .formula(source: "a", displayMode: .inline)
+    )
+    let sameLocationShort = MarkdownInlineAttachmentItem(
+      range: NSRange(location: 20, length: 5), kind: .formula(source: "b", displayMode: .inline)
+    )
+    let sameLocationLong = MarkdownInlineAttachmentItem(
+      range: NSRange(location: 20, length: 12), kind: .image(reference: "x.png", altText: "x")
+    )
+    let tail = MarkdownInlineAttachmentItem(
+      range: NSRange(location: 48, length: 8), kind: .formula(source: "c", displayMode: .display)
+    )
+    let plan = MarkdownInlineAttachmentPlan(
+      items: [first, sameLocationShort, sameLocationLong, tail]
+    )
+
+    XCTAssertEqual(plan.item(matching: first.range), first)
+    XCTAssertEqual(plan.item(matching: sameLocationShort.range), sameLocationShort)
+    XCTAssertEqual(plan.item(matching: sameLocationLong.range), sameLocationLong)
+    XCTAssertEqual(plan.item(matching: tail.range), tail)
+    XCTAssertNil(plan.item(matching: NSRange(location: 20, length: 9)))
+    XCTAssertNil(plan.item(matching: NSRange(location: 0, length: 1)))
+    XCTAssertNil(plan.item(matching: NSRange(location: 99, length: 2)))
+    XCTAssertNil(MarkdownInlineAttachmentPlan(items: []).item(matching: first.range))
+  }
 }

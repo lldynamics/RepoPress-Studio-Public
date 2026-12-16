@@ -39,6 +39,7 @@ struct ImageWorkbenchView: View {
         RepositoryImageBrowserView(
           session: session, isWorking: imageWorkbench.isProcessingBatch || isPreparingSelection,
           onRefresh: refreshAll, onProcess: presentSelectionPreview,
+          duplicates: .init(store: store, session: session),
           onOpenRepositorySettings: { store.selectSection(.sync) }
         )
         .accessibilityIdentifier("image-workbench-resources")
@@ -79,6 +80,7 @@ struct ImageWorkbenchView: View {
     .sheet(item: $pendingBatchPreview) { preview in
       ImageBatchOperationPreviewView(
         preview: preview,
+        isCurrent: { preview.context?.matches(store) == true },
         cancel: { pendingBatchPreview = nil },
         confirm: { selection in
           pendingBatchPreview = nil
@@ -87,7 +89,6 @@ struct ImageWorkbenchView: View {
       )
     }
   }
-
   @ViewBuilder
   var stageContent: some View {
     switch stage {

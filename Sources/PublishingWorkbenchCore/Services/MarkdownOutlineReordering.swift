@@ -12,9 +12,36 @@ public enum MarkdownOutlineHeadingLevelDirection: Equatable, Sendable {
 }
 
 extension MarkdownOutlineService {
-  private struct SubtreeHeadingLine {
-    let lineStart: Int
-    let level: Int
+  private typealias SubtreeHeadingLine = MarkdownBodySectionFoldingService.HeadingLine
+
+  /// Items come from the same source, in document order. Every raw heading
+  /// belongs to at most three visible sections (H1...H3), including ancestors.
+  func actions(
+    for items: [MarkdownOutlineItem], in markdown: String, codeBlockRanges: [NSRange]
+  ) -> [Int: MarkdownOutlineActions] {
+    guard !items.isEmpty else { return [:] }
+    let source = markdown as NSString
+    let lines = MarkdownBodySectionFoldingService.headingLines(
+      in: source, range: NSRange(location: 0, length: source.length),
+      codeBlockRanges: codeBlockRanges)
+    var remaining = lines[...]
+    var actions: [Int: MarkdownOutlineActions] = [:]
+    actions.reserveCapacity(items.count)
+    for item in items {
+      while let first = remaining.first, first.lineStart < item.sectionLocation {
+        remaining.removeFirst()
+      }
+      let end = NSMaxRange(item.sectionRange)
+      let subtree = remaining.prefix { $0.lineStart < end }
+      let editable = source.character(at: item.headingLocation) == 0x23 && !subtree.isEmpty
+      actions[item.headingLocation] = MarkdownOutlineActions(
+        canPromoteSubtree: editable && canAdjust(subtree, direction: .promote),
+        canDemoteSubtree: editable && canAdjust(subtree, direction: .demote),
+        canFoldBody: subtree.first?.lineStart == item.headingLocation
+          && subtree.first?.canFoldBody == true
+      )
+    }
+    return actions
   }
 
   public func canAdjustSubtreeLevel(
@@ -23,6 +50,13 @@ extension MarkdownOutlineService {
     in markdown: String
   ) -> Bool {
     guard let headings = subtreeHeadingLines(for: item, in: markdown) else { return false }
+    return canAdjust(headings, direction: direction)
+  }
+
+  private func canAdjust(
+    _ headings: some Collection<SubtreeHeadingLine>,
+    direction: MarkdownOutlineHeadingLevelDirection
+  ) -> Bool {
     switch direction {
     case .promote:
       return headings.allSatisfy { $0.level >= 2 }
@@ -39,14 +73,7 @@ extension MarkdownOutlineService {
     direction: MarkdownOutlineHeadingLevelDirection
   ) -> MarkdownSmartEdit? {
     guard let headings = subtreeHeadingLines(for: item, in: markdown) else { return nil }
-    let canAdjust: Bool
-    switch direction {
-    case .promote:
-      canAdjust = headings.allSatisfy { $0.level >= 2 }
-    case .demote:
-      canAdjust = headings.allSatisfy { $0.level <= 5 }
-    }
-    guard canAdjust else { return nil }
+    guard canAdjust(headings, direction: direction) else { return nil }
 
     let source = markdown as NSString
     let sectionOffset = item.sectionRange.location
@@ -86,45 +113,11 @@ extension MarkdownOutlineService {
       source.substring(with: item.headingRange).hasPrefix("#")
     else { return nil }
 
-    let codeBlockRanges = MarkdownCodeRangeScanner.blockRanges(in: source)
-    let sectionEnd = NSMaxRange(item.sectionRange)
-    var cursor = item.sectionRange.location
-    var headings: [SubtreeHeadingLine] = []
-
-    while cursor < sectionEnd {
-      var lineStart = 0
-      var lineEnd = 0
-      var contentsEnd = 0
-      source.getLineStart(
-        &lineStart,
-        end: &lineEnd,
-        contentsEnd: &contentsEnd,
-        for: NSRange(location: cursor, length: 0)
-      )
-      let lineRange = NSRange(location: lineStart, length: contentsEnd - lineStart)
-      let insideFence = codeBlockRanges.contains {
-        NSIntersectionRange(lineRange, $0).length > 0
-      }
-      if !insideFence, lineStart >= item.sectionRange.location {
-        var hashCount = 0
-        while lineStart + hashCount < contentsEnd,
-          hashCount <= 6,
-          source.character(at: lineStart + hashCount) == 0x23
-        {
-          hashCount += 1
-        }
-        if (1...6).contains(hashCount), lineStart + hashCount < contentsEnd {
-          let separator = source.character(at: lineStart + hashCount)
-          if separator == 0x20 || separator == 0x09 {
-            headings.append(SubtreeHeadingLine(lineStart: lineStart, level: hashCount))
-          }
-        }
-      }
-      cursor = max(lineEnd, cursor + 1)
-    }
-
+    let headings = MarkdownBodySectionFoldingService.headingLines(
+      in: source, range: item.sectionRange)
     return headings.isEmpty ? nil : headings
   }
+
   /// Moves a complete section between siblings. A drop never reparents a
   /// heading, changes its level, or separates its descendant sections.
   public func reorderSectionEdit(

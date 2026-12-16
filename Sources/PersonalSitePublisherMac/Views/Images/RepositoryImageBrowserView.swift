@@ -8,9 +8,12 @@ struct RepositoryImageBrowserView: View {
   let isWorking: Bool
   let onRefresh: () -> Void
   let onProcess: (ImageWorkbenchBatchAction) -> Void
+  let duplicates: RepositoryImageDuplicateActions
   let onOpenRepositorySettings: () -> Void
   @FocusState private var galleryFocused: Bool
   @State private var isDropTargeted = false
+  @State private var duplicateReview: RepositoryImageDuplicateRequest?
+  @State private var listRevealID = UUID()
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -49,16 +52,17 @@ struct RepositoryImageBrowserView: View {
     .accessibilityElement(children: .contain)
     .accessibilityLabel("仓库图片")
     .accessibilityIdentifier("repository-image-browser")
-    .task(id: projectionInput) { await session.rebuildProjection() }
+    .task(id: session.projectionInput) { await session.rebuildProjection() }
     .quickLookPreview($session.previewURL)
-  }
-
-  private var projectionInput: String {
-    [
-      session.inventory?.revisionID.uuidString ?? "", String(describing: session.scope),
-      session.query, session.filter.rawValue, session.sortOrder.rawValue,
-      String(session.includesSubfolders),
-    ].joined(separator: "\u{0}")
+    .sheet(item: $duplicateReview) { request in
+      RepositoryImageDuplicateReview(request: request, actions: duplicates) { path in
+        if session.revealDuplicate(path, in: request) { listRevealID = UUID() }
+        duplicateReview = nil
+      }
+    }
+    .onChange(of: duplicateReview.map { session.accepts($0) && !isWorking } ?? true) { _, valid in
+      if !valid { duplicateReview = nil }
+    }
   }
 
   private var header: some View {
@@ -69,6 +73,7 @@ struct RepositoryImageBrowserView: View {
           introduction
           Spacer(minLength: 4)
           searchField.frame(minWidth: 160, maxWidth: 360)
+          duplicateButton
           refreshButton
           displayPicker
         }
@@ -76,6 +81,7 @@ struct RepositoryImageBrowserView: View {
           introduction
           HStack {
             searchField
+            duplicateButton.labelStyle(.iconOnly)
             refreshButton
             displayPicker
           }
@@ -172,6 +178,17 @@ struct RepositoryImageBrowserView: View {
     )
   }
 
+  private var duplicateButton: some View {
+    Button {
+      duplicateReview = session.duplicateRequest()
+    } label: {
+      Label("图片查重", systemImage: "square.on.square")
+    }
+    .fixedSize().disabled(isWorking || !session.canCompareDuplicates)
+    .help("查找当前列表中内容相同的图片")
+    .accessibilityIdentifier("repository-image-duplicates")
+  }
+
   private var refreshButton: some View {
     Button(action: onRefresh) { Label("重新扫描", systemImage: "arrow.clockwise") }
       .labelStyle(.iconOnly).disabled(session.isLoading)
@@ -248,19 +265,24 @@ struct RepositoryImageBrowserView: View {
   @ViewBuilder
   private var images: some View {
     if session.displayMode == .list {
-      List(selection: $session.selectedPaths) {
-        ForEach(session.visibleAssets) { asset in
-          RepositoryImageGalleryRow(asset: asset).tag(asset.repositoryPath)
-            .onDrag { makeDragItemProvider(for: asset) }
-            .contextMenu { fileActions(asset) }
-            .onTapGesture(count: 2) { session.previewURL = asset.fileURL }
+      ScrollViewReader { reader in
+        List(selection: $session.selectedPaths) {
+          ForEach(session.visibleAssets) { asset in
+            RepositoryImageGalleryRow(asset: asset).tag(asset.repositoryPath)
+              .onDrag { makeDragItemProvider(for: asset) }
+              .contextMenu { fileActions(asset) }
+              .onTapGesture(count: 2) { session.previewURL = asset.fileURL }
+          }
         }
-      }
-      .listStyle(.inset).accessibilityLabel("仓库图片列表")
-      .accessibilityIdentifier("repository-image-list")
-      .onKeyPress(.space) {
-        session.previewSelection()
-        return .handled
+        .listStyle(.inset).accessibilityLabel("仓库图片列表")
+        .accessibilityIdentifier("repository-image-list")
+        .onKeyPress(.space) {
+          session.previewSelection()
+          return .handled
+        }
+        .onChange(of: listRevealID) { _, _ in
+          if let path = session.scrollAnchor { reader.scrollTo(path, anchor: .center) }
+        }
       }
     } else {
       GeometryReader { geometry in
@@ -308,7 +330,7 @@ struct RepositoryImageBrowserView: View {
           .scrollTargetLayout()
           .padding(.horizontal, WorkbenchSpacing.page).padding(.bottom, WorkbenchSpacing.page)
         }
-        .scrollPosition(id: $session.scrollAnchor)
+        .modifier(RepositoryImageGridScroll(position: session.gridPosition))
         .focusable().focused($galleryFocused)
         .focusEffectDisabled()
         .onMoveCommand { direction in
@@ -475,5 +497,13 @@ struct RepositoryImageBrowserView: View {
   ) -> [RepositoryImageAsset] {
     RepositoryImageBrowserProjection.project(
       assets, query: query, filter: filter, sortOrder: sortOrder)
+  }
+}
+
+private struct RepositoryImageGridScroll: ViewModifier {
+  @ObservedObject var position: RepositoryImageGridPosition
+
+  func body(content: Content) -> some View {
+    content.scrollPosition(id: $position.path)
   }
 }

@@ -382,6 +382,71 @@ final class BrowserWorkbenchEnhancementsTests: XCTestCase {
     XCTAssertTrue((try XCTUnwrap(renamedRes["markdown"] as? String)).contains("hero-2"))
   }
 
+  func testReviewFiltersReuseDesktopChecksOnlyWhenRequestedAndExcludeLocalDrafts() async throws {
+    let fixture = TestWorkbenchFixture()
+    let store = fixture.store
+    store.createDraft()
+    let draft = try XCTUnwrap(store.selectedDraft)
+    store.createGeneralDraft()
+    let session = store.makeBrowserWorkbenchSession()
+    let result = try await session.handle(path: "/api/list", payload: ["includeLocal": true])
+    XCTAssertEqual(result["reviewFilters"] as? [String], DraftReviewFilter.allCases.map(\.rawValue))
+    let rows = try XCTUnwrap(result["drafts"] as? [[String: Any]])
+    XCTAssertTrue(rows.allSatisfy { $0["reviewMatch"] == nil })
+    let task = try XCTUnwrap(store.draftTaskQueueStates(for: [draft])[draft.id])
+    let expected = [
+      "pendingChanges": true,
+      "checkFailed": task.hasPreflightErrors,
+      "attention": task.hasPreflightErrors || task.hasPreflightWarnings || task.hasImageIssues
+        || store.hasAdditionalDraftRisk(draft.id),
+    ]
+    for (name, matches) in expected {
+      let list = try await session.handle(
+        path: "/api/list", payload: ["reviewFilter": name, "includeLocal": true])
+      let articles = try XCTUnwrap(list["drafts"] as? [[String: Any]])
+      XCTAssertEqual(articles.count, rows.count)
+      XCTAssertTrue(articles.contains { $0["localDraft"] as? Bool == true })
+      XCTAssertFalse(
+        articles.contains { $0["localDraft"] as? Bool == true && $0["reviewMatch"] != nil })
+      let row = try XCTUnwrap(articles.first { $0["id"] as? String == draft.id.uuidString })
+      XCTAssertEqual(row["reviewMatch"] as? String, matches ? name : nil)
+    }
+    await expectFailureStatus(400) {
+      try await session.handle(path: "/api/list", payload: ["reviewFilter": "unsupported"])
+    }
+  }
+
+  func testBrowserCreatesLocalDraftWithoutChangingTheDesktopSelection() async throws {
+    let fixture = TestWorkbenchFixture()
+    let store = fixture.store
+    store.createDraft()
+    let selected = store.selectedDraftID
+    let focus = store.editorFocusRequest
+    let session = store.makeBrowserWorkbenchSession()
+    let originalCount = store.drafts.count
+    await expectFailureStatus(400) {
+      try await session.handle(path: "/api/create", payload: ["localDraft": "yes"])
+    }
+    XCTAssertEqual(store.drafts.count, originalCount)
+    let doc = try await session.handle(
+      path: "/api/create", payload: ["title": "Offline notes", "localDraft": true])
+    let id = try XCTUnwrap(doc["id"] as? String)
+    XCTAssertEqual(doc["articleState"] as? String, "localOnly")
+    XCTAssertEqual(doc["isLocalDraft"] as? Bool, true)
+    XCTAssertEqual(doc["title"] as? String, "Offline notes")
+    XCTAssertEqual(store.selectedDraftID, selected)
+    XCTAssertEqual(store.editorFocusRequest, focus)
+    let site = try await session.handle(path: "/api/list", payload: [:])
+    let rows = try XCTUnwrap(site["drafts"] as? [[String: Any]])
+    XCTAssertFalse(rows.contains { $0["id"] as? String == id })
+    XCTAssertEqual(
+      rows.first { $0["id"] as? String == selected?.uuidString }?["articleState"] as? String,
+      "draft")
+    let all = try await session.handle(path: "/api/list", payload: ["includeLocal": true])
+    let local = try XCTUnwrap(all["drafts"] as? [[String: Any]]).first { $0["id"] as? String == id }
+    XCTAssertEqual(local?["articleState"] as? String, "localOnly")
+  }
+
   func testLocalDraftVisibilityAndExtendedMetadataInOpenAndSave() async throws {
     let fixture = TestWorkbenchFixture()
     let store = fixture.store
@@ -420,6 +485,20 @@ final class BrowserWorkbenchEnhancementsTests: XCTestCase {
     let localSearch = try await session.handle(
       path: "/api/search", payload: ["query": "Initial local body", "includeLocal": true])
     XCTAssertEqual((localSearch["hits"] as? [[String: Any]])?.first?["id"] as? String, localID)
+    let filtered = try await session.handle(
+      path: "/api/search",
+      payload: ["query": "body:\"local body\" -title:Archive", "includeLocal": true])
+    let scopedHit = try XCTUnwrap((filtered["hits"] as? [[String: Any]])?.first)
+    XCTAssertEqual(scopedHit["id"] as? String, localID)
+    XCTAssertEqual(scopedHit["match"] as? String, "local body")
+    XCTAssertEqual(scopedHit["start"] as? Int, "Initial ".utf16.count)
+    let excluded = try await session.handle(
+      path: "/api/search",
+      payload: ["query": "body:Initial -title:Memo", "includeLocal": true])
+    XCTAssertFalse(
+      try XCTUnwrap(excluded["hits"] as? [[String: Any]]).contains {
+        ($0["id"] as? String) == localID
+      })
 
     let openedLocal = try await session.handle(
       path: "/api/open", payload: ["id": localID, "localDraft": true])
@@ -703,5 +782,112 @@ final class BrowserWorkbenchEnhancementsTests: XCTestCase {
     let openedReading = try await readingSession.handle(
       path: "/api/reading/open", payload: ["id": article.id])
     XCTAssertEqual(openedReading["feedTitle"] as? String, "Field Dispatch")
+  }
+}
+
+extension BrowserWorkbenchEnhancementsTests {
+  func testWritingHandoffSurvivesPairingAndInvalidatesOnLiveChanges() async throws {
+    let fixture = TestWorkbenchFixture()
+    let suite = UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let store = fixture.store
+    let id = store.createDraftWithoutChangingSelection()
+    let session = store.makeBrowserWorkbenchSession(collectionDefaults: defaults)
+    let doc = try await session.handle(path: "/api/open", payload: ["id": id.uuidString])
+    let version = try XCTUnwrap(doc["version"] as? String)
+    let profile = BrowserWorkbenchDeviceProfile(credentialID: "1234abcd-private", name: "iPad")
+    let body = "第一章\n🍎正文"
+    let saved = try await session.handle(
+      path: "/api/save",
+      payload: [
+        "id": id.uuidString, "version": version, "body": body, "caret": 6,
+        "deviceName": "unverified",
+      ],
+      publicationOwner: nil, savingDevice: profile)
+    let restored = store.makeBrowserWorkbenchSession(collectionDefaults: defaults)
+    let list = try await restored.handle(path: "/api/list", payload: [:])
+    let hint = try XCTUnwrap(list["handoff"] as? [String: Any])
+    XCTAssertEqual(hint["id"] as? String, id.uuidString)
+    XCTAssertEqual(hint["caret"] as? Int, 6)
+    XCTAssertEqual(hint["version"] as? String, saved["version"] as? String)
+    XCTAssertEqual(hint["deviceName"] as? String, "iPad")
+    XCTAssertEqual(hint["deviceID"] as? String, "1234ABCD")
+    XCTAssertNil(hint["body"])
+    XCTAssertNil(hint["title"])
+    XCTAssertTrue(try XCTUnwrap(restored.writingHandoff()).fromBrowser)
+
+    let buffer = store.draftBodyEditorBuffer(for: id)
+    _ = store.stageDraftBody(
+      "newer editing", for: id, baseRevision: buffer.revision,
+      replacingBaseBody: buffer.bodyMarkdown, preserveRejectedBody: true)
+    let stale = try await restored.handle(path: "/api/list", payload: [:])
+    XCTAssertNil(stale["handoff"])
+    await expectFailureStatus(409) {
+      try await session.handle(
+        path: "/api/save",
+        payload: ["id": id.uuidString, "version": version, "body": body, "caret": 0])
+    }
+    XCTAssertNil(session.writingHandoff())
+  }
+
+  func testWritingHandoffChecksVisibilityAndEditorOffsets() async throws {
+    let fixture = TestWorkbenchFixture()
+    let suite = UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let store = fixture.store
+    store.createGeneralDraft()
+    var draft = try XCTUnwrap(store.drafts.first(where: \.isGeneralDraft))
+    draft.bodyMarkdown = "A\r\n🍎\r\n中文"
+    XCTAssertTrue(store.updateDraftFromEditor(draft))
+    let session = store.makeBrowserWorkbenchSession(collectionDefaults: defaults)
+    for offset in [-1, 2, 4, 100] {
+      session.recordNativeHandoff(draftID: draft.id, body: draft.bodyMarkdown, caret: offset)
+      XCTAssertNil(session.writingHandoff())
+    }
+    session.recordNativeHandoff(draftID: draft.id, body: draft.bodyMarkdown, caret: 7)
+    let hidden = try await session.handle(path: "/api/list", payload: [:])
+    XCTAssertNil(hidden["handoff"])
+    let shown = try await session.handle(path: "/api/list", payload: ["includeLocal": true])
+    let hint = try XCTUnwrap(shown["handoff"] as? [String: Any])
+    XCTAssertEqual(hint["caret"] as? Int, 5)
+    let position = try XCTUnwrap(session.writingHandoff())
+    XCTAssertFalse(position.fromBrowser)
+    XCTAssertEqual(position.nativeCaret(in: draft.bodyMarkdown), 7)
+    XCTAssertNil(position.nativeCaret(in: "x"))
+    let original = store.activeProfileID
+    let other = store.createProfile(named: "Another")
+    store.selectProfile(other.id)
+    XCTAssertNil(session.writingHandoff())
+    XCTAssertNil(store.makeBrowserWorkbenchSession(collectionDefaults: defaults).writingHandoff())
+    store.selectProfile(original)
+    var privateDraft = try XCTUnwrap(store.draft(for: draft.id))
+    privateDraft.visibility = .private
+    XCTAssertTrue(store.updateDraftFromEditor(privateDraft))
+    session.recordNativeHandoff(draftID: draft.id, body: draft.bodyMarkdown, caret: 0)
+    XCTAssertNil(session.writingHandoff())
+  }
+}
+
+extension BrowserWorkbenchEnhancementsTests {
+  func testEditorialPreflightUsesLiveRangesEvenForRepeatedTextAndLeavesDraftIntact() async throws {
+    let fixture = TestWorkbenchFixture()
+    let session = fixture.store.makeBrowserWorkbenchSession()
+    let doc = try await session.handle(path: "/api/create", payload: ["title": "Editorial"])
+    let id = try XCTUnwrap(doc["id"] as? String)
+    let paragraph = "这是一段足够长且不应被报告回显的重复正文。"
+    let head = "🍎 `TODO: code`\n\n"
+    let prefix = head + "TODO: verify\n\n" + paragraph + "\n\n"
+    let preview = try await session.handle(
+      path: "/api/publish/preflight", payload: ["id": id, "body": prefix + paragraph])
+    let rows = try XCTUnwrap(preview["issues"] as? [[String: Any]])
+    let ranges = rows.compactMap { $0["range"] as? [String: Int] }
+    XCTAssertTrue(ranges.contains(["location": head.utf16.count, "length": 4]))
+    XCTAssertTrue(
+      ranges.contains(["location": prefix.utf16.count, "length": paragraph.utf16.count]))
+    XCTAssertFalse(rows.contains { ($0["message"] as? String)?.contains(paragraph) == true })
+    let saved = try await session.handle(path: "/api/open", payload: ["id": id])
+    XCTAssertEqual(saved["version"] as? String, doc["version"] as? String)
   }
 }

@@ -276,16 +276,6 @@ extension KnowledgeDatabase {
     }
   }
 
-  @available(*, deprecated, message: "请使用 setAllowsRemoteAIUse")
-  func setAllowsAIUse(_ allowsAIUse: Bool, documentID: UUID) throws {
-    try setAllowsRemoteAIUse(allowsAIUse, documentID: documentID)
-  }
-
-  @available(*, deprecated, message: "请使用 setAllowsRemoteAIUse")
-  func setAllowsAIUse(_ allowsAIUse: Bool, documentIDs: Set<UUID>) throws {
-    try setAllowsRemoteAIUse(allowsAIUse, documentIDs: documentIDs)
-  }
-
   @discardableResult
   func moveToRecycleBin(documentIDs: Set<UUID>) throws -> Date {
     let now = Date().timeIntervalSince1970

@@ -99,7 +99,7 @@ export async function semanticPage(store, payload) {
   if (payload.mode === 'related' && enabled) {
     const db = store.ensureDB();
     const key = modelKey(embeddingURL, embeddingModel);
-    const ftsIDs = store.rankedFullTextIDs(q, 120);
+    const ftsIDs = store.rankedFullTextIDs(q, -1);
     try {
       const pending = pendingRows(db, key, 13);
       const batch = pending.slice(0, 12);

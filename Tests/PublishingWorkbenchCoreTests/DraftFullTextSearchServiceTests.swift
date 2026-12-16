@@ -111,6 +111,109 @@ final class DraftFullTextSearchServiceTests: XCTestCase {
     XCTAssertLessThanOrEqual(results.filter { $0.draftID == second.id }.count, 2)
   }
 
+  func testLimitedPagesMatchUnboundedRankingForTextAndStructuredQueries() {
+    var drafts = (0..<42).map { index in
+      var draft = makeDraft(
+        title: "资料 \(index % 7)", tags: ["写作", "搜索"], summary: "Café 搜索",
+        body: index.isMultiple(of: 3) ? "🍎 搜索 Ｓｗｉｆｔ 搜索 搜索" : "🍎 搜索结果 Swift 搜索")
+      draft.updatedAt = Date(timeIntervalSince1970: Double(index % 4))
+      return draft
+    }
+    // A late exact title should displace earlier hits even on a one-item page.
+    let exact = makeDraft(title: "搜索", body: "搜索")
+    drafts.append(exact)
+    XCTAssertEqual(service.search(query: "搜索", drafts: drafts, limit: 1).first?.draftID, exact.id)
+    for query in ["搜索", "搜索 Swift", "cafe tag:写作", "body:swift -title:3", "-tag:归档"] {
+      for perDraft in [1, 4] {
+        let full = service.search(
+          query: query, drafts: drafts, limit: .max, matchesPerDraft: perDraft)
+        XCTAssertFalse(full.isEmpty, query)
+        for limit in [1, 2, 7, 12, 120] {
+          let page = service.search(
+            query: query, drafts: drafts, limit: limit, matchesPerDraft: perDraft)
+          XCTAssertEqual(page, Array(full.prefix(limit)), query)
+        }
+      }
+    }
+  }
+
+  func testFullPageStillChecksTiesAndLowerScoringFieldsForEligibility() throws {
+    let first = makeDraft(title: "Café", body: "内容")
+    var later = makeDraft(title: "Ｃａｆｅ", body: "🍎 内容 归档")
+    later.updatedAt = first.updatedAt.addingTimeInterval(1)
+    let drafts = [first, later]
+    let tie = try XCTUnwrap(service.search(query: "cafe", drafts: drafts, limit: 1).first)
+    XCTAssertEqual(tie.draftID, later.id)
+    XCTAssertEqual(tie.matchedText, "Ｃａｆｅ")
+    XCTAssertEqual(
+      service.search(query: "cafe -归档", drafts: drafts, limit: 1).first?.draftID, first.id)
+    XCTAssertEqual(
+      service.search(query: "cafe 内容", drafts: drafts, limit: 1).first?.draftID, later.id)
+    XCTAssertEqual(
+      service.search(query: "cafe body:内容 -body:归档", drafts: drafts, limit: 1).first?.draftID,
+      first.id)
+  }
+
+  func testSingleResultBodyKeepsFirstUTF16OccurrenceAndPhrasePreference() throws {
+    let body = "🍎 Swift 旧文 📔 Ｓｗｉｆｔ UI Swift UI"
+    let draft = makeDraft(title: "说明", body: body)
+    for query in ["swift", "swift UI", "body:swift", "body:swift body:UI"] {
+      let full = service.search(query: query, drafts: [draft], limit: .max)
+      let one = service.search(query: query, drafts: [draft], limit: 1)
+      XCTAssertEqual(one, Array(full.prefix(1)), query)
+      let expected = query == "swift UI" ? "Ｓｗｉｆｔ UI" : "Swift"
+      let hit = try XCTUnwrap(one.first)
+      XCTAssertEqual(hit.sourceRange, (body as NSString).range(of: expected))
+      XCTAssertEqual(hit.matchedText, expected)
+    }
+  }
+
+  func testRankingRetainsAndRendersOnlyTheRequestedPage() {
+    let draft = makeDraft(title: "写作")
+    var ranking = DraftFullTextSearchService.Ranking(drafts: [draft], limit: 120)
+    let source = DraftFullTextSearchService.SearchSource(
+      field: .body, value: String(repeating: "写", count: 5_000))
+    var peak = 0
+    for offset in (0..<5_000).reversed() {
+      ranking.insert(
+        .init(
+          draftIndex: 0, source: source, range: NSRange(location: offset, length: 1),
+          score: offset % 3))
+      peak = max(peak, ranking.matches.count)
+    }
+    var rendered = 0
+    let offsets = ranking.results { match in
+      rendered += 1
+      return match.range.location
+    }
+    XCTAssertEqual(peak, 120)
+    XCTAssertEqual(rendered, 120)
+    XCTAssertEqual(offsets, (0..<120).map { $0 * 3 + 2 })
+  }
+
+  func testCancellingWhileBuildingSnippetsDiscardsTheWholePage() async {
+    let draft = makeDraft(title: "搜索")
+    let task = Task.detached {
+      var ranking = DraftFullTextSearchService.Ranking(drafts: [draft], limit: 3)
+      let source = DraftFullTextSearchService.SearchSource(field: .body, value: "甲乙丙")
+      for offset in 0..<3 {
+        ranking.insert(
+          .init(
+            draftIndex: 0, source: source, range: NSRange(location: offset, length: 1), score: 1))
+      }
+      var rendered = 0
+      let offsets = ranking.results { match in
+        rendered += 1
+        withUnsafeCurrentTask { $0?.cancel() }
+        return match.range.location
+      }
+      return (rendered, offsets)
+    }
+    let (rendered, offsets) = await task.value
+    XCTAssertEqual(rendered, 1)
+    XCTAssertTrue(offsets.isEmpty)
+  }
+
   func testEmptyQueryReturnsNoResults() {
     XCTAssertTrue(service.search(query: "  \n", drafts: [makeDraft(title: "文章")]).isEmpty)
   }
@@ -214,6 +317,83 @@ final class DraftFullTextSearchServiceTests: XCTestCase {
       query.invalidFilters,
       ["title:", "status:unknown", "before:2026-99-99", "is:secret"]
     )
+  }
+
+  func testSearchesEachArticleFieldAndHighlightsOnlyTheRequestedValue() throws {
+    var draft = makeDraft(
+      title: "Release Notes", slug: "release-notes", tags: ["Release Notes"],
+      summary: "Release Notes", body: "🍎 Release Notes", repositoryPath: "content/release.md")
+    draft.authors = ["Release Notes"]
+    draft.categories = ["Release Notes"]
+    for field in DraftFullTextSearchField.allCases {
+      let query = field.queryPrefix + "release"
+      let hits = service.search(query: query, drafts: [draft])
+      XCTAssertEqual(hits.map(\.field), [field], query)
+      let hit = try XCTUnwrap(hits.first)
+      XCTAssertEqual(hit.matchedText.lowercased(), "release", query)
+      if field == .body { XCTAssertEqual(hit.sourceRange.location, "🍎 ".utf16.count) }
+    }
+    XCTAssertTrue(service.search(query: "body:release.md", drafts: [draft]).isEmpty)
+    XCTAssertTrue(service.search(query: "path:notes", drafts: [draft]).isEmpty)
+  }
+
+  func testFieldPhrasesAndExclusionsCombineWithFreeTextAndRespectListEntries() {
+    var matching = makeDraft(
+      title: "Swift", tags: ["开发", "编辑器"], summary: "旧版",
+      body: "🍎 Ｓｗｉｆｔ UI 入门", repositoryPath: "docs/guide.md")
+    matching.categories = ["工具", "开发"]
+    matching.authors = ["André Costa", "陈明"]
+    var other = makeDraft(title: "Swift", tags: ["开发", "编辑器"], body: "Swift UI 入门")
+    other.categories = matching.categories
+    other.authors = matching.authors
+    other.repositoryPath = "docs/archive/old.md"
+    let query =
+      "入门 category:工具 category:开发 AUTHOR:\"Andre Costa\" body:“swift UI”"
+      + " -body:旧版 -tag:归档 -path:archive"
+    let hits = service.search(query: query, drafts: [other, matching])
+    XCTAssertEqual(Set(hits.map(\.draftID)), [matching.id])
+    XCTAssertTrue(hits.contains { $0.field == .body && $0.matchedText == "Ｓｗｉｆｔ UI" })
+    XCTAssertTrue(hits.contains { $0.field == .authors && $0.matchedText == "André Costa" })
+    XCTAssertFalse(hits.contains { $0.field == .summary })
+    XCTAssertTrue(service.search(query: "Swift -旧版", drafts: [matching]).isEmpty)
+    XCTAssertTrue(service.search(query: "category:\"工具 · 开发\"", drafts: [matching]).isEmpty)
+  }
+
+  func testNegativeOnlySearchUsesOneRepresentativeHitAndAnyExclusionCanReject() {
+    let kept = makeDraft(title: "Guide", body: "Swift includes UI", status: .published)
+    let byPhrase = makeDraft(title: "Swift UI", status: .published)
+    let byTag = makeDraft(title: "Guide", tags: ["旧文"], status: .published)
+    let byStatus = makeDraft(title: "Guide", status: .draft)
+    let hidden = makeDraft(title: "Guide", status: .published, visibility: .private)
+    let query = "-\"Swift UI\" -tag:旧文 -status:草稿 -is:private"
+    let hits = service.search(query: query, drafts: [kept, byPhrase, byTag, byStatus, hidden])
+    XCTAssertEqual(hits.map(\.draftID), [kept.id])
+    XCTAssertEqual(hits.first?.field, .title)
+    XCTAssertTrue(service.search(query: "Guide -title:Guide", drafts: [kept]).isEmpty)
+  }
+
+  func testNegativeDateRangesPreserveInclusiveEdgesAndSelectStrongestBounds() {
+    let day = date("2026-02-15T00:00:00Z")
+    let before = makeDraft(title: "Before", date: day.addingTimeInterval(-1))
+    let after = makeDraft(title: "After", date: day.addingTimeInterval(1))
+    let same = makeDraft(title: "Same", date: day)
+    let hits = service.search(
+      query: "-before:2026-01-01 -before:2026-02-15 -after:2026-02-15 -after:2026-03-01",
+      drafts: [before, same, after])
+    XCTAssertEqual(hits.map(\.draftID), [same.id])
+  }
+
+  func testQuotesProtectLiteralOperatorsAndInvalidExclusionsKeepTheirSign() {
+    let literals = service.parse(query: "\"-draft\" “body:literal” --help https://host/a-b")
+    XCTAssertEqual(literals.textTerms, ["-draft", "body:literal", "--help", "https://host/a-b"])
+    let invalid = service.parse(query: "body: -path: -status:other -author:\"\"")
+    XCTAssertFalse(invalid.hasCriteria)
+    XCTAssertEqual(invalid.invalidFilters, ["body:", "-path:", "-status:other", "-author:"])
+    let query = "body:\"Swift UI\" -category:旧版"
+    let saved = DraftFullTextSavedQueryService.saving(query: query, scope: .allDrafts, in: [])
+    let decoded = DraftFullTextSavedQueryService.decode(
+      DraftFullTextSavedQueryService.encode(saved))
+    XCTAssertEqual(decoded.first?.query, query)
   }
 
   func testSavedQueriesDeduplicateLimitAndRoundTrip() {
@@ -346,5 +526,48 @@ final class DraftFullTextSearchServiceTests: XCTestCase {
 
   private func date(_ value: String) -> Date {
     ISO8601DateFormatter().date(from: value)!
+  }
+}
+
+final class DraftFullTextSearchBenchmarkTests: XCTestCase {
+  func testLargeLibrarySearch() throws {
+    let measure = ProcessInfo.processInfo.environment["RUN_DRAFT_FULL_TEXT_SEARCH_BENCHMARK"] == "1"
+    let service = DraftFullTextSearchService()
+    let profileID = UUID()
+    let prefix = String(repeating: "🍎 编辑工作台 Markdown 正文。\n", count: 32)
+    let limit = 120
+    for size in (measure ? [1_000, 10_000] : [150]) {
+      let drafts = (0..<size).map { index in
+        ArticleDraft(
+          siteProfileID: profileID, title: "发布指南 \(index)", tags: ["编辑", "发布"],
+          bodyMarkdown: prefix + (index.isMultiple(of: 10) ? "Ｃａｆｅ \(index)" : "\(index)"),
+          updatedAt: Date(timeIntervalSince1970: Double(size - index)))
+      }
+      for (name, query) in [("title", "发布"), ("body", "cafe"), ("miss", "absentterm")] {
+        let expected: [UUID]
+        switch name {
+        case "title": expected = drafts.prefix(limit).map(\.id)
+        case "body":
+          expected = stride(from: 0, to: size, by: 10).prefix(limit).map { drafts[$0].id }
+        default: expected = []
+        }
+        var samples: [Double] = []
+        for _ in 0..<(measure ? 3 : 1) {
+          let start = ContinuousClock.now
+          let hits = service.search(query: query, drafts: drafts, limit: limit)
+          let elapsed = start.duration(to: .now).components
+          samples.append(Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15)
+          XCTAssertEqual(hits.map(\.draftID), expected)
+          if name == "body" {
+            let range = NSRange(location: prefix.utf16.count, length: 4)
+            XCTAssertTrue(hits.allSatisfy { $0.field == .body && $0.sourceRange == range })
+          }
+        }
+        guard measure else { continue }
+        print(
+          "DRAFT_FULL_TEXT_SEARCH size=\(size) query=\(name) hits=\(expected.count)"
+            + " median_ms=\(samples.sorted()[1]) samples_ms=\(samples)")
+      }
+    }
   }
 }

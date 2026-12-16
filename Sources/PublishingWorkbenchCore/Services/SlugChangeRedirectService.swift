@@ -7,6 +7,7 @@ public struct SlugChangeImpact: Hashable, Sendable {
   public var newRoute: String
   public var references: [SiteLinkReference]
   public var conflictingAliasRoutes: [String]
+  public var hasAmbiguousLinks: Bool
 
   public init(
     targetDraftID: UUID,
@@ -14,7 +15,8 @@ public struct SlugChangeImpact: Hashable, Sendable {
     oldRoutes: [String],
     newRoute: String,
     references: [SiteLinkReference],
-    conflictingAliasRoutes: [String]
+    conflictingAliasRoutes: [String],
+    hasAmbiguousLinks: Bool = false
   ) {
     self.targetDraftID = targetDraftID
     self.targetTitle = targetTitle
@@ -22,6 +24,7 @@ public struct SlugChangeImpact: Hashable, Sendable {
     self.newRoute = newRoute
     self.references = references
     self.conflictingAliasRoutes = conflictingAliasRoutes
+    self.hasAmbiguousLinks = hasAmbiguousLinks
   }
 
   public var affectedDraftCount: Int {
@@ -31,6 +34,23 @@ public struct SlugChangeImpact: Hashable, Sendable {
   public var referenceCount: Int {
     references.count
   }
+
+  /// The preview and the write must format the same token. The scanner leaves
+  /// the query, fragment, Wiki caption and trailing punctuation outside it.
+  package func replacementTarget(for reference: SiteLinkReference, targetSlug: String) -> String {
+    if reference.syntax == .wiki {
+      return targetSlug.trimmedForPublishing.nilIfEmpty
+        ?? newRoute.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+    let original = reference.target
+    if let separator = original.range(of: "://"),
+      ["http", "https"].contains(original[..<separator.lowerBound].lowercased())
+    {
+      let authority = original[separator.upperBound...].prefix { !"/?#".contains($0) }
+      return String(original[..<authority.endIndex]) + newRoute
+    }
+    return newRoute
+  }
 }
 
 public struct SlugChangeApplicationResult: Hashable, Sendable {
@@ -38,6 +58,7 @@ public struct SlugChangeApplicationResult: Hashable, Sendable {
   public var affectedDraftCount: Int
   public var referenceCount: Int
   public var message: String
+  package internal(set) var undo: SlugReferenceUndo?
 
   public init(
     wasApplied: Bool,
@@ -54,6 +75,31 @@ public struct SlugChangeApplicationResult: Hashable, Sendable {
 
 public struct SlugChangeRedirectService: Sendable {
   public init() {}
+
+  /// Both editor and headless updates must track the actual published route.
+  /// Body-only edits bypass path rendering, including the title slug formatter.
+  static func recordRouteChange(
+    from previous: ArticleDraft, to updated: inout ArticleDraft, profile: SiteProfile
+  ) {
+    guard previous.id == updated.id,
+      previous.belongs(toSiteProfileID: profile.id), updated.belongs(toSiteProfileID: profile.id),
+      previous.isPrivate == updated.isPrivate,
+      previous.slug != updated.slug || previous.permalink != updated.permalink
+        || previous.date != updated.date || previous.title != updated.title
+        || previous.repositoryPath != updated.repositoryPath
+        || previous.translationLink != updated.translationLink
+    else { return }
+    let resolver = SiteArticleURLResolver()
+    func route(_ draft: ArticleDraft) -> String {
+      resolver.relativeWebPath(
+        from: profile.markdownPath(for: draft), profile: profile, permalink: draft.permalink)
+    }
+    let old = route(previous)
+    let new = route(updated)
+    guard old != new else { return }
+    updated.recordPendingSlugRedirectPath(old)
+    updated.pendingSlugRedirectPaths.removeAll { $0 == new }
+  }
 
   public func impact(
     target: ArticleDraft,
@@ -80,27 +126,40 @@ public struct SlugChangeRedirectService: Sendable {
       to: target.id,
       resolution: .pendingSlugRedirect
     )
-    let conflicting = oldRoutes.filter { oldRoute in
-      drafts.contains { candidate in
-        guard candidate.id != target.id, !candidate.isGeneralDraft else { return false }
-        let canonical = normalizedRoute(
-          SiteArticleURLResolver().relativeWebPath(
-            from: profile.markdownPath(for: candidate),
-            profile: profile,
-            permalink: candidate.permalink
-          )
-        )
-        return canonical == oldRoute
-          || candidate.aliases.map(normalizedRoute).contains(oldRoute)
-      }
+    let audit = SiteLinkAuditService()
+    let index = audit.routeIndex(
+      drafts: drafts.filter { $0.belongs(toSiteProfileID: profile.id) }, profile: profile)
+    func anotherOwner(_ key: String) -> Bool {
+      index[key]?.contains(where: { $0.draftID != target.id }) == true
     }
+    let conflicting = oldRoutes.filter { anotherOwner("route:" + audit.normalizedRoute($0)) }
+    let oldWikiKeys = Set(
+      oldRoutes.compactMap { route in
+        route.split(separator: "/").last.map { audit.normalizedWikiKey(String($0)) }
+      })
+    let ambiguousSource = report.references.contains { reference in
+      guard reference.resolution == .ambiguousInternal,
+        let key = reference.normalizedTarget
+      else { return false }
+      return reference.syntax == .wiki
+        ? oldWikiKeys.contains(key) : conflicting.contains { audit.normalizedRoute($0) == key }
+    }
+    let wikiDestination =
+      target.slug.trimmedForPublishing.nilIfEmpty
+      ?? newRoute.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    let newWikiKey = "wiki:" + audit.normalizedWikiKey(wikiDestination)
+    let ambiguousDestination =
+      anotherOwner("route:" + audit.normalizedRoute(newRoute))
+      || (references.contains { $0.syntax == .wiki }
+        && (anotherOwner(newWikiKey) || index[newWikiKey] == nil))
     return SlugChangeImpact(
       targetDraftID: target.id,
       targetTitle: target.title.nilIfEmpty ?? target.slug,
       oldRoutes: oldRoutes,
       newRoute: newRoute,
       references: references,
-      conflictingAliasRoutes: conflicting
+      conflictingAliasRoutes: conflicting,
+      hasAmbiguousLinks: ambiguousSource || ambiguousDestination
     )
   }
 
@@ -109,36 +168,35 @@ public struct SlugChangeRedirectService: Sendable {
     target: ArticleDraft,
     drafts: [ArticleDraft]
   ) -> [UUID: String]? {
-    let draftsByID = Dictionary(uniqueKeysWithValues: drafts.map { ($0.id, $0) })
+    guard !impact.hasAmbiguousLinks, impact.targetDraftID == target.id else { return nil }
+    let draftsByID = Dictionary(drafts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    guard draftsByID.count == drafts.count else { return nil }
     let grouped = Dictionary(grouping: impact.references, by: \.sourceDraftID)
+    let audit = SiteLinkAuditService()
+    let oldRoutes = Set(impact.oldRoutes.map { audit.normalizedRoute($0) })
     var replacements: [UUID: String] = [:]
     for (draftID, references) in grouped {
       guard let draft = draftsByID[draftID] else { return nil }
       let source = draft.bodyMarkdown as NSString
-      var body = draft.bodyMarkdown
+      let body = NSMutableString(string: draft.bodyMarkdown)
+      var upperBound = source.length
       for reference in references.sorted(by: {
         $0.targetUTF16Range.location > $1.targetUTF16Range.location
       }) {
         let range = reference.targetUTF16Range
-        guard range.location >= 0,
-          NSMaxRange(range) <= source.length,
-          impact.oldRoutes.contains(
-            reference.normalizedTarget.map(normalizedRoute)
-              ?? normalizedRoute(source.substring(with: range))
-          )
-            || reference.syntax == .wiki
+        guard range.location >= 0, range.length > 0, range.location <= upperBound,
+          range.length <= upperBound - range.location,
+          source.substring(with: range).utf8.elementsEqual(
+            reference.target.prefix { $0 != "#" && $0 != "?" }.utf8),
+          reference.syntax == .wiki
+            || oldRoutes.contains(
+              reference.normalizedTarget ?? audit.normalizedRoute(reference.target))
         else { return nil }
-        let replacement: String
-        if reference.syntax == .wiki {
-          replacement =
-            target.slug.trimmedForPublishing.nilIfEmpty
-            ?? impact.newRoute.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        } else {
-          replacement = impact.newRoute
-        }
-        body = (body as NSString).replacingCharacters(in: range, with: replacement)
+        body.replaceCharacters(
+          in: range, with: impact.replacementTarget(for: reference, targetSlug: target.slug))
+        upperBound = range.location
       }
-      replacements[draftID] = body
+      replacements[draftID] = body as String
     }
     return replacements
   }

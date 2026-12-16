@@ -94,12 +94,16 @@ extension MacMarkdownTextView.Coordinator {
   ) {
     let draftChanged = currentDocumentID != documentID
     currentDocumentID = documentID
-    let shouldPreservePendingBodyContext = pendingTextBindingValue != nil && !draftChanged
-    let bodyChanged = !shouldPreservePendingBodyContext && self.bodyMarkdown != bodyMarkdown
+    if draftChanged { compositionBaseBody = nil }
+    let shouldPreservePendingBodyContext =
+      (pendingTextBindingValue != nil || compositionBaseBody != nil) && !draftChanged
+    let bodyChanged =
+      !shouldPreservePendingBodyContext
+      && !MarkdownSourceEquality.matches(self.bodyMarkdown, bodyMarkdown)
     let bodyOffsetChanged =
       !shouldPreservePendingBodyContext && self.bodyUTF16Offset != bodyUTF16Offset
     if !shouldPreservePendingBodyContext {
-      if bodyChanged {
+      if bodyChanged || draftChanged {
         self.bodyMarkdown = bodyMarkdown
       }
       self.bodyUTF16Offset = bodyUTF16Offset
@@ -213,9 +217,12 @@ extension MacMarkdownTextView.Coordinator {
     let updatedText = textView.string
     documentEnvelope.invalidate()
     let previousBodyMarkdown = bodyMarkdown
+    let committedBase = compositionBaseBody ?? previousBodyMarkdown
+    let wasComposing = compositionBaseBody != nil
+    compositionBaseBody = isComposing ? committedBase : nil
     let previousBodyUTF16Offset = bodyUTF16Offset
     let requiresInferredTextEdit = pendingTextEditRequiresInference
-    let hasExplicitStatisticsEdit =
+    let hasExplicitCommittedEdit =
       pendingTextEdit != nil && !requiresInferredTextEdit && !textView.hasMarkedText()
     pendingTextEditRequiresInference = false
     let syntaxHighlightEdit =
@@ -269,6 +276,7 @@ extension MacMarkdownTextView.Coordinator {
     syntaxCodeBlockRanges = syntaxHighlightPlan.codeBlockRanges
     let editIsBodyOnly =
       !requiresFrontMatterEnvelope
+      || (wasComposing && syntaxHighlightEdit == nil && !isAwaitingDocumentValidation)
       || syntaxHighlightEdit.map {
         $0.replacedRange.location >= previousBodyUTF16Offset
       } == true
@@ -285,7 +293,11 @@ extension MacMarkdownTextView.Coordinator {
         updatedDocument: updatedText
       )
     {
-      bodyMarkdown = incrementallyUpdatedBody
+      acceptBodyEdit(
+        incrementallyUpdatedBody,
+        replacing: syntaxHighlightEdit.replacedRange,
+        isComposing: isComposing
+      )
       canPublishBodyChange = true
     } else if let parts = documentParts(in: updatedText) {
       bodyMarkdown = parts.bodyMarkdown
@@ -314,21 +326,30 @@ extension MacMarkdownTextView.Coordinator {
         previousRevision: previousSyntaxRevision
       )
     }
-    enqueueTextBindingWrite(updatedText)
-    if canPublishBodyChange,
+    if isComposing {
+      // Keep parser edits relative to the last native snapshot. Never enqueue
+      // a provisional value for the debounce timer or a termination flush.
+      representedText = updatedText
+    } else {
+      enqueueTextBindingWrite(updatedText)
+    }
+    var parsedSections: [MarkdownFoldableSection]?
+    if canPublishBodyChange, !isComposing,
       !foldedBodyHeadingLocations.isEmpty,
-      previousBodyMarkdown != bodyMarkdown
+      !MarkdownSourceEquality.matches(committedBase, bodyMarkdown)
     {
+      let sections = MarkdownBodySectionFoldingService.foldableSections(in: bodyMarkdown)
+      parsedSections = sections
       let remapped = MarkdownBodySectionFoldingService.remappedFoldedHeadingLocations(
-        previousMarkdown: previousBodyMarkdown,
-        updatedMarkdown: bodyMarkdown,
+        previousMarkdown: committedBase,
+        updatedSections: sections,
         foldedHeadingLocations: foldedBodyHeadingLocations
       )
-      updateFoldedBodySections(remapped, force: true, in: textView)
+      updateFoldedBodySections(remapped, parsedSections: sections, force: true, in: textView)
     }
     let documentSelection = textView.selectedRange()
-    autoUnfoldSectionsTouchingSelection(in: textView)
-    updateSelectionBinding(from: documentSelection)
+    autoUnfoldSectionsTouchingSelection(in: textView, parsedSections: parsedSections)
+    if !isComposing { updateSelectionBinding(from: documentSelection) }
     if documentSelection.location >= bodyUTF16Offset,
       documentSelection.length == 0,
       !isComposing,
@@ -349,21 +370,26 @@ extension MacMarkdownTextView.Coordinator {
         afterEditing: bodyMarkdown,
         edit: syntaxHighlightEdit,
         previousDocumentRevision:
-          hasExplicitStatisticsEdit && canPublishBodyChange && editIsBodyOnly
+          hasExplicitCommittedEdit && canPublishBodyChange && editIsBodyOnly
           && previousBodyUTF16Offset == bodyUTF16Offset ? previousSyntaxRevision : nil
       )
     }
-    if canPublishBodyChange,
+    if !isComposing, canPublishBodyChange,
       editIsBodyOnly,
       allowsLiveBodyChanges,
       !isAwaitingDocumentValidation,
-      previousBodyMarkdown != bodyMarkdown
+      !MarkdownSourceEquality.matches(committedBase, bodyMarkdown)
     {
-      onLiveBodyChange?(previousBodyMarkdown, bodyMarkdown)
+      onLiveBodyChange?(committedBase, bodyMarkdown)
     }
     if isComposing {
       suspendSyntaxHighlightingForMarkedText(in: textView)
     } else {
+      if hasExplicitCommittedEdit, let edit = syntaxHighlightEdit, edit.replacedRange.length == 0,
+        let rect = Self.visibleInsertionLine(at: edit.replacedRange.location, in: textView)
+      {
+        textView.setNeedsDisplay(rect)
+      }
       scheduleMarkdownSyntaxHighlighting(
         for: textView,
         text: updatedText,
@@ -371,6 +397,28 @@ extension MacMarkdownTextView.Coordinator {
       )
       updateCurrentParagraphHighlight(in: textView)
     }
+  }
+
+  // TextKit can update its glyph layer without invalidating the editor's
+  // custom drawing until the deferred syntax pass. Include the insertion
+  // line in the next display cycle without laying out offscreen edits.
+  private static func visibleInsertionLine(at location: Int, in textView: NSTextView) -> NSRect? {
+    guard let manager = textView.textLayoutManager,
+      let viewport = MarkdownTextKit2RangeAdapter.visibleRange(in: textView),
+      NSLocationInRange(location, viewport),
+      let range = MarkdownTextKit2RangeAdapter.textRange(
+        for: NSRange(location: location, length: 0), in: textView)
+    else { return nil }
+    let visible = textView.visibleRect
+    let originY = textView.textContainerOrigin.y
+    var line: NSRect?
+    manager.enumerateTextSegments(in: range, type: .standard, options: []) { _, rect, _, _ in
+      let band = NSRect(
+        x: visible.minX, y: originY + rect.minY, width: visible.width, height: rect.height)
+      if visible.intersects(band) { line = visible.intersection(band.integral) }
+      return false
+    }
+    return line
   }
 
   static func bodyMarkdown(
@@ -412,14 +460,9 @@ extension MacMarkdownTextView.Coordinator {
       return nil
     }
 
-    // Without Front Matter, the live NSTextView string is exactly the body.
-    // Reuse it instead of copying the entire previous body for each preedit.
+    // The validated edit preserves the envelope. AppKit has already applied
+    // the replacement, including any changes made by the input method.
     if bodyUTF16Offset == 0 { return updatedDocument }
-    let updatedBody = NSMutableString(string: previousBodyMarkdown)
-    updatedBody.replaceCharacters(
-      in: bodyRange,
-      with: updatedSource.substring(with: currentReplacementRange)
-    )
-    return updatedBody as String
+    return updatedSource.substring(from: bodyUTF16Offset)
   }
 }

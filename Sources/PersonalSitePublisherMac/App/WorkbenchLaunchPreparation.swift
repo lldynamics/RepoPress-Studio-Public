@@ -45,7 +45,15 @@ enum WorkbenchLaunchPreparation: Sendable {
   struct Ready: Sendable {
     let workspaceRestoreOutcome: WorkspaceBackupRestoreStartupOutcome
     let restoreOutcome: KnowledgeLibraryRestoreStartupOutcome
-    let snapshotSource: WorkbenchInitialSnapshotSource
+    fileprivate let persistence: WorkbenchPersistence
+
+    func loadSnapshotSource() -> WorkbenchInitialSnapshotSource {
+      do {
+        return .preloaded(try persistence.loadWithRecovery())
+      } catch {
+        return .loadFailure(error.localizedDescription)
+      }
+    }
   }
 
   case ready(Ready)
@@ -94,17 +102,11 @@ enum WorkbenchLaunchPreparation: Sendable {
     } else {
       knowledgeOutcome = .none
     }
-    let snapshotSource: WorkbenchInitialSnapshotSource
-    do {
-      snapshotSource = .preloaded(try paths.persistence.loadWithRecovery())
-    } catch {
-      snapshotSource = .loadFailure(error.localizedDescription)
-    }
     return .ready(
       Ready(
         workspaceRestoreOutcome: workspaceOutcome,
         restoreOutcome: knowledgeOutcome,
-        snapshotSource: snapshotSource
+        persistence: paths.persistence
       ))
   }
 
@@ -199,6 +201,25 @@ extension WorkbenchLaunchCoordinator {
     )
   }
 
+  func prepareLaunchFiles(
+    _ paths: WorkbenchRuntimePaths, seed: (@Sendable (WorkbenchRuntimePaths) throws -> Void)?
+  ) async throws {
+    let root = paths.persistence.fileURL.deletingLastPathComponent().standardizedFileURL
+    let existingLease = externalAccessLeases[root]
+    let createDirectory = pathStore == nil
+    // Even a nonblocking lease can involve slow filesystem access. Keep
+    // the lease alive while seeding and through the subsequent restore.
+    let lease = try await Task.detached(priority: .utility) {
+      if createDirectory {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+      }
+      let lease = try existingLease ?? WorkbenchDataAccessLease(rootURL: root, access: .application)
+      try seed?(paths)
+      return lease
+    }.value
+    externalAccessLeases[root] = externalAccessLeases[root] ?? lease
+  }
+
   func retainExternalAccessLease(for persistenceURL: URL) throws {
     let root = persistenceURL.deletingLastPathComponent().standardizedFileURL
     guard externalAccessLeases[root] == nil else { return }
@@ -219,14 +240,11 @@ extension WorkbenchLaunchCoordinator {
       return
     }
     let defaultRootURL = parentURL.appendingPathComponent("RepoPress Data", isDirectory: true)
-    let (probe, selection) = await Task.detached(priority: .utility) {
-      (
-        WorkbenchDataRootInspector().probe(at: defaultRootURL),
-        Self.resolveDataRootSelection(parentURL)
-      )
+    let (probe, multipleRoots) = await Task.detached(priority: .utility) {
+      Self.probeFirstLaunchRoots(defaultRootURL, in: parentURL)
     }.value
     guard !Task.isCancelled else { return }
-    if case .multipleRoots = selection {
+    if multipleRoots {
       showDataRootSetup(message: String(localized: "所选位置包含多个数据文件夹，请打开其中一个并直接选择它。"))
       return
     }
@@ -348,15 +366,47 @@ extension WorkbenchLaunchCoordinator {
     }.value
   }
 
+  /// First launch only needs to know whether the parent is ambiguous. A lone
+  /// sibling must neither be opened nor have its manifest and components read.
+  nonisolated static func probeFirstLaunchRoots(
+    _ defaultRootURL: URL, in parentURL: URL,
+    inspect: (URL) -> WorkbenchDataRootProbeResult = WorkbenchDataRootInspector().probe(at:)
+  ) -> (probe: WorkbenchDataRootProbeResult, multipleRoots: Bool) {
+    let probe = inspect(defaultRootURL)
+    if case .multipleRoots = dataRootCandidates(at: parentURL, inspect: inspect) {
+      return (probe, true)
+    }
+    return (probe, false)
+  }
+
+  enum DataRootCandidates {
+    case direct(WorkbenchDataRootLayout, WorkbenchDataRootProbeResult)
+    case child(WorkbenchDataRootLayout)
+    case multipleRoots
+    case notFound(WorkbenchDataRootProbeResult)
+  }
+
   nonisolated static func resolveDataRootSelection(
     _ selectedURL: URL
   ) -> DataRootSelectionResolution {
-    let standardizedURL = selectedURL.standardizedFileURL
     let inspector = WorkbenchDataRootInspector()
-    let selectedProbe = inspector.probe(at: standardizedURL)
+    switch dataRootCandidates(at: selectedURL, inspect: inspector.probe(at:)) {
+    case .direct(let layout, let probe): return directRootSelection(layout, probe: probe)
+    case .child(let layout):
+      return directRootSelection(layout, probe: inspector.probe(at: layout.rootURL))
+    case .multipleRoots: return .multipleRoots
+    case .notFound(let probe): return .notFound(probe)
+    }
+  }
+
+  private nonisolated static func dataRootCandidates(
+    at selectedURL: URL, inspect: (URL) -> WorkbenchDataRootProbeResult
+  ) -> DataRootCandidates {
+    let standardizedURL = selectedURL.standardizedFileURL
+    let selectedProbe = inspect(standardizedURL)
     let layout = WorkbenchDataRootLayout(rootURL: standardizedURL)
     guard case .incompatible(.missingManifestForNonEmptyRoot) = selectedProbe else {
-      return directRootSelection(layout, probe: selectedProbe)
+      return .direct(layout, selectedProbe)
     }
     // A missing marker on a workspace must not redirect the user into a nested workspace.
     let payloads = [
@@ -378,32 +428,28 @@ extension WorkbenchLaunchCoordinator {
       return .notFound(selectedProbe)
     }
 
-    let existingRoots =
-      childURLs
-      .filter { url in
-        guard
-          let values = try? url.resourceValues(
-            forKeys: [.isDirectoryKey, .isSymbolicLinkKey]
-          )
-        else {
-          return false
-        }
-        return values.isDirectory == true && values.isSymbolicLink != true
-      }
-      .filter {
-        FileManager.default.fileExists(
-          atPath: WorkbenchDataRootLayout(rootURL: $0).manifestURL.path)
-      }
-
-    switch existingRoots.count {
-    case 1:
-      let child = WorkbenchDataRootLayout(rootURL: existingRoots[0])
-      return directRootSelection(child, probe: inspector.probe(at: child.rootURL))
-    case 2...:
-      return .multipleRoots
-    default:
-      return .notFound(selectedProbe)
+    return resolveChildRoots(childURLs, parentProbe: selectedProbe) { url in
+      guard
+        let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+        values.isDirectory == true, values.isSymbolicLink != true
+      else { return false }
+      return FileManager.default.fileExists(
+        atPath: WorkbenchDataRootLayout(rootURL: url).manifestURL.path)
     }
+  }
+
+  /// The second candidate makes selection ambiguous regardless of any later entries.
+  nonisolated static func resolveChildRoots(
+    _ children: [URL], parentProbe: WorkbenchDataRootProbeResult,
+    isCandidate: (URL) -> Bool
+  ) -> DataRootCandidates {
+    var candidate: URL?
+    for child in children where isCandidate(child) {
+      guard candidate == nil else { return .multipleRoots }
+      candidate = child
+    }
+    guard let candidate else { return .notFound(parentProbe) }
+    return .child(WorkbenchDataRootLayout(rootURL: candidate))
   }
 
   private nonisolated static func directRootSelection(
@@ -503,35 +549,13 @@ extension WorkbenchLaunchCoordinator {
     }
     #if DEBUG || SCREENSHOT_CAPTURE_BUILD
       if ScreenshotDemoDataService.isEnabledFromEnvironment {
-        let persistence = ScreenshotDemoDataService.preparePersistenceIfEnabled()
-        let demoRootURL = persistence.fileURL.deletingLastPathComponent()
-        let knowledgeLibraryRoot = demoRootURL.appendingPathComponent(
-          "KnowledgeLibrary", isDirectory: true
-        )
-        try? FileManager.default.createDirectory(
-          at: knowledgeLibraryRoot, withIntermediateDirectories: true
-        )
-        let knowledgeLibraryService =
-          ScreenshotDemoDataService.requestedSurfaceFromEnvironment == .knowledgeLibrary
-          ? ScreenshotDemoDataService.prepareKnowledgeLibraryServiceIfEnabled()
-          : KnowledgeLibraryService(rootURL: knowledgeLibraryRoot)
-        return WorkbenchLaunchCoordinator(
-          persistence: persistence,
-          knowledgeLibraryService: knowledgeLibraryService,
-          rssReaderFileURL:
-            demoRootURL
-            .appendingPathComponent("RSSReader", isDirectory: true)
-            .appendingPathComponent("reader.sqlite", isDirectory: false),
-          managedAttachmentFileStore: ManagedAttachmentFileStore(
-            rootDirectoryURL: demoRootURL.appendingPathComponent(
-              "ManagedAttachments",
-              isDirectory: true
-            )
-          ),
-          workspaceBackupDirectoryURL: demoRootURL.appendingPathComponent(
-            WorkspaceBackupService.automaticBackupDirectoryName,
-            isDirectory: true
-          )
+        let surface = ScreenshotDemoDataService.requestedSurfaceFromEnvironment
+        let environment = ProcessInfo.processInfo.environment
+        return demo(
+          fileURL: ScreenshotDemoDataService.defaultPersistenceURL,
+          knowledgeRoot: surface == .knowledgeLibrary
+            ? ScreenshotDemoDataService.configuredKnowledgeLibraryRootURL : nil,
+          isUITest: environment[ScreenshotDemoDataService.uiTestEnvironmentKey] == "1"
         )
       } else {
         return WorkbenchLaunchCoordinator.production()
@@ -540,4 +564,33 @@ extension WorkbenchLaunchCoordinator {
       return WorkbenchLaunchCoordinator.production()
     #endif
   }
+
+  #if DEBUG || SCREENSHOT_CAPTURE_BUILD
+    // App.init resolves paths only. Build the isolated fixture after the
+    // launch view appears, under the same lease as the rest of startup.
+    static func demo(
+      fileURL: URL, knowledgeRoot: URL?, isUITest: Bool,
+      sessionRecovery: WorkbenchSessionRecovery? = nil
+    ) -> WorkbenchLaunchCoordinator {
+      let root = fileURL.deletingLastPathComponent()
+      let library =
+        knowledgeRoot ?? root.appendingPathComponent("KnowledgeLibrary", isDirectory: true)
+      return WorkbenchLaunchCoordinator(
+        persistence: WorkbenchPersistence(fileURL: fileURL),
+        knowledgeLibraryService: KnowledgeLibraryService(rootURL: library),
+        rssReaderFileURL: root.appendingPathComponent("RSSReader/reader.sqlite"),
+        managedAttachmentFileStore: ManagedAttachmentFileStore(
+          rootDirectoryURL: root.appendingPathComponent("ManagedAttachments", isDirectory: true)
+        ),
+        workspaceBackupDirectoryURL: root.appendingPathComponent(
+          WorkspaceBackupService.automaticBackupDirectoryName, isDirectory: true),
+        sessionRecovery: sessionRecovery,
+        prepareExplicitFiles: { paths in
+          try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+          try ScreenshotDemoDataService.preparePersistence(
+            paths.persistence, resetsDraftRecovery: isUITest, discardsUnreadableFixture: isUITest)
+        }
+      )
+    }
+  #endif
 }

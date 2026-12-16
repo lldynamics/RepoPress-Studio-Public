@@ -354,19 +354,12 @@ extension WritingDraftColumn {
     draftListCache.articleStatusRevision = statusRevision
     let searchableDrafts = visibleDrafts.filter { draft in
       let current = liveDrafts[draft.id] ?? draft
-      let needsRepositoryState = debouncedFilter == .pendingChanges || debouncedFilter == .attention
+      let needsRepositoryState = debouncedFilter.reviewFilter?.requiresRepositoryState == true
       let state =
         needsRepositoryState
         ? draftListCache.repositoryState(for: current, profile: store.profile(for: current)) : nil
-      var hasAdditionalRisk = false
-      if debouncedFilter == .attention {
-        if case .failed = store.siteDraftFileSaveStates[draft.id] { hasAdditionalRisk = true }
-        hasAdditionalRisk =
-          hasAdditionalRisk
-          || store.cachedPreflightResult(for: draft.id)?.issues.contains {
-            $0.severity == .error || ($0.severity == .warning && !$0.isOptionalOptimization)
-          } == true
-      }
+      let hasAdditionalRisk =
+        debouncedFilter == .attention && store.hasAdditionalDraftRisk(draft.id)
       return debouncedFilter.matches(
         current, taskState: draftListCache.filterTaskStates[draft.id],
         repositoryState: state, hasAdditionalRisk: hasAdditionalRisk)

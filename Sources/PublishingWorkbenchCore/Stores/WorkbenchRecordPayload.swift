@@ -122,21 +122,23 @@ struct WorkbenchRecordPayload: Sendable {
       logicalBytes = total
     }
     for row in records { try accountForBytes(row.data.count) }
-    var documentCache: [String: Data] = [:]
-    func readCachedDocument(_ digest: String) throws -> Data {
-      let data: Data
+    var documentCache: [String: (body: String, byteCount: Int)] = [:]
+    func readCachedDocument(_ digest: String) throws -> String {
+      // Each logical reference consumes budget, including validated cache hits.
       if let cached = documentCache[digest] {
-        data = cached
-      } else {
-        data = try readDocument(digest)
-        documentCache[digest] = data
+        try accountForBytes(cached.byteCount)
+        return cached.body
       }
-      // Count every logical reference, not just unique files. Repeated large
-      // history entries must not expand a tiny database into unbounded memory.
+      let data = try readDocument(digest)
       try accountForBytes(data.count)
-      return data
+      guard Self.digest(data) == digest, let body = String(data: data, encoding: .utf8) else {
+        throw WorkbenchRecordStorageError.invalidData("文章正文校验失败：\(digest)")
+      }
+      documentCache[digest] = (body, data.count)
+      return body
     }
-    let envelopes = records.filter { $0.collection == "workspace" && $0.id == "singleton" }
+    let grouped = Dictionary(grouping: records, by: \.collection)
+    let envelopes = (grouped["workspace"] ?? []).filter { $0.id == "singleton" }
     guard envelopes.count == 1,
       var object = try JSONSerialization.jsonObject(with: envelopes[0].data) as? [String: Any]
     else { throw WorkbenchRecordStorageError.invalidData("工作台记录不完整。") }
@@ -146,12 +148,12 @@ struct WorkbenchRecordPayload: Sendable {
       throw WorkbenchRecordStorageError.unsupportedVersion("工作台版本较新，请使用更新版本的应用打开。")
     }
     guard
-      records.allSatisfy({ $0.collection == "workspace" || collections.contains($0.collection) })
+      grouped.keys.allSatisfy({ $0 == "workspace" || collections.contains($0) })
     else {
       throw WorkbenchRecordStorageError.invalidData("工作台包含未知记录集合。")
     }
     for collection in collections {
-      let rows = records.filter { $0.collection == collection }.sorted { $0.position < $1.position }
+      let rows = (grouped[collection] ?? []).sorted { $0.position < $1.position }
       guard rows.enumerated().allSatisfy({ $0.offset == $0.element.position }) else {
         throw WorkbenchRecordStorageError.invalidData("记录顺序损坏：\(collection)")
       }
@@ -160,7 +162,9 @@ struct WorkbenchRecordPayload: Sendable {
           JSONSerialization.jsonObject(with: $0.data), readDocument: readCachedDocument)
       }
     }
-    let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+    // Only the decoder consumes this transient JSON. Persisted records remain canonical.
+    let data = try JSONSerialization.data(
+      withJSONObject: object, options: [.withoutEscapingSlashes])
     let snapshot = try JSONDecoder.workbench.decode(WorkbenchSnapshot.self, from: data)
     try WorkbenchSnapshotSemanticValidator.validate(snapshot)
     return snapshot
@@ -243,7 +247,8 @@ struct WorkbenchRecordPayload: Sendable {
     return value
   }
 
-  private static func materialize(_ value: Any, readDocument: (String) throws -> Data) throws -> Any
+  private static func materialize(_ value: Any, readDocument: (String) throws -> String) throws
+    -> Any
   {
     if var object = value as? [String: Any] {
       if let reference = object.removeValue(forKey: bodyReferenceKey) {
@@ -252,11 +257,7 @@ struct WorkbenchRecordPayload: Sendable {
         else {
           throw WorkbenchRecordStorageError.invalidData("文章正文引用无效。")
         }
-        let data = try readDocument(digest)
-        guard self.digest(data) == digest, let body = String(data: data, encoding: .utf8) else {
-          throw WorkbenchRecordStorageError.invalidData("文章正文校验失败：\(digest)")
-        }
-        object["bodyMarkdown"] = body
+        object["bodyMarkdown"] = try readDocument(digest)
       }
       for key in object.keys where key != "bodyMarkdown" {
         object[key] = try materialize(object[key]!, readDocument: readDocument)

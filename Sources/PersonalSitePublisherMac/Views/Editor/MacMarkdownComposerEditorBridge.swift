@@ -1,4 +1,5 @@
 import AppKit
+import PublishingCoreSupport
 import PublishingMarkdownCore
 import PublishingWorkbenchCore
 import SwiftUI
@@ -15,7 +16,7 @@ extension MacMarkdownComposerView {
   }
 
   func stageEditorBody(replacingBaseBody baseBodyMarkdown: String) {
-    if editorSessionState.liveBodyMarkdown == editorBody {
+    if MarkdownSourceEquality.matches(editorSessionState.liveBodyMarkdown, editorBody) {
       if editorBodyRevision != editorSessionState.liveBodyRevision {
         editorBodyRevision = editorSessionState.liveBodyRevision
       }
@@ -57,7 +58,7 @@ extension MacMarkdownComposerView {
   /// the optimistic base for the next keystroke, so a true multi-window
   /// conflict cannot be silently rebased over another writer.
   func handleLiveEditorBodyChange(from previousBody: String, to updatedBody: String) {
-    if previousBody != updatedBody {
+    if !MarkdownSourceEquality.matches(previousBody, updatedBody) && !isFocusModeActive {
       workspaceWindowSession?.collapseInspectorForBodyEditing(draftID: draft.id)
     }
     guard frontMatterIssue == nil else { return }
@@ -90,10 +91,12 @@ extension MacMarkdownComposerView {
       return
     }
 
-    if previousBody != updatedBody {
+    if !MarkdownSourceEquality.matches(previousBody, updatedBody) {
       workspaceWindowSession?.writingTabsState.promotePreviewTabIfNeeded(draft.id)
     }
     editorSessionState.liveBodyMarkdown = updatedBody
+    // A burst ending at the original document has no text binding change.
+    _ = editorSessionState.acknowledgeLiveBuffer(result.buffer)
   }
 
   func handleEditorBodyChange(
@@ -103,7 +106,9 @@ extension MacMarkdownComposerView {
     // SwiftUI may deliver a queued observer snapshot after the session state
     // has moved on. Rebuilding the document from that snapshot would pair an
     // old body with the current document and feed stale text back to AppKit.
-    guard frontMatterIssue == nil, updatedBody == editorBody else { return }
+    guard frontMatterIssue == nil, MarkdownSourceEquality.matches(updatedBody, editorBody) else {
+      return
+    }
     if !foldedBodyHeadingLocations.isEmpty {
       foldedBodyHeadingLocations =
         MarkdownBodySectionFoldingService.remappedFoldedHeadingLocations(
@@ -134,18 +139,8 @@ extension MacMarkdownComposerView {
     guard force || frontMatterIssue == nil else { return }
     let buffer = editorState.draftBodyEditorBuffer(for: draft.id)
     guard force || buffer.revision != editorBodyRevision else { return }
-    // A buffer revision staged by this live NSTextView is already represented
-    // by the unpublished live state. Publishing it through `editorBody` here
-    // would create an intermediate body/document onChange cycle before the
-    // coordinator's coalesced document binding flush commits the same edit.
-    guard
-      force
-        || buffer.revision != editorSessionState.liveBodyRevision
-        || buffer.bodyMarkdown != editorSessionState.liveBodyMarkdown
-        || editorBody == buffer.bodyMarkdown
-    else {
-      return
-    }
+    // The live text view owns the next coalesced document binding flush.
+    if !force && editorSessionState.acknowledgeLiveBuffer(buffer) { return }
     let previousBody = editorBody
     editorSessionState.markdownCursorContextService.invalidateCache()
     editorBody = buffer.bodyMarkdown
@@ -163,7 +158,7 @@ extension MacMarkdownComposerView {
   func applyEditorDocument(from previousDocument: String, to document: String) {
     // The modifier's callback carries a value snapshot. Ignore it if a newer
     // document has already been installed in the shared session state.
-    guard document == editorDocument else { return }
+    guard MarkdownSourceEquality.matches(document, editorDocument) else { return }
     // Keyboard edits normally change only the body. Reuse the previous
     // front-matter boundary instead of normalizing and splitting the entire
     // document once for the document binding and again for the body binding.
@@ -174,7 +169,7 @@ extension MacMarkdownComposerView {
       )
     {
       editorDocumentBodyOffsetCache = bodyOnlyEdit.bodyUTF16Offset
-      if bodyOnlyEdit.bodyMarkdown != editorBody {
+      if !MarkdownSourceEquality.matches(bodyOnlyEdit.bodyMarkdown, editorBody) {
         editorBody = bodyOnlyEdit.bodyMarkdown
       }
       return
@@ -244,7 +239,7 @@ extension MacMarkdownComposerView {
       )
       draft = metadataResult.draft
     }
-    if parts.bodyMarkdown != editorBody {
+    if !MarkdownSourceEquality.matches(parts.bodyMarkdown, editorBody) {
       editorBody = parts.bodyMarkdown
     }
     editorSessionState.invalidFrontMatterBaseBodyMarkdown = nil
@@ -296,8 +291,7 @@ extension MacMarkdownComposerView {
     let updatedSource = updatedDocument as NSString
     guard updatedSource.length >= bodyUTF16Offset else { return nil }
     guard
-      updatedSource.substring(to: bodyUTF16Offset)
-        == previousPrefix
+      MarkdownSourceEquality.matches(updatedSource.substring(to: bodyUTF16Offset), previousPrefix)
     else {
       return nil
     }
@@ -308,15 +302,23 @@ extension MacMarkdownComposerView {
     )
   }
 
+  static func documentBodyMatches(_ body: String, in document: String, atUTF16Offset offset: Int)
+    -> Bool
+  {
+    let source = document as NSString
+    guard offset >= 0, offset <= source.length else { return false }
+    let range = NSRange(location: offset, length: source.length - offset)
+    return range.length == (body as NSString).length
+      && source.compare(body, options: .literal, range: range) == .orderedSame
+  }
+
   func synchronizeDocumentBodyFromBuffer(previousBody: String? = nil) {
     guard frontMatterIssue == nil else { return }
     // Keyboard edits arrive with the exact body that was previously rendered.
     // Replacing that suffix preserves front matter without reparsing the whole
     // document or rebuilding its front-matter model on every keystroke.
-    let documentSource = editorDocument as NSString
-    if editorDocumentBodyOffsetCache >= 0,
-      editorDocumentBodyOffsetCache <= documentSource.length,
-      documentSource.substring(from: editorDocumentBodyOffsetCache) == editorBody
+    if Self.documentBodyMatches(
+      editorBody, in: editorDocument, atUTF16Offset: editorDocumentBodyOffsetCache)
     {
       return
     }
@@ -328,7 +330,7 @@ extension MacMarkdownComposerView {
       )
     {
       let updatedDocument = prefix + editorBody
-      guard editorDocument != updatedDocument else { return }
+      guard !MarkdownSourceEquality.matches(editorDocument, updatedDocument) else { return }
       editorDocument = updatedDocument
       return
     }
@@ -346,7 +348,7 @@ extension MacMarkdownComposerView {
       editorDocument = updatedDocument
       return
     }
-    guard parts.bodyMarkdown != editorBody else { return }
+    guard !MarkdownSourceEquality.matches(parts.bodyMarkdown, editorBody) else { return }
     let updatedDocument = frontMatterEditingService.composeDocument(
       frontMatter: parts.frontMatter,
       bodyMarkdown: editorBody
@@ -363,7 +365,7 @@ extension MacMarkdownComposerView {
       frontMatter: frontMatter,
       bodyMarkdown: body
     )
-    guard editorDocument != updatedDocument else {
+    guard !MarkdownSourceEquality.matches(editorDocument, updatedDocument) else {
       frontMatterIssue = nil
       return
     }
@@ -429,7 +431,7 @@ extension MacMarkdownComposerView {
         selectedRange: selectionOverride ?? selectedRange
       )
     else {
-      return updated.bodyMarkdown == editorBody
+      return MarkdownSourceEquality.matches(updated.bodyMarkdown, editorBody)
     }
     editorEditRequest = MarkdownTextEditRequest(
       expectedText: editorBody,
@@ -496,6 +498,21 @@ extension MacMarkdownComposerView {
     guard let request = editorState.editorFocusRequest, request.draftID == draft.id,
       workspaceWindowSession?.consumeEditorFocusRequest(request.id) ?? true
     else {
+      return
+    }
+
+    if request.field == "handoff" {
+      guard let item = store.makeBrowserWorkbenchSession().writingHandoff(), item.fromBrowser,
+        item.draftID == draft.id, item.version == request.query,
+        editorBody.utf8.elementsEqual(store.draftBodyEditorBuffer(for: draft.id).bodyMarkdown.utf8),
+        let caret = item.nativeCaret(in: editorBody)
+      else {
+        selectionActionMessage = String(localized: "文章或续写位置已更新，请重新查看。")
+        return
+      }
+      focusMarkdownText(
+        for: request.id, selectedRange: NSRange(location: caret, length: 0),
+        message: String(localized: "已定位到浏览器上次保存的位置。"))
       return
     }
 

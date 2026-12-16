@@ -28,12 +28,25 @@ class Document:
 
     def xml(self, name):
         info = self.archive.getinfo(name)
-        if info.file_size > min(4 * 1024 * 1024, self.remaining):
+        limit = min(4 * 1024 * 1024, self.remaining)
+        if info.file_size > limit:
             raise ValueError("document exceeds the extraction limit")
-        self.remaining -= info.file_size
         if info.compress_type not in (zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED):
             raise ValueError("unsupported compression")
-        data = self.archive.read(info)
+        # Read bounded decompressed chunks so spoofed ZIP directory sizes cannot OOM the worker.
+        chunks = []
+        total = 0
+        with self.archive.open(info, "r") as stream:
+            while True:
+                chunk = stream.read(min(65536, limit + 1 - total))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+                if total > limit:
+                    raise ValueError("document exceeds the extraction limit")
+        data = b"".join(chunks)
+        self.remaining -= total
         # Enforce limits before constructing a tree. External resources are never opened.
         guard = expat.ParserCreate()
         depth = nodes = 0

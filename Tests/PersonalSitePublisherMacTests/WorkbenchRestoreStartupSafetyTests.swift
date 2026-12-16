@@ -129,6 +129,57 @@ final class WorkbenchRestoreStartupSafetyTests: XCTestCase {
     XCTAssertNil(coordinator.rssStore)
     XCTAssertEqual(try Data(contentsOf: persistence.fileURL), before)
     XCTAssertEqual(try Data(contentsOf: journal), Data("invalid transaction".utf8))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.paths.rssReaderFileURL.path))
+  }
+
+  func testRSSBootstrapsWhileSnapshotIsLockedAndCancelledLaunchCanRetry() async throws {
+    let fixture = try makeFixture(stageRestore: false)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let paths = fixture.paths
+    let original = try XCTUnwrap(paths.persistence.loadPrimarySnapshot().drafts.first)
+    let coordinator = makeCoordinator(fixture: fixture)
+    let (locked, signal) = AsyncStream<Void>.makeStream()
+    let release = DispatchSemaphore(value: 0)
+    let holder = Task.detached {
+      defer { signal.finish() }
+      return try paths.persistence.withRecordFileLock {
+        signal.yield(())
+        return release.wait(timeout: .now() + 10) == .success
+      }
+    }
+    defer { release.signal() }
+    var iterator = locked.makeAsyncIterator()
+    guard await iterator.next() != nil else {
+      _ = try await holder.value
+      return XCTFail("Expected an exclusive snapshot lock")
+    }
+    XCTAssertFalse(FileManager.default.fileExists(atPath: paths.rssReaderFileURL.path))
+    let start = Task { await coordinator.start() }
+    // File creation must precede releasing the snapshot lock. The timeout is
+    // only a deadlock guard, not an elapsed-time performance threshold.
+    let deadline = ContinuousClock.now + .seconds(5)
+    while !FileManager.default.fileExists(atPath: paths.rssReaderFileURL.path),
+      ContinuousClock.now < deadline
+    {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    XCTAssertTrue(FileManager.default.fileExists(atPath: paths.rssReaderFileURL.path))
+    XCTAssertNil(coordinator.store)
+    XCTAssertNil(coordinator.rssStore)
+    start.cancel()
+    release.signal()
+    let didRelease = try await holder.value
+    XCTAssertTrue(didRelease)
+    await start.value
+    XCTAssertNil(coordinator.store)
+    XCTAssertNil(coordinator.rssStore)
+    await coordinator.start()
+    XCTAssertEqual(coordinator.phase, .ready)
+    // Startup can insert localized software guides ahead of the user's draft.
+    let reloaded = try XCTUnwrap(coordinator.store?.drafts.first { $0.id == original.id })
+    XCTAssertEqual(reloaded.title, original.title)
+    XCTAssertEqual(reloaded.bodyMarkdown, original.bodyMarkdown)
+    XCTAssertNotNil(coordinator.rssStore)
   }
 
   func testMissingJournalAllowsOrdinaryStartup() async throws {
@@ -156,7 +207,7 @@ final class WorkbenchRestoreStartupSafetyTests: XCTestCase {
     guard case .none = ready.restoreOutcome else {
       return XCTFail("Whole workspace restore owns knowledge")
     }
-    guard case .preloaded(let loaded) = ready.snapshotSource else {
+    guard case .preloaded(let loaded) = ready.loadSnapshotSource() else {
       return XCTFail("Expected preloaded snapshot")
     }
     XCTAssertEqual(loaded.snapshot?.drafts.first?.title, "restored")
@@ -177,7 +228,7 @@ final class WorkbenchRestoreStartupSafetyTests: XCTestCase {
     guard case .ready(let ready) = preparation else {
       return XCTFail("No restore transaction exists")
     }
-    guard case .loadFailure(let message) = ready.snapshotSource else {
+    guard case .loadFailure(let message) = ready.loadSnapshotSource() else {
       return XCTFail("Must surface load failure")
     }
     XCTAssertFalse(message.isEmpty)

@@ -11,6 +11,26 @@ public struct MarkdownInlineAttachmentPlan: Hashable, Sendable {
   public init(items: [MarkdownInlineAttachmentItem]) {
     self.items = items
   }
+
+  /// Binary-searches `items` (ordered by `range.location`) for an exact range match.
+  public func item(matching range: NSRange) -> MarkdownInlineAttachmentItem? {
+    var low = 0
+    var high = items.count
+    while low < high {
+      let mid = low + ((high - low) / 2)
+      if items[mid].range.location < range.location {
+        low = mid + 1
+      } else {
+        high = mid
+      }
+    }
+    var index = low
+    while index < items.count, items[index].range.location == range.location {
+      if items[index].range == range { return items[index] }
+      index += 1
+    }
+    return nil
+  }
 }
 
 public struct MarkdownInlineAttachmentItem: Hashable, Sendable {

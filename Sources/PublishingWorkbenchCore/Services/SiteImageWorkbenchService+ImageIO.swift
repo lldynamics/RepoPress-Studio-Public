@@ -84,19 +84,26 @@ extension SiteImageWorkbenchService {
   }
 
   func imageDimensions(at url: URL) -> ImageDimensions? {
+    imageDetails(at: url)?.dimensions
+  }
+
+  func imageDetails(at url: URL) -> (dimensions: ImageDimensions, isSingleJPEG: Bool)? {
     guard
       let source = CGImageSourceCreateWithURL(
         url as CFURL,
         [kCGImageSourceShouldCache: false] as CFDictionary
       ),
-      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-      let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
-      let height = properties[kCGImagePropertyPixelHeight] as? NSNumber
+      let dimensions = imageDimensions(from: source)
     else {
       return nil
     }
 
-    return ImageDimensions(width: width.intValue, height: height.intValue)
+    return (dimensions, isSingleFrameJPEG(source))
+  }
+
+  private func isSingleFrameJPEG(_ source: CGImageSource) -> Bool {
+    CGImageSourceGetType(source) as String? == UTType.jpeg.identifier
+      && CGImageSourceGetCount(source) == 1
   }
 
   func validatedImageSource(at url: URL) throws -> ValidatedImageSource {
@@ -160,10 +167,12 @@ extension SiteImageWorkbenchService {
     return image
   }
 
-  func writeOptimizedJPEG(from sourceURL: URL, to destinationURL: URL, quality: CGFloat) throws {
-    try? fileManager.removeItem(at: destinationURL)
-
+  func writeOptimizedJPEG(from sourceURL: URL, to destinationURL: URL, quality: CGFloat) throws
+    -> Bool
+  {
     let validatedSource = try validatedImageSource(at: sourceURL)
+    guard isSingleFrameJPEG(validatedSource.source) else { return false }
+    try? fileManager.removeItem(at: destinationURL)
     guard
       let destination = CGImageDestinationCreateWithURL(
         destinationURL as CFURL,
@@ -183,6 +192,7 @@ extension SiteImageWorkbenchService {
     if !CGImageDestinationFinalize(destination) {
       throw ImageWorkbenchError.cannotFinalizeOptimizedImage(sourceURL.lastPathComponent)
     }
+    return true
   }
 
   func writeConvertedWebP(

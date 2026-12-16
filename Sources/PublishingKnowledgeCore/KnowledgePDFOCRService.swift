@@ -11,51 +11,70 @@ package struct KnowledgePDFOCRService: Sendable {
 
   package func makeSession() -> Session { Session() }
 
-  /// Scoped to one PDF import so Vision's first successful recognition stays
-  /// alive while later pages are processed in separate autorelease pools.
+  /// Requests are reused serially within one import, never across concurrent PDFs.
   package struct Session {
-    private var firstRequest: VNRecognizeTextRequest?
-    private var firstHandler: VNImageRequestHandler?
+    fileprivate var request: VNRecognizeTextRequest?
+    fileprivate var firstHandler: VNImageRequestHandler?
 
     package init() {}
-
-    fileprivate mutating func retainFirstRecognition(
-      request: VNRecognizeTextRequest,
-      handler: VNImageRequestHandler
-    ) {
-      guard firstRequest == nil else { return }
-      firstRequest = request
-      firstHandler = handler
-    }
   }
 
   func recognizeText(
     in page: PDFPage,
+    pageNumber: Int,
     session: inout Session,
     execution: KnowledgeImportExecution? = nil,
-    onRetry: () -> Void = {}
+    onRetry: () -> Void = {},
+    perform: (VNImageRequestHandler, VNRecognizeTextRequest) throws -> Void = {
+      try $0.perform([$1])
+    }
   ) throws -> String {
     try Task.checkCancellation()
-    guard let image = try renderedImage(for: page) else { return "" }
-    try Task.checkCancellation()
+    var retry = false
+    var failedRevision: Int?
     return try KnowledgePDFOCRRecoveryPolicy.perform(
       checkCancellation: {
         try Task.checkCancellation()
         try execution?.checkCancellation()
       },
-      onRetry: onRetry,
+      onRetry: {
+        retry = true
+        onRetry()
+      },
       {
-        // A failed Vision request is not reused. Keep the rendered input identical
-        // and drain failed request/handler intermediates before the single retry.
         try autoreleasepool {
-          let request = recognitionRequest()
+          // Retry only the failed page, with a fresh request and a smaller image.
+          let start = ProcessInfo.processInfo.systemUptime
+          guard let image = try renderedImage(for: page, retry: retry) else {
+            if retry { throw CocoaError(.fileReadCorruptFile) }
+            return ""
+          }
+          // An empty page must not hold up the entire repair preview while Vision loads.
+          // A smaller retry can lose fine marks, so it cannot establish that a page is blank.
+          if !retry, KnowledgePDFOCRRenderingPolicy.isSolidWhite(image) { return "" }
+          let rendered = ProcessInfo.processInfo.systemUptime
+          defer {
+            let renderMS = Int((rendered - start) * 1_000)
+            let recognizeMS = Int((ProcessInfo.processInfo.systemUptime - rendered) * 1_000)
+            knowledgePDFOCRLogger.debug(
+              "OCR page=\(pageNumber) retry=\(retry) renderMS=\(renderMS) recognizeMS=\(recognizeMS)"
+            )
+          }
+          let request = session.request ?? recognitionRequest(recoveringFrom: failedRevision)
           let handler = VNImageRequestHandler(cgImage: image, options: [:])
           try Task.checkCancellation()
           try execution?.checkCancellation()
-          try handler.perform([request])
+          do {
+            try perform(handler, request)
+          } catch {
+            failedRevision = request.revision
+            session.request = nil
+            throw error
+          }
           try execution?.checkCancellation()
-          session.retainFirstRecognition(request: request, handler: handler)
           try Task.checkCancellation()
+          session.request = request
+          if session.firstHandler == nil { session.firstHandler = handler }
 
           let observations = KnowledgeOCRReadingOrder.ordered(
             request.results ?? [],
@@ -70,15 +89,36 @@ package struct KnowledgePDFOCRService: Sendable {
     )
   }
 
-  private func recognitionRequest() -> VNRecognizeTextRequest {
+  func recognitionRequest(
+    recoveringFrom failedRevision: Int?,
+    languages: (VNRecognizeTextRequest) throws -> [String] = {
+      try $0.supportedRecognitionLanguages()
+    }
+  ) -> VNRecognizeTextRequest {
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
+    let preferredLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+    var supportedLanguages: [String]?
+    // Revision 3 may recognize the first page and leave subsequent requests
+    // unable to load the model, even with a new handler. Pick the compatible
+    // revision before the first page and retry a failed request on the default.
+    if request.revision == VNRecognizeTextRequestRevision3,
+      failedRevision != VNRecognizeTextRequestRevision2,
+      VNRecognizeTextRequest.supportedRevisions.contains(VNRecognizeTextRequestRevision2)
+    {
+      request.revision = VNRecognizeTextRequestRevision2
+      if let supported = try? languages(request), preferredLanguages.allSatisfy(supported.contains)
+      {
+        supportedLanguages = supported
+      } else {
+        request.revision = VNRecognizeTextRequestRevision3
+      }
+    }
     request.usesLanguageCorrection = true
     request.automaticallyDetectsLanguage = false
     request.minimumTextHeight = 0.006
 
-    let preferredLanguages = ["zh-Hans", "zh-Hant", "en-US"]
-    if let supportedLanguages = try? request.supportedRecognitionLanguages() {
+    if let supportedLanguages = supportedLanguages ?? (try? languages(request)) {
       let supportedPreferredLanguages = preferredLanguages.filter(supportedLanguages.contains)
       if !supportedPreferredLanguages.isEmpty {
         request.recognitionLanguages = supportedPreferredLanguages
@@ -87,10 +127,11 @@ package struct KnowledgePDFOCRService: Sendable {
     return request
   }
 
-  private func renderedImage(for page: PDFPage) throws -> CGImage? {
+  private func renderedImage(for page: PDFPage, retry: Bool) throws -> CGImage? {
     try Task.checkCancellation()
     let bounds = page.bounds(for: .mediaBox)
-    guard let targetSize = KnowledgePDFOCRRenderingPolicy.targetSize(for: bounds) else {
+    guard let targetSize = KnowledgePDFOCRRenderingPolicy.targetSize(for: bounds, retry: retry)
+    else {
       return nil
     }
     let thumbnail = page.thumbnail(of: targetSize, for: .mediaBox)
@@ -165,10 +206,32 @@ struct KnowledgePDFOCRRecoveryFailure: Error {
 enum KnowledgePDFOCRRenderingPolicy {
   static let maximumDimension: CGFloat = 1_600
 
-  static func targetSize(for bounds: CGRect) -> CGSize? {
+  /// Check every pixel of the same bitmap we would send to Vision. Row padding is
+  /// unspecified. Even a single nonwhite pixel or an unfamiliar format needs OCR.
+  static func isSolidWhite(_ image: CGImage) -> Bool {
+    let stride = image.bytesPerRow
+    guard image.colorSpace?.model == .rgb, image.bitsPerComponent == 8,
+      image.bitsPerPixel == 32, image.width > 0, image.height > 0,
+      image.width <= stride / 4, let data = image.dataProvider?.data,
+      image.height <= CFDataGetLength(data) / stride
+    else { return false }
+    let rowBytes = image.width * 4
+    return withExtendedLifetime(data) {
+      guard let pixels = CFDataGetBytePtr(data) else { return false }
+      for y in 0..<image.height {
+        let row = pixels.advanced(by: y * stride)
+        // The first byte must be white and every following byte must equal its predecessor.
+        if row[0] != 255 || memcmp(row, row.advanced(by: 1), rowBytes - 1) != 0 { return false }
+      }
+      return true
+    }
+  }
+
+  static func targetSize(for bounds: CGRect, retry: Bool = false) -> CGSize? {
     guard bounds.width > 0, bounds.height > 0 else { return nil }
 
-    let scale = min(3, maximumDimension / max(bounds.width, bounds.height))
+    let edge = retry ? maximumDimension * 0.75 : maximumDimension
+    let scale = min(3, edge / max(bounds.width, bounds.height))
     return CGSize(
       width: max(1, bounds.width * scale),
       height: max(1, bounds.height * scale)

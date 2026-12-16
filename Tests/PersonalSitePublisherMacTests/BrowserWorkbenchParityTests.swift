@@ -180,13 +180,70 @@ extension BrowserWorkbenchDraftsTests {
     try await step(
       "Pins and recovery",
       #"""
+      const filter=q('#article-filter');
+      if(q('[data-filter-scope=published]').hidden || q('option[value=pendingChanges]').hidden)throw Error('missing Mac filters');
+      choose(filter,'pendingChanges');
+      await wait(()=>!q('#refresh').disabled && q('#more-filters').textContent==='待发布变更','desktop review');
+      if(!q('#drafts').textContent.includes('海边手记'))throw Error('pending article missing');
+      choose(filter,'all');
       q('#drafts button').click(); await wait(()=>q('#article-title').textContent==='河岸手记','first');q('#pin-article').click();
       if (!q('#autosave-mac').checked) throw Error('Automatic saving should be on by default');
       q('#autosave-mac').click();
       q('#body').value='Unsaved';q('#body').dispatchEvent(new Event('input'));
-      q('#drafts li:nth-child(2) button').click();await wait(()=>q('#article-title').textContent==='海边手记','second');q('#pin-article').click();
+      q('#body').setSelectionRange(2,5);
+      q('#drafts li:nth-child(2) button').click();await wait(()=>q('#article-title').textContent==='海边手记','second');
+      if(q('#pinned-tabs').children.length!==2)throw Error('unpinned active tab not tracked');
+      q('#compare-article').click();
+      await wait(()=>q('#compare-dialog').open && q('#compare-results button'),'compare list');
+      q('#compare-results button').click();
+      await wait(()=>!q('#comparison').hidden && !q('#compare-swap').disabled,'comparison');
+      if(!q('#notice').hidden)throw Error('comparison still loading');
+      if(!q('#compare-body').readOnly || !q('#compare-body').value.includes('River notes'))throw Error('saved reference');
+      if (!q('#pinned-tabs [data-dirty=true]')) throw Error('missing unsaved tab indicator');
+      if (!q('#save-time').dateTime || q('#save-time').hidden) throw Error('missing save timestamp');
+      q('#compare-diff').click();
+      if (q('#compare-changes').hidden || !q('#compare-changes .removed') || !q('#compare-changes .added'))
+        throw Error('missing highlighted changes');
+      q('#compare-diff').click();
+      q('#compare-sync').click();
+      if(q('#compare-sync').getAttribute('aria-pressed')!=='true')throw Error('sync');
+      q('#compare-chapters').click();
+      if (q('#compare-chapters').getAttribute('aria-pressed')!=='true') throw Error('heading sync');
+      q('#compare-refresh').click();
+      await wait(()=>!q('#refresh').disabled && q('#compare-body').value.includes('River notes'),'refresh reference');
+      """#)
+    for width in [768, 1133] {
+      window.setContentSize(NSSize(width: width, height: 744))
+      let orientation = width < 900 ? "horizontal" : "vertical"
+      try await page.waitForWorkbench(
+        """
+        innerWidth===\(width) && document.documentElement.scrollWidth<=innerWidth &&
+        q('#editorSplitter').getAttribute('aria-orientation')==='\(orientation)' &&
+        !q('#comparison').hidden && !q('#compare-swap').disabled
+        """)
+    }
+    try await step(
+      "Comparison close and tab selection",
+      #"""
+      q('#compare-close').click();
+      if(!q('#comparison').hidden || q('#compare-body').value)throw Error('reference retained');
+      q('#pin-article').click();
       await wait(()=>q('#pinned-tabs').children.length===2,'two pins');q('#pinned-tabs button').click();
       await wait(()=>q('#body').value==='Unsaved','restored');
+      if(q('#body').selectionStart!==2 || q('#body').selectionEnd!==5)throw Error('lost tab selection');
+      q('#pinned-tabs [aria-current]').dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true}));
+      await wait(()=>!q('#refresh').disabled,'close action finished');
+      if(q('#body').value!=='Unsaved' || q('#pinned-tabs').children.length!==2 || !q('#notice').textContent.includes('保存'))throw Error('dirty tab closed');
+      const otherTab=q('#pinned-tabs .pinned-tab:not([aria-current])');
+      otherTab.dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true}));
+      await wait(()=>!q('#reopen-tab').hidden && !q('#reopen-tab').disabled,'reopen available');
+      q('#reopen-tab').click();
+      await wait(()=>q('#article-title').textContent==='海边手记' && !q('#refresh').disabled,'reopened tab');
+      q('#pinned-tabs .pinned-tab:not([aria-current])').click();
+      await wait(()=>q('#body').value==='Unsaved' && !q('#refresh').disabled,'return with edits');
+      q('#compact-heading').click();
+      if(q('#document-meta').getClientRects().length)throw Error('compact heading');
+      q('#compact-heading').click();
       q('#show-calendar').click();await wait(()=>q('#calendar-dialog').open,'calendar');
       await wait(()=>q('#calendar-day').textContent.includes('新增 4'),'day activity');q('#calendar-dialog').close();
       """#)
@@ -268,6 +325,26 @@ extension BrowserWorkbenchDraftsTests {
     XCTAssertNotNil(fixture.store.draft(for: fixture.second.id)?.coverAttachmentID)
     XCTAssertEqual(fixture.reader.highlights(for: "field-story").count, 1)
     XCTAssertTrue(fixture.store.drafts.contains { $0.title == "Migrated field notes" })
+    try await step(
+      "Local draft visibility survives reload in the same paired tab",
+      #"""
+      q('#writing-nav').click();
+      await wait(()=>document.body.dataset.area==='writing' && !q('#new').disabled,'writing');
+      if(q('#includeLocalToggle').checked)throw Error('unexpected local drafts');
+      q('#new').click();
+      if(!q('#new-dialog').open || q('#new-local-option').hidden)throw Error('local draft unavailable');
+      q('#new-title').value='Local field notes';q('#new-local').click();q('#new-form').requestSubmit();
+      await wait(()=>q('#article-title').textContent==='Local field notes' && !q('#refresh').disabled,'local draft');
+      if(!q('#includeLocalToggle').checked || q('#transfer-draft').hidden)throw Error('local controls');
+      window.beforeLocalReload=true;
+      """#)
+    page.reload()
+    try await page.waitForWorkbench(
+      """
+      !window.beforeLocalReload && document.querySelector('#includeLocalToggle')?.checked &&
+      document.querySelector('#article-title')?.textContent==='Local field notes' &&
+      document.querySelector('#drafts [aria-current]')?.textContent.includes('Local field notes')
+      """)
   }
 }
 
@@ -523,8 +600,12 @@ extension BrowserWorkbenchDraftsTests {
       let pick=q('select[aria-label="目标文章"]');await wait(()=>pick.options.length>2 && idle(),'target');choose(pick,second);
       await named('勾选图片加入文章');await wait(()=>q('#notice').textContent.includes('附件中')&&pick.value===second,'batch');
       await wait(()=>!by('button','整理文章图集').disabled,'gallery');await named('整理文章图集');await wait(()=>all('[data-gallery] fieldset').length===2,'figures');
-      fill(q('[data-gallery] input'),'New caption');await named('下移');await named('保存图集');await wait(()=>q('#notice').textContent.includes('图集已保存'),'gallery saved');
-      choose(pick,first);await named('加入文章');
+      fill(q('[data-gallery] input'),'New caption');await named('下移');await named('保存图集');
+      // The save notice precedes the asynchronous refresh of the target articles.
+      await wait(()=>q('#notice').textContent.includes('图集已保存') && idle(),'gallery saved');
+      choose(pick,first);
+      await wait(()=>pick.value===first && idle(),'first article selected');
+      await named('加入文章');
       await wait(()=>by('.area-detail button','河岸手记') && by('.area-detail button','海边手记'),'both referencing articles');
       await nav('library');await nav('images');await wait(()=>q('select[aria-label="目标文章"]')?.value===first,'remember target');
       """#)
@@ -553,10 +634,16 @@ extension BrowserWorkbenchDraftsTests {
     try await page.waitForWorkbench(
       "document.querySelector('#global-search').getAttribute('aria-label')==='Search'"
     )
-    for width in [390, 507, 1280] {
+    try await page.waitForWorkbench(
+      "document.querySelector('#writing-filter-pills').getAttribute('aria-label')==='Article Filters'"
+    )
+    for width in [390, 507, 651, 744, 900, 960, 1024, 1280] {
       window.setContentSize(NSSize(width: width, height: 900))
       try await page.waitForWorkbench(
-        "innerWidth===\(width) && document.documentElement.scrollWidth<=innerWidth")
+        """
+        innerWidth===\(width) && document.documentElement.scrollWidth<=innerWidth &&
+        document.querySelector('#compact-device').contains(document.querySelector('#device-profile'))===(innerWidth<900)
+        """)
     }
     window.setContentSize(NSSize(width: 390, height: 805))
     try await page.waitForWorkbench(

@@ -223,6 +223,33 @@ final class RSSArticleCoverThumbnailCacheTests: XCTestCase {
     await assertCacheState(cache, entries: 2, bytes: 9)
   }
 
+  func testCancelledHitDoesNotPromoteCoverBeforeMultipleEvictions() async throws {
+    let large = Data(repeating: 0xA1, count: 9)
+    let probe = CoverDownloadProbe(delay: .zero, dataByPath: ["/large.png": large])
+    let cache = makeCache(probe: probe, maximumCachedBytes: 12)
+    let base = try XCTUnwrap(URL(string: "https://example.com"))
+    let urls = (0..<4).map { base.appendingPathComponent("\($0).png") }
+    for url in urls { _ = await cache.data(for: url) }
+    await assertCacheState(cache, entries: 4, bytes: 12)
+    for _ in 0..<3 { _ = await cache.data(for: urls[1]) }
+
+    let cancelled = await Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      return await cache.data(for: urls[0])
+    }.value
+    XCTAssertNil(cancelled)
+    let result = await cache.data(for: base.appendingPathComponent("large.png"))
+    XCTAssertEqual(result, large)
+    await assertCacheState(cache, entries: 2, bytes: 12)
+    _ = await cache.data(for: urls[1])
+    let retainedCalls = await probe.started
+    XCTAssertEqual(retainedCalls, 5)
+    _ = await cache.data(for: urls[0])
+    let reloadedCalls = await probe.started
+    XCTAssertEqual(reloadedCalls, 6)
+    await assertCacheState(cache, entries: 2, bytes: 6)
+  }
+
   func testEntryCountLimitRemainsNinetySixAndRefreshesOnHit() async {
     let probe = CoverDownloadProbe(delay: .zero)
     let cache = makeCache(probe: probe)

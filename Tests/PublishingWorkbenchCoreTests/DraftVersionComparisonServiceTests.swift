@@ -926,3 +926,256 @@ final class WritingCalendarPropagationTests: XCTestCase {
     let removedWritingUnits: Int?
   }
 }
+
+@MainActor
+final class DraftVersionPartialRestoreTests: XCTestCase {
+  func testMergeSuggestionRequiresConfirmationAndSavesExactRollbackWithLatestEdits() throws {
+    let url = try TestWorkbenchFactory.temporaryPersistenceURL(prefix: "SuggestedMerge")
+    let store = try TestWorkbenchFactory.makeStore(fileURL: url)
+    let old = ArticleDraft(
+      siteProfileID: store.activeProfileID, scope: .general, title: "Old",
+      bodyMarkdown: "开头\r\n补回 Cafe\u{301} 👩🏽‍💻\r\n结尾\r\n")
+    let source = DraftVersionSnapshot(draft: old, reason: .manual)
+    var current = old
+    current.title = "New"
+    current.tags = ["current"]
+    current.bodyMarkdown = "开头\r\n结尾\r\n"
+    store.setDrafts([current])
+    store.publishingStore.draftVersions = [source]
+    let suggestions = compare(source, current).suggestedMergeRowIDs
+    XCTAssertEqual(suggestions, [1])
+    let earlier = try makePlan(store: store, source: source, fields: [], rowIDs: suggestions)
+    XCTAssertEqual(store.draft(for: old.id)?.bodyMarkdown, current.bodyMarkdown)
+    let live = current.bodyMarkdown + "最新输入\r\n"
+    let pending = try XCTUnwrap(store.stageDraftBody(live, for: old.id, baseRevision: 0))
+    XCTAssertEqual(store.restoreDraftSelection(earlier), .stale)
+    XCTAssertEqual(store.draftBodyEditorBuffer(for: old.id), pending.buffer)
+    XCTAssertEqual(store.draftVersions, [source])
+
+    var refreshed = current
+    refreshed.bodyMarkdown = live
+    let plan = try makePlan(
+      store: store, source: source, fields: [],
+      rowIDs: compare(source, refreshed).suggestedMergeRowIDs)
+    XCTAssertEqual(store.restoreDraftSelection(plan), .restored)
+    let saved = try XCTUnwrap(try WorkbenchPersistence(fileURL: url).load())
+    let merged = try XCTUnwrap(saved.drafts.first { $0.id == old.id })
+    XCTAssertEqual(Array(merged.bodyMarkdown.utf8), Array((old.bodyMarkdown + "最新输入\r\n").utf8))
+    XCTAssertEqual(merged.title, current.title)
+    XCTAssertEqual(merged.tags, current.tags)
+    let rollback = try XCTUnwrap(saved.draftVersions.first { $0.reason == .beforeRestore })
+    XCTAssertEqual(Array(rollback.draft.bodyMarkdown.utf8), Array(live.utf8))
+  }
+
+  func testRestoreSelectedLinesAndFieldsPersistsLiveRollbackWithoutTouchingOtherEditors() throws {
+    let url = try TestWorkbenchFactory.temporaryPersistenceURL(prefix: "DraftPartialRestore")
+    let store = try TestWorkbenchFactory.makeStore(fileURL: url)
+    let old = ArticleDraft(
+      siteProfileID: store.activeProfileID, scope: .general, title: "Old title",
+      slug: "old-slug", tags: ["old", "literal、tag"], summary: "Old summary",
+      bodyMarkdown: "intro\nold 👩🏽‍💻\nkeep\nend")
+    var draft = old
+    draft.title = "New title"
+    draft.slug = "new-slug"
+    draft.summary = "New summary"
+    draft.tags = ["new"]
+    draft.visibility = .private
+    draft.bodyMarkdown = "original disk text"
+    let other = ArticleDraft(
+      siteProfileID: store.activeProfileID, scope: .general, title: "Other", bodyMarkdown: "other")
+    store.setDrafts([draft, other])
+    store.setSelectedDraftID(other.id)
+    let source = DraftVersionSnapshot(draft: old, reason: .manual)
+    store.publishingStore.draftVersions = [source]
+    let live = "intro\nnew 👩🏽‍💻\nkeep\nnew end"
+    let staged = try XCTUnwrap(store.stageDraftBody(live, for: draft.id, baseRevision: 0))
+    let stagedOther = try XCTUnwrap(
+      store.stageDraftBody("other edit", for: other.id, baseRevision: 0))
+    let plan = try makePlan(store: store, source: source, fields: [.title, .tags], rowIDs: [1])
+
+    XCTAssertEqual(store.restoreDraftSelection(plan), .restored)
+    let updated = try XCTUnwrap(store.draft(for: draft.id))
+    XCTAssertEqual(updated.bodyMarkdown, "intro\nold 👩🏽‍💻\nkeep\nnew end")
+    XCTAssertEqual(updated.title, old.title)
+    XCTAssertEqual(updated.tags, old.tags)
+    XCTAssertEqual(updated.summary, draft.summary)
+    XCTAssertEqual(updated.visibility, .private)
+    XCTAssertEqual(updated.slug, draft.slug)
+    XCTAssertEqual(store.selectedDraftID, other.id)
+    XCTAssertEqual(store.draftBodyEditorBuffer(for: other.id), stagedOther.buffer)
+    XCTAssertEqual(store.draft(for: other.id)?.bodyMarkdown, "other")
+    XCTAssertTrue(store.hasUnsavedChanges)
+    let restoredBuffer = store.draftBodyEditorBuffer(for: draft.id)
+    XCTAssertGreaterThan(restoredBuffer.revision, staged.buffer.revision)
+    XCTAssertEqual(restoredBuffer.bodyMarkdown, updated.bodyMarkdown)
+    XCTAssertFalse(restoredBuffer.isDirty)
+    XCTAssertNil(store.draftRecoveryRecords[draft.id])
+    XCTAssertNotNil(store.draftRecoveryRecords[other.id])
+    XCTAssertEqual(store.restoreDraftSelection(plan), .stale)
+
+    let saved = try XCTUnwrap(try WorkbenchPersistence(fileURL: url).load())
+    XCTAssertEqual(
+      saved.drafts.first(where: { $0.id == draft.id })?.bodyMarkdown, updated.bodyMarkdown)
+    let rollback = try XCTUnwrap(saved.draftVersions.first(where: { $0.reason == .beforeRestore }))
+    XCTAssertEqual(rollback.draft.bodyMarkdown, live)
+    XCTAssertEqual(rollback.draft.title, draft.title)
+    XCTAssertEqual(rollback.draft.tags, draft.tags)
+  }
+
+  func testMetadataOnlyRestorePreservesRepositoryVisibilityAndOtherMetadata() throws {
+    let store = try TestWorkbenchFactory.makeStore(prefix: "RestoreSummary")
+    let current = ArticleDraft(
+      siteProfileID: store.activeProfileID, title: "New", slug: "new",
+      tags: ["Current"], summary: "New summary", bodyMarkdown: "Keep this body",
+      status: .published, repositoryPath: "content/new.md", repositorySHA: "new-sha")
+    store.setDrafts([current])
+    var old = current
+    old.title = "Old"
+    old.summary = ""
+    old.bodyMarkdown = "Old body"
+    old.repositoryPath = "old.md"
+    old.repositorySHA = "old-sha"
+    old.status = .draft
+    old.visibility = .private
+    let source = DraftVersionSnapshot(draft: old, reason: .manual)
+    store.publishingStore.draftVersions = [source]
+    let original = try XCTUnwrap(store.draft(for: current.id))
+    let plan = try makePlan(store: store, source: source, fields: [.summary], rowIDs: [])
+    XCTAssertEqual(store.restoreDraftSelection(plan), .restored)
+    let restored = try XCTUnwrap(store.draft(for: current.id))
+    XCTAssertEqual(restored.summary, "")
+    XCTAssertEqual(restored.title, current.title)
+    XCTAssertEqual(restored.bodyMarkdown, current.bodyMarkdown)
+    XCTAssertEqual(restored.repositoryPath, original.repositoryPath)
+    XCTAssertEqual(restored.repositorySHA, original.repositorySHA)
+    XCTAssertEqual(restored.status, original.status)
+    XCTAssertEqual(restored.visibility, original.visibility)
+    XCTAssertEqual(store.draftBodyEditorBuffer(for: current.id).revision, 0)
+  }
+
+  func testInsertionDeletionRepeatedLinesEndingsAndUnicodePreserveUnselectedBytes() throws {
+    let original = ArticleDraft(
+      siteProfileID: UUID(), title: "Test",
+      bodyMarkdown: "A\r\nremoved\r\nB\r\né\r\nA\r\nC\r\n")
+    var current = original
+    current.bodyMarkdown = "A\r\nB\r\ne\u{301}\r\nA\r\nadded\r\nC\r\nkeep\r\n"
+    let source = DraftVersionSnapshot(draft: original, reason: .manual)
+    let comparison = compare(source, current)
+    let selected = comparison.alignedBodyRows.filter {
+      $0.previous?.text == "removed\r" || $0.current?.text == "added\r"
+    }
+    XCTAssertEqual(selected.count, 2)
+    let plan = try XCTUnwrap(
+      DraftVersionPartialRestore(
+        source: source, current: current, bodyRevision: 0, comparison: comparison, fields: [],
+        rowIDs: Set(selected.map(\.id))))
+    let restored = plan.applying(to: current)
+    XCTAssertEqual(
+      Array(restored.bodyMarkdown.utf8),
+      Array("A\r\nremoved\r\nB\r\ne\u{301}\r\nA\r\nC\r\nkeep\r\n".utf8))
+  }
+
+  func testStaleInputsRejectWithoutMutatingDraftOrVersionLedger() throws {
+    let store = try TestWorkbenchFactory.makeStore(prefix: "PartialRestoreStale")
+    let draft = ArticleDraft(
+      siteProfileID: store.activeProfileID, scope: .general, title: "New", bodyMarkdown: "current")
+    store.setDrafts([draft])
+    var old = draft
+    old.title = "Old"
+    old.bodyMarkdown = "old"
+    let source = DraftVersionSnapshot(draft: old, reason: .manual)
+    store.publishingStore.draftVersions = [source]
+    let plan = try makePlan(store: store, source: source, fields: [.title], rowIDs: [0])
+    store.publishingStore.draftVersions = []
+    XCTAssertEqual(store.restoreDraftSelection(plan), .stale)
+    store.publishingStore.draftVersions = [source]
+    var later = draft
+    later.summary = "Changed by another editor"
+    store.updateDraft(later)
+    XCTAssertEqual(store.restoreDraftSelection(plan), .stale)
+    let nextPlan = try makePlan(store: store, source: source, fields: [.title], rowIDs: [])
+    let staged = try XCTUnwrap(store.stageDraftBody("new typing", for: draft.id, baseRevision: 0))
+    let priorVersions = store.draftVersions
+    XCTAssertEqual(store.restoreDraftSelection(nextPlan), .stale)
+    XCTAssertEqual(store.draftBodyEditorBuffer(for: draft.id), staged.buffer)
+    XCTAssertEqual(store.draft(for: draft.id)?.summary, later.summary)
+    XCTAssertEqual(store.draftVersions, priorVersions)
+    store.persistenceStore.protectWritesForUnrecoverableSnapshot(message: "Fixture")
+    XCTAssertEqual(store.restoreDraftSelection(nextPlan), .unavailable)
+  }
+
+  func testRejectsUnsupportedEmptyUnchangedAndUnrelatedSelections() {
+    let draft = ArticleDraft(siteProfileID: UUID(), title: "New", bodyMarkdown: "same\nchanged")
+    var old = draft
+    old.bodyMarkdown = "same\nold"
+    old.slug = "previous"
+    let source = DraftVersionSnapshot(draft: old, reason: .manual)
+    let comparison = compare(source, draft)
+    func plan(
+      _ fields: Set<DraftVersionEditableField>, _ ids: Set<Int>, current: ArticleDraft
+    ) -> DraftVersionPartialRestore? {
+      DraftVersionPartialRestore(
+        source: source, current: current, bodyRevision: 0, comparison: comparison, fields: fields,
+        rowIDs: ids)
+    }
+    XCTAssertNil(plan([], [], current: draft))
+    XCTAssertNil(plan([.slug], [], current: draft))
+    XCTAssertNil(plan([.title], [], current: draft))
+    XCTAssertNil(plan([], [0], current: draft))
+    XCTAssertNil(plan([], [100], current: draft))
+    XCTAssertNil(plan([], [1], current: old))
+    XCTAssertNil(plan([], [1], current: ArticleDraft(siteProfileID: UUID(), title: "Other")))
+
+    let mismatched = DraftVersionComparison(
+      fieldChanges: [.init(field: .title, previousValue: "Unrelated", currentValue: "New")],
+      bodyLineDiffs: [], addedLineCount: 0, removedLineCount: 0)
+    XCTAssertNil(
+      DraftVersionPartialRestore(
+        source: source, current: draft, bodyRevision: 0, comparison: mismatched, fields: [.title],
+        rowIDs: []))
+  }
+
+  func testWriteFailureDoesNotInstallRestoreOrClearTypedText() throws {
+    let url = try TestWorkbenchFactory.temporaryPersistenceURL(prefix: "PartialRestoreFailure")
+    let store = try TestWorkbenchFactory.makeStore(fileURL: url)
+    let draft = ArticleDraft(
+      siteProfileID: store.activeProfileID, scope: .general, title: "New", bodyMarkdown: "current")
+    var old = draft
+    old.bodyMarkdown = "old"
+    let source = DraftVersionSnapshot(draft: old, reason: .manual)
+    store.setDrafts([draft])
+    store.publishingStore.draftVersions = [source]
+    XCTAssertTrue(store.saveCurrentStateSynchronously())
+    let staged = try XCTUnwrap(store.stageDraftBody("typed", for: draft.id, baseRevision: 0))
+    let plan = try makePlan(store: store, source: source, fields: [], rowIDs: [0])
+    let lock = url.deletingPathExtension().appendingPathExtension("store.lock")
+    try FileManager.default.removeItem(at: lock)
+    try FileManager.default.createDirectory(at: lock, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: lock) }
+    XCTAssertEqual(store.restoreDraftSelection(plan), .saveFailed)
+    XCTAssertEqual(store.draft(for: draft.id)?.bodyMarkdown, "current")
+    XCTAssertEqual(store.draftVersions, [source])
+    XCTAssertEqual(store.draftBodyEditorBuffer(for: draft.id), staged.buffer)
+    XCTAssertNotNil(store.draftRecoveryRecords[draft.id])
+  }
+
+  private func compare(_ source: DraftVersionSnapshot, _ draft: ArticleDraft)
+    -> DraftVersionComparison
+  {
+    DraftVersionComparisonService().compare(
+      previous: source.draft, current: draft, includeAlignedBodyRows: true)
+  }
+
+  private func makePlan(
+    store: WorkbenchStore, source: DraftVersionSnapshot, fields: Set<DraftVersionEditableField>,
+    rowIDs: Set<Int>
+  ) throws -> DraftVersionPartialRestore {
+    let buffer = store.draftBodyEditorBuffer(for: source.draftID)
+    var draft = try XCTUnwrap(store.draft(for: source.draftID))
+    draft.bodyMarkdown = buffer.bodyMarkdown
+    return try XCTUnwrap(
+      DraftVersionPartialRestore(
+        source: source, current: draft, bodyRevision: buffer.revision,
+        comparison: compare(source, draft), fields: fields, rowIDs: rowIDs))
+  }
+}

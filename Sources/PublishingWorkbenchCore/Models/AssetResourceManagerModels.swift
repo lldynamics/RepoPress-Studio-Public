@@ -287,6 +287,14 @@ public struct AssetResourceOptimizationResult: Hashable, Sendable {
     self.skippedPaths = skippedPaths
     self.failedPaths = failedPaths
   }
+
+  public func originalOptimizedBytes(in items: [AssetResourceItem]) -> Int64 {
+    guard !optimizedPaths.isEmpty else { return 0 }
+    let paths = Set(optimizedPaths)
+    return items.reduce(into: Int64(0)) { total, item in
+      if paths.contains(item.repositoryPath) { total += item.byteSize }
+    }
+  }
 }
 
 public enum AssetResourceManagerError: LocalizedError, Equatable {

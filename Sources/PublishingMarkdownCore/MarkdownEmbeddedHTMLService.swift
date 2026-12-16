@@ -102,21 +102,21 @@ public enum MarkdownEmbeddedHTMLService {
   private static let URLAttributes: Set<String> = ["href", "poster", "src"]
 
   public static func prepare(markdown: String) -> MarkdownEmbeddedHTMLPreparation {
+    prepare(markdown: markdown, codeRanges: nil)
+  }
+
+  /// Diagnostics can supply the same document's merged block and inline code ranges.
+  static func prepare(markdown: String, codeRanges: [NSRange]?) -> MarkdownEmbeddedHTMLPreparation {
     guard containsASCII(UInt8(ascii: "<"), in: markdown),
-      markdown.utf16.count <= maximumInputUTF16Length
+      markdown.utf16.count <= maximumInputUTF16Length,
+      let scannedTokens = htmlTokens(in: markdown)
     else {
       return MarkdownEmbeddedHTMLPreparation(markdown: markdown, replacements: [], issues: [])
     }
     let source = markdown as NSString
-    let protectedRanges = MarkdownCodeRangeScanner.scan(source).allRanges
-    guard let scannedTokens = htmlTokens(in: markdown) else {
-      return MarkdownEmbeddedHTMLPreparation(markdown: markdown, replacements: [], issues: [])
-    }
+    let protectedRanges = codeRanges ?? MarkdownCodeRangeScanner.scan(source).allRanges
     let tokens = filterUnprotected(
-      scannedTokens,
-      rangeOf: \.range,
-      excluding: protectedRanges
-    )
+      scannedTokens, rangeOf: \.range, excluding: protectedRanges)
     guard !tokens.isEmpty else {
       return MarkdownEmbeddedHTMLPreparation(markdown: markdown, replacements: [], issues: [])
     }

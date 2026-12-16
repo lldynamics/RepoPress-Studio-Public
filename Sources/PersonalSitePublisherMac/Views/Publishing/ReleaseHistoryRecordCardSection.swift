@@ -47,6 +47,7 @@ extension ReleaseHistoryDetailView {
         Text(record.summary)
           .font(.workbenchBody)
           .foregroundStyle(.workbenchSecondary)
+        PublishFailureAdvice(diagnosis: record.failureDiagnosis)
         Text(entry.statusMessage)
           .font(.workbenchBody)
           .foregroundStyle(ReleaseHistoryStatusStyle.ledgerForeground(entry.status))
@@ -67,8 +68,7 @@ extension ReleaseHistoryDetailView {
         }
         if let shortCommitSHA = record.shortCommitSHA {
           metadataRow(
-            record.kind == .remoteReviewRequest ? "Review Commit" : "Commit",
-            shortCommitSHA
+            record.kind == .remoteReviewRequest ? "Review Commit" : "Commit", shortCommitSHA
           )
         }
         if let reviewTitle = record.reviewTitle {

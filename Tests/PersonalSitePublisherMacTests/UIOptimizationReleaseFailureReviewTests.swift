@@ -4,6 +4,33 @@ import XCTest
 @testable import PersonalSitePublisherMac
 
 final class UIOptimizationReleaseFailureReviewTests: XCTestCase {
+  func testAdviceInSummaryUsesSavedDiagnosisAndDoesNotGuessFromOldMessages() {
+    let record = ReleaseRecord(
+      kind: .remotePublishFailure, title: "Failed", summary: "HTTP 403",
+      failureDiagnosis: .verifyRemoteChanges)
+    let advice = PublishFailureDiagnosis.verifyRemoteChanges.recoveryAdvice
+    let summary = ReleaseFailureReviewContext.diagnosticSummary(for: record)
+    XCTAssertTrue(summary.contains(record.summary))
+    XCTAssertTrue(summary.contains(advice))
+    XCTAssertFalse(summary.contains(PublishFailureDiagnosis.checkAccess.recoveryAdvice))
+    let legacy = ReleaseRecord(kind: .remotePublishFailure, title: "Failed", summary: "HTTP 403")
+    let legacySummary = ReleaseFailureReviewContext.diagnosticSummary(for: legacy)
+    XCTAssertFalse(legacySummary.contains(advice))
+    XCTAssertFalse(legacySummary.contains(PublishFailureDiagnosis.checkAccess.recoveryAdvice))
+  }
+
+  func testAdviceOnlyAugmentsFailedOrWarningFeedback() {
+    let warning = PublishActionFeedback(
+      message: "Commit kept", status: .warning, source: .gitOperation, diagnosis: .verifyPush)
+    XCTAssertEqual(warning.message, "Commit kept")
+    XCTAssertEqual(
+      warning.messageWithAdvice,
+      warning.message + "\n" + PublishFailureDiagnosis.verifyPush.recoveryAdvice)
+    let success = PublishActionFeedback(message: "Done", status: .success, diagnosis: .verifyPush)
+    XCTAssertNil(success.diagnosis)
+    XCTAssertEqual(success.messageWithAdvice, success.message)
+  }
+
   func testReviewRejectsChangedProfileBranchAndRepository() {
     var profile = SiteProfile(name: "Test", repoOwner: "owner", repoName: "site")
     let record = ReleaseRecord(

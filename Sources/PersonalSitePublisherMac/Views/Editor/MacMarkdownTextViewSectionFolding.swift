@@ -133,6 +133,7 @@ extension MacMarkdownTextView.Coordinator {
 
   func updateFoldedBodySections(
     _ headingLocations: Set<Int>,
+    parsedSections: [MarkdownFoldableSection]? = nil,
     force: Bool = false,
     in textView: NSTextView
   ) {
@@ -146,7 +147,7 @@ extension MacMarkdownTextView.Coordinator {
     }
     let documentLength = (textView.string as NSString).length
     let nextSections = MarkdownBodySectionFoldingService.resolvedFoldedSections(
-      in: bodyMarkdown,
+      from: parsedSections ?? MarkdownBodySectionFoldingService.foldableSections(in: bodyMarkdown),
       foldedHeadingLocations: headingLocations
     )
     let nextDocumentRanges = nextSections.compactMap { section -> NSRange? in
@@ -256,7 +257,9 @@ extension MacMarkdownTextView.Coordinator {
     updateFoldedSectionPillDrawings(in: textView)
   }
 
-  func autoUnfoldSectionsTouchingSelection(in textView: NSTextView) {
+  func autoUnfoldSectionsTouchingSelection(
+    in textView: NSTextView, parsedSections: [MarkdownFoldableSection]? = nil
+  ) {
     guard !textView.hasMarkedText(), !activeFoldedSections.isEmpty else { return }
     let selection = textView.selectedRange()
     guard selection.location != NSNotFound else { return }
@@ -276,7 +279,7 @@ extension MacMarkdownTextView.Coordinator {
     guard !unfoldedHeadingLocations.isEmpty else { return }
     var remaining = foldedBodyHeadingLocations
     remaining.subtract(unfoldedHeadingLocations)
-    updateFoldedBodySections(remaining, in: textView)
+    updateFoldedBodySections(remaining, parsedSections: parsedSections, in: textView)
     onAutoUnfoldBodyHeadingLocations?(unfoldedHeadingLocations)
   }
 

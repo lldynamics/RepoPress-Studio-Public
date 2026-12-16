@@ -616,21 +616,20 @@
       else {
         return KnowledgeLibraryService()
       }
-      let configuredPath = ProcessInfo.processInfo.environment[knowledgeRootEnvironmentKey].map {
-        $0.trimmingCharacters(in: .whitespacesAndNewlines)
-      }
-      let rootURL =
-        configuredPath.flatMap { path in
-          path.isEmpty ? nil : URL(fileURLWithPath: path, isDirectory: true)
-        } ?? defaultKnowledgeLibraryRootURL
+      let rootURL = configuredKnowledgeLibraryRootURL
       try? FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
       return KnowledgeLibraryService(rootURL: rootURL)
     }
 
+    package static var configuredKnowledgeLibraryRootURL: URL {
+      let path = ProcessInfo.processInfo.environment[knowledgeRootEnvironmentKey]?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      guard let path, !path.isEmpty else { return defaultKnowledgeLibraryRootURL }
+      return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
     public static func preparePersistenceIfEnabled() -> WorkbenchPersistence {
-      guard isEnabledFromEnvironment else {
-        return WorkbenchPersistence()
-      }
+      guard isEnabledFromEnvironment else { return WorkbenchPersistence() }
       let persistence = WorkbenchPersistence(fileURL: defaultPersistenceURL)
       let isUITest = ProcessInfo.processInfo.environment[uiTestEnvironmentKey] == "1"
       try? preparePersistence(
@@ -638,7 +637,7 @@
       return persistence
     }
 
-    static func preparePersistence(
+    package static func preparePersistence(
       _ persistence: WorkbenchPersistence,
       resetsDraftRecovery: Bool,
       discardsUnreadableFixture: Bool = false

@@ -23,8 +23,7 @@ enum MarkdownToolbarFormattingItem: String, CaseIterable, Identifiable {
 }
 
 enum MarkdownToolbarLayout {
-  /// The one row shown at every width that fits it; narrower windows scroll
-  /// the same items instead of switching to a different set.
+  /// On narrow columns, keep common commands in place and put both submenus in More.
   static let primaryFormattingItems: [MarkdownToolbarFormattingItem] = [
     .headingMenu,
     .bold,
@@ -35,6 +34,9 @@ enum MarkdownToolbarLayout {
     .insertMenu,
     .formatMenu,
   ]
+
+  static let overflowMenus: [MarkdownToolbarFormattingItem] = [.insertMenu, .formatMenu]
+  static let essentialItems = primaryFormattingItems.filter { !overflowMenus.contains($0) }
 
   /// Block and media insertions, grouped behind “插入”.
   static let insertMenuItems: [MarkdownToolbarFormattingItem] = [
@@ -59,5 +61,6 @@ enum MarkdownToolbarLayout {
 enum MarkdownFormattingToolbarLayout {
   case automatic
   case compact
+  case essential
   case scrollable
 }

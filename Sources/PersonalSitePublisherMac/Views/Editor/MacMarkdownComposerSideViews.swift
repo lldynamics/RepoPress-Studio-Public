@@ -228,63 +228,22 @@ struct MacMarkdownEditorTitleArea: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
-      TextField(
-        "文章标题",
-        text: Binding(
-          get: { title },
-          set: { value in
-            // The field may wrap visually, while article metadata remains a single title.
-            title = value.replacingOccurrences(of: "\r\n", with: " ")
-              .replacingOccurrences(of: "\n", with: " ")
-              .replacingOccurrences(of: "\r", with: " ")
-          }
-        ),
-        prompt: Text("未命名文章").italic().foregroundStyle(.workbenchSecondary),
-        axis: .vertical
-      )
-      .textFieldStyle(.plain)
-      .labelsHidden()
-      .focused($isTitleFocused)
-      .onChange(of: focusRequestID) { _, requestID in
-        if requestID != nil { isTitleFocused = true }
-      }
-      .font(.workbenchTitle2.weight(.semibold))
-      // Unsaved state is shown by the save-status control; recoloring the
-      // title duplicated it and made the heading flicker while typing.
-      .accessibilityLabel("文章标题")
-      .accessibilityIdentifier("markdown-article-title")
-      // Keep the editable field's native value, including spaces during input.
-      .lineLimit(1...3)
-      .help(title.nilIfEmpty ?? String(localized: "未命名文章"))
-
-      HStack(spacing: WorkbenchSpacing.control) {
-        Label(metadata.value.statusTitle, systemImage: metadata.value.status.systemImage)
-          .font(.workbenchMetadata)
+      HStack(alignment: .firstTextBaseline, spacing: WorkbenchSpacing.control) {
+        titleField
+        Image(systemName: metadata.value.articleState.systemImage)
+          .font(.workbenchBody)
           .foregroundStyle(metadata.value.statusColor)
-          .padding(.horizontal, WorkbenchSpacing.tight)
-          .padding(.vertical, 2)
-          .background(
-            WorkbenchBackgroundStyle.control,
-            in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge)
+          .help(
+            metadata.value.isGeneralDraft ? String(localized: "未绑定站点") : metadata.value.statusTitle
           )
-          .fixedSize()
-          .accessibilityElement(children: .ignore)
           .accessibilityLabel("文章状态")
           .accessibilityValue(metadata.value.statusTitle)
           .accessibilityIdentifier("markdown-article-status")
         if let path = metadata.value.relativePath {
           InteractiveBreadcrumbView(markdownPath: path, fileURL: metadata.value.fileURL)
-        } else {
-          Text("未绑定站点")
-            .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
-            .lineLimit(1)
-        }
-        Spacer(minLength: 0)
-        if let articleInformationToggle {
-          articleInformationToggle
             .fixedSize()
         }
+        articleInformationToggle
       }
 
       if let failure = saveStatus.saveFailure {
@@ -318,6 +277,37 @@ struct MacMarkdownEditorTitleArea: View {
       metadata.trackDraft(updatedDraftID)
       saveStatus.trackDraft(updatedDraftID)
     }
+  }
+
+  private var titleField: some View {
+    TextField(
+      "文章标题",
+      text: Binding(
+        get: { title },
+        set: { value in
+          // The field may wrap visually, while article metadata remains a single title.
+          title = value.replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+        }
+      ),
+      prompt: Text("未命名文章").italic().foregroundStyle(.workbenchSecondary),
+      axis: .vertical
+    )
+    .textFieldStyle(.plain)
+    .labelsHidden()
+    .focused($isTitleFocused)
+    .onChange(of: focusRequestID) { _, requestID in
+      if requestID != nil { isTitleFocused = true }
+    }
+    .font(.workbenchLargeTitle.weight(.bold))
+    // Unsaved state is shown by the save-status control; recoloring the
+    // title duplicated it and made the heading flicker while typing.
+    .accessibilityLabel("文章标题")
+    .accessibilityIdentifier("markdown-article-title")
+    // Keep the editable field's native value, including spaces during input.
+    .lineLimit(1...3)
+    .help(title.nilIfEmpty ?? String(localized: "未命名文章"))
   }
 }
 

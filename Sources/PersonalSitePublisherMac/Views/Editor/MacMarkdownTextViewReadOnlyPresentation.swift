@@ -361,6 +361,12 @@ extension MacMarkdownTextView.Coordinator {
     refreshCachedTypingAttributes(in: textView)
     if canRestoreAttributedSnapshot {
       repaintVisibleSyntaxViewport(in: textView, reason: .viewport)
+      // Showing the presentation cancelled any in-flight highlight work.
+      // An attributed snapshot can still contain a provisional lexical pass.
+      if let pendingSyntaxHighlightPlan {
+        scheduleMarkdownSyntaxHighlighting(
+          for: textView, text: source, plan: pendingSyntaxHighlightPlan)
+      }
     } else {
       invalidateHighlightedTextCache(in: textView)
       scheduleMarkdownSyntaxHighlighting(for: textView, text: source)

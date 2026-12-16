@@ -44,11 +44,19 @@ def load_signing_identity(config_path: Path = SIGNING_IDENTITY_CONFIG) -> dict[s
     return values
 
 
-_IDENTITY = load_signing_identity()
-TEAM = _IDENTITY["DEVELOPMENT_TEAM"]
-BUNDLE = _IDENTITY["REPOPRESS_BUNDLE_IDENTIFIER"]
-APP_GROUP = _IDENTITY["REPOPRESS_APP_GROUP_IDENTIFIER"]
-CONTAINER = _IDENTITY["REPOPRESS_ICLOUD_CONTAINER_IDENTIFIER"]
+_IDENTITY_EXPORTS = {
+    "TEAM": "DEVELOPMENT_TEAM",
+    "BUNDLE": "REPOPRESS_BUNDLE_IDENTIFIER",
+    "APP_GROUP": "REPOPRESS_APP_GROUP_IDENTIFIER",
+    "CONTAINER": "REPOPRESS_ICLOUD_CONTAINER_IDENTIFIER",
+}
+
+
+def __getattr__(name: str) -> str:
+    key = _IDENTITY_EXPORTS.get(name)
+    if key is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return load_signing_identity(ROOT / "Packaging" / "SigningIdentity.xcconfig")[key]
 
 
 def verify_repository_signing_identity(root: Path = ROOT) -> None:
@@ -113,9 +121,13 @@ def output(*arguments: str) -> bytes:
     return subprocess.check_output(arguments, stderr=subprocess.DEVNULL)
 
 
-def verify(profile_path: Path, app_path: Path, environment: str) -> None:
+def verify(profile_path: Path, app_path: Path, environment: str, root: Path = ROOT) -> None:
     if environment not in {"Development", "Production"}:
         raise ValueError("unsupported iCloud environment")
+    identity = load_signing_identity(root / "Packaging" / "SigningIdentity.xcconfig")
+    team = identity["DEVELOPMENT_TEAM"]
+    bundle = identity["REPOPRESS_BUNDLE_IDENTIFIER"]
+    container = identity["REPOPRESS_ICLOUD_CONTAINER_IDENTIFIER"]
     profile = plistlib.loads(output("/usr/bin/security", "cms", "-D", "-i", str(profile_path)))
     expiration = profile.get("ExpirationDate")
     if not isinstance(expiration, datetime):
@@ -125,8 +137,8 @@ def verify(profile_path: Path, app_path: Path, environment: str) -> None:
 
     profile_rights = profile.get("Entitlements", {})
     expected = {
-        "com.apple.application-identifier": f"{TEAM}.{BUNDLE}",
-        "com.apple.developer.team-identifier": TEAM,
+        "com.apple.application-identifier": f"{team}.{bundle}",
+        "com.apple.developer.team-identifier": team,
         "com.apple.developer.icloud-container-environment": environment,
         "com.apple.developer.aps-environment":
             "development" if environment == "Development" else "production",
@@ -138,7 +150,7 @@ def verify(profile_path: Path, app_path: Path, environment: str) -> None:
         "com.apple.developer.icloud-container-identifiers",
         "com.apple.developer.ubiquity-container-identifiers",
     ):
-        if CONTAINER not in profile_rights.get(key, []):
+        if container not in profile_rights.get(key, []):
             raise ValueError(f"profile does not authorize {key}")
     if not {"CloudKit", "CloudDocuments"}.issubset(
         set(profile_rights.get("com.apple.developer.icloud-services", []))
@@ -148,7 +160,7 @@ def verify(profile_path: Path, app_path: Path, environment: str) -> None:
     info_path = app_path / "Contents" / "Info.plist"
     with info_path.open("rb") as source:
         info = plistlib.load(source)
-    if info.get("CFBundleIdentifier") != BUNDLE:
+    if info.get("CFBundleIdentifier") != bundle:
         raise ValueError("signed app has the wrong bundle identifier")
 
     signature_rights = plistlib.loads(
@@ -161,7 +173,7 @@ def verify(profile_path: Path, app_path: Path, environment: str) -> None:
         "com.apple.developer.icloud-container-identifiers",
         "com.apple.developer.ubiquity-container-identifiers",
     ):
-        if CONTAINER not in signature_rights.get(key, []):
+        if container not in signature_rights.get(key, []):
             raise ValueError(f"signed app lacks {key}")
     if not {"CloudKit", "CloudDocuments"}.issubset(
         set(signature_rights.get("com.apple.developer.icloud-services", []))
@@ -212,7 +224,7 @@ def main() -> int:
             return 0
         if args.profile is None or args.app is None or args.environment is None:
             parser.error("profile, app, and environment are required unless --check-repo-consistency is set")
-        verify(args.profile, args.app, args.environment)
+        verify(args.profile, args.app, args.environment, root=args.root)
     except (OSError, subprocess.CalledProcessError, KeyError, TypeError, ValueError) as error:
         print(f"cloud signature verification failed: {error}", file=sys.stderr)
         return 1

@@ -68,10 +68,20 @@ export async function startControlSocket(socketPath, handlers) {
 
   await new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(socketPath, () => {
-      try { chmodSync(socketPath, 0o600); } catch {}
-      resolve();
-    });
+    let previousUmask = null;
+    try {
+      previousUmask = process.umask(0o177);
+    } catch {}
+    try {
+      server.listen(socketPath, () => {
+        try { chmodSync(socketPath, 0o600); } catch {}
+        resolve();
+      });
+    } finally {
+      if (previousUmask !== null) {
+        try { process.umask(previousUmask); } catch {}
+      }
+    }
   });
 
   return {

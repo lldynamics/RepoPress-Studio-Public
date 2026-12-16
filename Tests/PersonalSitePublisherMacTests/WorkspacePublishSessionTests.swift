@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import PublishingGitCore
 import PublishingKnowledgeCore
 import PublishingTestSupport
 import XCTest
@@ -41,11 +42,15 @@ final class WorkspacePublishSessionTests: XCTestCase {
     await store.waitForPendingSave()
   }
 
-  func testPreparationFailureDoesNotOfferPushRetry() {
+  private func makePublishStore() -> WorkbenchStore {
     let directory = FileManager.default.temporaryDirectory
       .appendingPathComponent("publish-preparation-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let store = WorkbenchStore(
+    addTeardownBlock {
+      if FileManager.default.fileExists(atPath: directory.path) {
+        try FileManager.default.removeItem(at: directory)
+      }
+    }
+    return WorkbenchStore(
       persistence: WorkbenchPersistence(
         fileURL: directory.appendingPathComponent("workspace.json")),
       safeMode: true,
@@ -57,8 +62,41 @@ final class WorkspacePublishSessionTests: XCTestCase {
       keychainTokenStore: KeychainTokenStore(
         service: "publish-preparation-\(UUID().uuidString)", accountPrefix: "test", inMemory: true),
       repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
-    let message = "Remote is unavailable before any push"
-    store.setPublishActionMessage(message, status: .failure, source: .gitOperation)
+  }
+
+  func testGitOutcomeOffersPushRetryOnlyForAnUnverifiedLocalCommit() throws {
+    let store = makePublishStore()
+    func outcome() -> WorkspacePublishSession.Outcome {
+      WorkspacePublishSession.storeOutcome(store, fallback: "Unknown status")
+    }
+    XCTAssertFalse(outcome().offersPushRetry)
+    store.setGitActionFailure(RepositoryGitExecutionPolicyError.hookFailed("hook", "private text"))
+    XCTAssertEqual(outcome().diagnosis, .fixHook)
+    XCTAssertFalse(try XCTUnwrap(outcome().diagnosis).recoveryAdvice.contains("private text"))
+    XCTAssertFalse(outcome().offersPushRetry)
+    store.setGitActionFailure(RepositoryWorktreePublishError.snapshotDrift)
+    XCTAssertEqual(outcome().diagnosis, .refreshReview)
+    XCTAssertFalse(outcome().offersPushRetry)
+    store.setGitActionMessage("No commit was made", status: .warning)
+    XCTAssertFalse(outcome().offersPushRetry)
+    store.setGitActionFailure(
+      RepositoryWorktreePublishError.commitSucceededButPushFailed(
+        commitSHA: "abc123", message: "Unconfirmed"), status: .warning)
+    XCTAssertEqual(outcome().diagnosis, .verifyPush)
+    XCTAssertTrue(outcome().offersPushRetry)
+    store.publishingStore.setPublishingActionMessage(
+      "A different workflow", status: .failure, diagnosis: .verifyPush)
+    XCTAssertFalse(outcome().offersPushRetry)
+    store.setGitActionMessage("Done", status: .success)
+    XCTAssertNil(outcome().diagnosis)
+    XCTAssertFalse(outcome().offersPushRetry)
+  }
+
+  func testPreparationFailureDoesNotOfferPushRetry() {
+    let store = makePublishStore()
+    let error = RepositoryWorktreePublishError.sitePreflightFailed("Build failed")
+    let message = error.localizedDescription
+    store.setGitActionFailure(error)
 
     let result = WorkspacePublishSession.result(
       .unavailable(message: message), target: .all, title: "Site", clearedDraftFlag: false,
@@ -66,6 +104,16 @@ final class WorkspacePublishSessionTests: XCTestCase {
     guard case .outcome(let outcome) = result else { return XCTFail("Expected an outcome") }
     XCTAssertEqual(outcome.status, .failure)
     XCTAssertFalse(outcome.offersPushRetry)
+    XCTAssertEqual(outcome.message, message)
+    XCTAssertEqual(outcome.diagnosis, .fixPreflight)
+
+    let unrelated = WorkspacePublishSession.result(
+      .unavailable(message: "Another operation"), target: .all, title: "Site",
+      clearedDraftFlag: false, store: store)
+    guard case .outcome(let other) = unrelated else { return XCTFail("Expected an outcome") }
+    XCTAssertNil(other.diagnosis)
+    store.setGitActionMessage("Done", status: .success)
+    XCTAssertNil(store.publishDrawerFeedback?.diagnosis)
   }
 
   func testReviewIsDeliveredAndDiscardingItReturnsToIdle() async {

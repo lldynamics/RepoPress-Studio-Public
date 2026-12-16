@@ -2,6 +2,31 @@ import Foundation
 import SQLite3
 
 extension KnowledgeDatabase {
+  func indexedPageLocators(documentID: UUID, revisionID: UUID) throws -> [String] {
+    try withCancellableLock {
+      try withCancellationProgressHandler {
+        let sql = """
+          SELECT locator FROM knowledge_chunks
+          WHERE document_id = ? AND revision_id = ?
+          GROUP BY locator ORDER BY MIN(ordinal);
+          """
+        return try withCachedStatementUnlocked(sql) { statement in
+          bind(documentID.uuidString, at: 1, to: statement)
+          bind(revisionID.uuidString, at: 2, to: statement)
+          var locators: [String] = []
+          while sqlite3_step(statement) == SQLITE_ROW {
+            guard let locator = text(statement, 0) else {
+              throw KnowledgeLibraryError.sourceRefreshUnavailable
+            }
+            locators.append(locator)
+          }
+          try checkStatementCompletion(statement)
+          return locators
+        }
+      }
+    }
+  }
+
   func documentIndexStatus(
     documentID: UUID,
     revisionID: UUID,

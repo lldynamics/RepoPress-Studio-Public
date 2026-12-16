@@ -747,3 +747,144 @@ export function analyzeMarkdownDiagnostics(markdown, { knownRoutes = new Set() }
   }
   return { issues, count: issues.length };
 }
+
+// Shared by publication, attachment editing and the media usage index.
+const imageDefinition = /^ {0,3}\[([^\]]+)\]:\s*(?:<([^>]+)>|(\S+))/du;
+const imagePattern = /!\[([^\]]*)\](?:\(\s*(?:<([^>]+)>|((?:[^\s()]|\([^()]*\))+))(?:\s+["']([^"']*)["'])?\s*\)|\[([^\]]*)\])?/dgu;
+
+function markdownLinesOutsideCode(body, { imageDefinitions = false } = {}) {
+  let fence;
+  return String(body || '').split('\n').map(source => {
+    if (fence) {
+      const closing = /^ {0,3}(`{3,}|~{3,})\s*$/u.exec(source);
+      if (closing?.[1].startsWith(fence)) fence = null;
+      return { source, text: '' };
+    }
+    fence = /^ {0,3}(`{3,}|~{3,})/u.exec(source)?.[1];
+    if (fence) return { source, text: '' };
+    // Preserve UTF-16 offsets for edits, including when an example precedes a real image.
+    const text = source.replace(/(`+)[^`]*?\1/gu, span => ' '.repeat(span.length));
+    return { source, text, definition: imageDefinitions ? imageDefinition.exec(text) : undefined };
+  });
+}
+
+// Keep the first UTF-16 selection per rule, without echoing private body text.
+// Matches EditorialPreflight in the Mac workbench.
+export function editorialPreflight(body, draftID) {
+  const marker = /(?:^ {0,3}(?:(?:[-*+]|\d{1,6}[.)]|#{1,6})[ \t]+)?|(?<=[\[【(（{])|(?<![\p{L}\p{N}_/])(?=(?:TODO|FIXME|TBD|待补充|待确认|待补图|待核实)[ \t]*[:：]))(TODO|FIXME|TBD|待补充|待确认|待补图|待核实)(?=[ \t]*(?:$|[:：\]】)）}]))/dgiu;
+  const nonProse = /^ {0,3}(?:[>#|*+!{<\[\-~]|\d{1,6}[.)][ \t])/u;
+  const markers = { count: 0 };
+  const repeats = { count: 0 };
+  const conflicts = { count: 0 };
+  let opening;
+  function record(group, line, location, length) {
+    if (group.count++ === 0) Object.assign(group, { line, range: { location, length } });
+  }
+  function inspectConflict(source, line, start) {
+    // A row of '=' can be a Setext heading. Require a matching opening
+    // and closing run as well. An optional diff3 base section is ordinary text.
+    const run = /^(?:<{7,}|={7,}|>{7,})(?=\s|$)/u.exec(source)?.[0];
+    if (!run) return;
+    if (run[0] === '<') {
+      opening = { line, start, width: run.length, separated: false };
+    } else if (opening?.width === run.length) {
+      if (run[0] === '=') {
+        if (!source.slice(run.length).trim()) opening.separated = true;
+      } else {
+        if (opening.separated) record(conflicts, opening.line, opening.start, opening.width);
+        opening = undefined;
+      }
+    }
+  }
+  let previous, paragraph, inComment = false, offset = 0, line = 0;
+  function finishParagraph() {
+    if (!paragraph) return;
+    const { prose, line, start, end } = paragraph;
+    const value = prose ? body.slice(start, end).trim() : '';
+    if (value.length >= 16 && value === previous) record(repeats, line, start, end - start);
+    previous = value;
+    paragraph = null;
+  }
+  for (const row of markdownLinesOutsideCode(body)) {
+    line++;
+    const start = offset;
+    offset += row.source.length + 1;
+    const source = row.source.replace(/\r$/u, '');
+    const text = row.text.replace(/\r$/u, '');
+    if (!source.trim()) {
+      finishParagraph();
+      continue;
+    }
+    paragraph ??= { start, line, prose: true };
+    paragraph.end = start + source.length;
+    const indented = /^(?: {4}|\t)/u.test(source);
+    if (source !== text || indented || nonProse.test(source)) paragraph.prose = false;
+    if (!text) continue;
+    if (inComment || text.includes('<!--')) {
+      inComment = !text.includes('-->');
+      paragraph.prose = false;
+      continue;
+    }
+    if (indented) continue;
+    inspectConflict(source, line, start);
+    for (const match of text.matchAll(marker)) {
+      record(markers, line, start + match.indices[1][0], match[1].length);
+    }
+  }
+  finishParagraph();
+  const issues = [];
+  const common = { severity: 'warning', source: 'article', field: 'body', draftID };
+  if (conflicts.count) issues.push({
+    ...common, title: '正文残留 Git 冲突标记', range: conflicts.range,
+    message: '发现 ' + conflicts.count + ' 处未清理的冲突段，首处在第 ' + conflicts.line + ' 行。请核对两侧内容，保留所需版本并删除冲突标记。'
+  });
+  if (markers.count) issues.push({
+    ...common, title: '正文有待处理标记', range: markers.range,
+    message: '发现 ' + markers.count + ' 处编辑标记，首处在第 ' + markers.line + ' 行。请核对是否仍需补充内容。'
+  });
+  if (repeats.count) issues.push({
+    ...common, title: '相邻段落重复', range: repeats.range,
+    message: '发现 ' + repeats.count + ' 处重复，第 ' + repeats.line + ' 行起的段落与上一段相同。请核对是否重复粘贴。'
+  });
+  return issues;
+}
+
+export function rewriteMarkdownImagePaths(body, rewrite) {
+  return markdownLinesOutsideCode(body, { imageDefinitions: true }).map(({ source, text, definition }) => {
+    const matches = definition ? [definition] : [...text.matchAll(imagePattern)];
+    for (const match of matches.reverse()) {
+      const range = match.indices[2] ?? match.indices[3];
+      if (!range) continue;
+      const [start, end] = range;
+      source = source.slice(0, start) + rewrite(source.slice(start, end)) + source.slice(end);
+    }
+    return source;
+  }).join('\n');
+}
+
+export function extractMarkdownImages(body) {
+  const definitions = new Map();
+  const key = label => label.trim().replace(/\s+/gu, ' ').toLowerCase();
+  const lines = markdownLinesOutsideCode(body, { imageDefinitions: true });
+  for (const { definition } of lines) {
+    if (!definition) continue;
+    const label = key(definition[1]);
+    if (!definitions.has(label)) definitions.set(label, definition[2] || definition[3]);
+  }
+  const refs = [];
+  let lineStart = 0;
+  for (const [idx, { source, text }] of lines.entries()) {
+    const start = lineStart;
+    lineStart += source.length + 1;
+    for (const match of text.matchAll(imagePattern)) {
+      const [, alt, angle, inline, caption, label] = match;
+      const rawPath = angle || inline || definitions.get(key(label || alt));
+      if (!rawPath) continue;
+      refs.push({
+        line: idx + 1, location: start + match.index, standalone: source.trim() === match[0], alt, rawPath,
+        caption: caption || '', fullMatch: match[0]
+      });
+    }
+  }
+  return refs;
+}

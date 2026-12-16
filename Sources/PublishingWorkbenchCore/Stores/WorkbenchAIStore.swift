@@ -58,6 +58,7 @@ public final class WorkbenchAIStore: ObservableObject {
   let aiDataSharingConsentStore: AIDataSharingConsentStore
   let imageWorkbenchService: SiteImageWorkbenchService
   let seoAuditService: SEOAuditService
+  private var lastSEOBodyAnalysis: SEOAuditService.BodyAnalysis?
   let seoSocialPreviewService: SEOSocialPreviewService
   let aiChatOperationCoordinator = AIChatOperationCoordinator()
   #if DEBUG
@@ -349,8 +350,8 @@ public final class WorkbenchAIStore: ObservableObject {
 
   public func isSEOSocialPreviewStale(for draft: ArticleDraft) -> Bool {
     guard let snapshot = seoSocialPreviewSnapshots[draft.id] else { return true }
-    let current = seoSocialPreviewService.snapshot(draft: draft, profile: store.profile(for: draft))
-    return snapshot.signature != current.signature
+    return snapshot.signature
+      != seoSocialPreviewService.signature(draft: draft, profile: store.profile(for: draft))
   }
 
   public func seoSocialPreviewSnapshot(for draft: ArticleDraft) -> SEOSocialPreviewSnapshot? {
@@ -365,7 +366,7 @@ public final class WorkbenchAIStore: ObservableObject {
         repositoryRevision: store.repositoryReportRevision
       )
     }
-    return seoAuditService.report(draft: draft, profile: profile)
+    return seoAuditService.report(draft: draft, profile: profile, reusing: &lastSEOBodyAnalysis)
   }
 
   public var aiDataSharingConsentPresentation: AIDataSharingConsentPresentation {

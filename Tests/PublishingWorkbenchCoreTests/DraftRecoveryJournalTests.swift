@@ -4,6 +4,125 @@ import XCTest
 
 @MainActor
 final class DraftRecoveryJournalTests: XCTestCase {
+  func testStaleRecoveryActionsCannotConsumeANewerEditOfTheSameArticle() throws {
+    let store = try TestWorkbenchFactory.makeStore(prefix: "DraftRecoveryStaleActions")
+    let draft = try XCTUnwrap(store.selectedDraft)
+    let first = try XCTUnwrap(store.stageDraftBody("first", for: draft.id, baseRevision: 0))
+    let stale = try XCTUnwrap(store.draftRecoveryRecords[draft.id])
+    let latest = try XCTUnwrap(
+      store.stageDraftBody("newer", for: draft.id, baseRevision: first.buffer.revision))
+    XCTAssertTrue(store.flushDraftRecoveryJournal(pruningResolvedRecords: false))
+    XCTAssertFalse(store.restoreDraftRecovery(stale))
+    store.discardDraftRecovery(stale)
+    XCTAssertEqual(store.draftBodyEditorBuffer(for: draft.id), latest.buffer)
+    XCTAssertEqual(store.draftRecoveryRecords[draft.id]?.recoveredBodyMarkdown, "newer")
+    XCTAssertEqual(try store.draftRecoveryJournal.load().first?.recoveredBodyMarkdown, "newer")
+    XCTAssertTrue(store.pendingDraftRecoveries.isEmpty)
+  }
+
+  func testDiscardDoesNotPruneAnotherArticlesUnpersistedBodyOrPromoteLiveEdits() throws {
+    let store = try TestWorkbenchFactory.makeStore(prefix: "DraftRecoveryDiscardSibling")
+    let first = try XCTUnwrap(store.selectedDraft)
+    let other = ArticleDraft(siteProfileID: first.siteProfileID, title: "Second", bodyMarkdown: "a")
+    let live = ArticleDraft(siteProfileID: first.siteProfileID, title: "Third", bodyMarkdown: "b")
+    store.setDrafts([first, other, live])
+    let entry = DraftRecoveryRecord(draft: first, recoveredBodyMarkdown: "from last launch")
+    store.draftRecoveryRecords[first.id] = entry
+    store.refreshPendingDraftRecoveries()
+    _ = store.stageDraftBody("awaiting save", for: other.id, baseRevision: 0)
+    store.flushDraftBodyEditorBuffer(for: other.id)
+    _ = store.stageDraftBody("still typing", for: live.id, baseRevision: 0)
+    store.discardDraftRecovery(entry)
+    let saved = try store.draftRecoveryJournal.load()
+    XCTAssertEqual(Set(saved.map(\.draftID)), [other.id, live.id])
+    XCTAssertTrue(store.pendingDraftRecoveries.isEmpty)
+    XCTAssertTrue(store.draftBodyEditorBuffer(for: live.id).isDirty)
+    XCTAssertEqual(store.draftRecoveryRecords[other.id]?.recoveredBodyMarkdown, "awaiting save")
+  }
+
+  func testDiscardFailureRetainsEntryForRetry() throws {
+    let store = try TestWorkbenchFactory.makeStore(prefix: "DraftRecoveryDiscardFailure")
+    let draft = try XCTUnwrap(store.selectedDraft)
+    let entry = DraftRecoveryRecord(draft: draft, recoveredBodyMarkdown: "pending")
+    store.draftRecoveryRecords = [draft.id: entry]
+    store.refreshPendingDraftRecoveries()
+    let url = store.draftRecoveryJournal.fileURL
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    store.discardDraftRecovery(entry)
+    XCTAssertNotNil(store.draftRecoveryJournalErrorMessage)
+    XCTAssertTrue(store.pendingDraftRecoveries.contains(entry))
+    XCTAssertEqual(store.draftRecoveryRecords[draft.id], entry)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    try FileManager.default.removeItem(at: url)
+    store.discardDraftRecovery(entry)
+    XCTAssertNil(store.draftRecoveryJournalErrorMessage)
+    XCTAssertTrue(try store.draftRecoveryJournal.load().isEmpty)
+    XCTAssertTrue(store.pendingDraftRecoveries.isEmpty)
+  }
+
+  func testAdoptingDeferredTextRetiresThePromptWithoutDuplicatingTheDraft() throws {
+    let store = try TestWorkbenchFactory.makeStore(prefix: "DraftRecoveryAdopt")
+    let draft = try XCTUnwrap(store.selectedDraft)
+    let initialCount = store.drafts.count
+    let entry = DraftRecoveryRecord(draft: draft, recoveredBodyMarkdown: "deferred")
+    store.draftRecoveryRecords[draft.id] = entry
+    store.refreshPendingDraftRecoveries()
+    let adopted = try XCTUnwrap(
+      store.stageDraftBody(entry.recoveredBodyMarkdown, for: draft.id, baseRevision: 0))
+    XCTAssertTrue(store.pendingDraftRecoveries.isEmpty)
+    _ = store.stageDraftBody("continued", for: draft.id, baseRevision: adopted.buffer.revision)
+    XCTAssertEqual(store.drafts.count, initialCount)
+    XCTAssertEqual(store.draftRecoveryRecords[draft.id]?.recoveredBodyMarkdown, "continued")
+  }
+
+  func testClearingAndUndoingAnotherEditCanRecoverAnEmptyBodyOnRestart() throws {
+    let url = try TestWorkbenchFactory.temporaryPersistenceURL(prefix: "DraftRecoveryEmptyUndo")
+    let store = try TestWorkbenchFactory.makeStore(fileURL: url)
+    let draft = try XCTUnwrap(store.selectedDraft)
+    var original = draft
+    original.bodyMarkdown = "saved"
+    store.updateDraft(original)
+    XCTAssertTrue(store.saveCurrentStateSynchronously())
+    let revision = store.draftBodyEditorBuffer(for: draft.id).revision
+    _ = store.stageDraftBody("", for: draft.id, baseRevision: revision)
+    store.flushDraftBodyEditorBuffer(for: draft.id)
+    let cleared = store.draftBodyEditorBuffer(for: draft.id)
+    let more = try XCTUnwrap(
+      store.stageDraftBody("x", for: draft.id, baseRevision: cleared.revision))
+    _ = store.stageDraftBody("", for: draft.id, baseRevision: more.buffer.revision)
+    XCTAssertTrue(store.flushDraftRecoveryJournal(pruningResolvedRecords: false))
+    let reopened = try TestWorkbenchFactory.makeStore(fileURL: url)
+    let entry = try XCTUnwrap(reopened.pendingDraftRecoveries.first { $0.draftID == draft.id })
+    XCTAssertTrue(entry.recoveredBodyMarkdown.isEmpty)
+    XCTAssertEqual(reopened.draft(for: draft.id)?.bodyMarkdown, "saved")
+  }
+
+  func testUndoToUnpersistedBodyStillSurvivesAnInterruptedAutosave() async throws {
+    let store = try TestWorkbenchFactory.makeStore(prefix: "DraftRecoveryUndoBeforeSave")
+    let draft = try XCTUnwrap(store.selectedDraft)
+    _ = store.stageDraftBody("changed", for: draft.id, baseRevision: 0)
+    store.flushDraftBodyEditorBuffer(for: draft.id)
+    let revision = store.draftBodyEditorBuffer(for: draft.id).revision
+    let next = try XCTUnwrap(store.stageDraftBody("more", for: draft.id, baseRevision: revision))
+    _ = store.stageDraftBody("changed", for: draft.id, baseRevision: next.buffer.revision)
+    await store.waitForPendingDraftRecoveryJournalWrite()
+    XCTAssertEqual(try store.draftRecoveryJournal.load().first?.recoveredBodyMarkdown, "changed")
+  }
+
+  func testRecoveryKeepsNewLiveBufferWhenDeferredCopyCouldNotBeSavedEarlier() throws {
+    let store = try TestWorkbenchFactory.makeStore(prefix: "DraftRecoveryLiveConflict")
+    let draft = try XCTUnwrap(store.selectedDraft)
+    let stage = try XCTUnwrap(store.stageDraftBody("typing", for: draft.id, baseRevision: 0))
+    let older = DraftRecoveryRecord(draft: draft, recoveredBodyMarkdown: "deferred")
+    store.draftRecoveryRecords[draft.id] = older
+    store.refreshPendingDraftRecoveries()
+    XCTAssertTrue(store.restoreDraftRecovery(older))
+    XCTAssertEqual(store.draftBodyEditorBuffer(for: draft.id), stage.buffer)
+    XCTAssertTrue(store.drafts.contains { $0.id != draft.id && $0.bodyMarkdown == "deferred" })
+    XCTAssertEqual(try store.draftRecoveryJournal.load().first?.recoveredBodyMarkdown, "typing")
+    XCTAssertTrue(store.pendingDraftRecoveries.isEmpty)
+  }
+
   func testJournalRoundTripsRecordsBeyondFormerHistoryLimit() throws {
     let directoryURL = try TestWorkbenchFactory.temporaryDirectoryURL(
       prefix: "DraftRecoveryJournal")

@@ -178,6 +178,18 @@ extension KnowledgeLibraryService {
           throw KnowledgeLibraryError.staleImportPreview(candidate.sourceName)
         }
         existingDocument = document
+        if candidate.preservesPDFMetadata {
+          guard document.kind == .pdf, !document.isArchived else {
+            throw KnowledgeLibraryError.staleImportPreview(candidate.sourceName)
+          }
+          candidate.title = document.title
+          candidate.authors = document.authors
+          candidate.language = document.language
+          candidate.summary = document.summary
+          candidate.tags = document.tags
+          candidate.sourceURL = document.sourceURL
+          candidate.sourceName = document.sourceName
+        }
         if let expectedRevisionID = candidate.expectedCurrentRevisionID {
           guard document.currentRevisionID == expectedRevisionID else {
             throw KnowledgeLibraryError.staleImportPreview(candidate.sourceName)

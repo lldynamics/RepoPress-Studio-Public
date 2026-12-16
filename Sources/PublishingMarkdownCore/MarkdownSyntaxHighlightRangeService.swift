@@ -158,6 +158,12 @@ public enum MarkdownSyntaxHighlightRangeService {
       currentLength: current.length
     )
 
+    let accumulated = accumulatedRange(
+      previousPlan?.range,
+      replacedRange: replacedRange,
+      currentChangeRange: currentChangeRange,
+      currentLength: current.length
+    )
     let transformedPreviousRescanRange = previousPlan?.codeBlockRescanRange.flatMap {
       transformedCodeBlockRanges(
         [$0],
@@ -174,6 +180,12 @@ public enum MarkdownSyntaxHighlightRangeService {
       knownCodeBlockRanges: knownCodeBlockRanges
     )
     if fenceStructureDidChange || transformedPreviousRescanRange != nil {
+      // A fence edit may converge after a few lines. Repaint earlier pending
+      // edits too, without widening the fence scanner's outside-state window.
+      func highlightRange(_ window: NSRange) -> NSRange {
+        guard previousPlan != nil else { return window }
+        return NSUnionRange(window, current.lineRange(for: accumulated))
+      }
       var rescanRange = transformedPreviousRescanRange
       if fenceStructureDidChange {
         let anchors = codeBlockResynchronizationAnchors(
@@ -208,7 +220,7 @@ public enum MarkdownSyntaxHighlightRangeService {
             )
             let combinedEnd = NSMaxRange(combinedRange)
             return MarkdownSyntaxHighlightPlan(
-              range: combinedRange,
+              range: highlightRange(combinedRange),
               codeBlockRanges: updatedCodeBlockRanges.filter {
                 NSMaxRange($0) <= combinedRange.location || $0.location >= combinedEnd
               },
@@ -225,7 +237,7 @@ public enum MarkdownSyntaxHighlightRangeService {
             length: current.length - rescanStart
           )
           return MarkdownSyntaxHighlightPlan(
-            range: conservativeRange,
+            range: highlightRange(conservativeRange),
             codeBlockRanges: updatedCodeBlockRanges.filter {
               NSMaxRange($0) <= rescanStart
             },
@@ -244,12 +256,6 @@ public enum MarkdownSyntaxHighlightRangeService {
           NSUnionRange($0, convergenceWindow.currentRange)
         } ?? convergenceWindow.currentRange
       } else {
-        let accumulated = accumulatedRange(
-          previousPlan?.range,
-          replacedRange: replacedRange,
-          currentChangeRange: currentChangeRange,
-          currentLength: current.length
-        )
         var expanded = current.lineRange(for: accumulated)
         for codeBlockRange in updatedCodeBlockRanges
         where NSIntersectionRange(expanded, codeBlockRange).length > 0 {
@@ -262,7 +268,7 @@ public enum MarkdownSyntaxHighlightRangeService {
       }
       let rescanEnd = NSMaxRange(rescanRange)
       return MarkdownSyntaxHighlightPlan(
-        range: rescanRange,
+        range: highlightRange(rescanRange),
         codeBlockRanges: updatedCodeBlockRanges.filter {
           NSMaxRange($0) <= rescanRange.location || $0.location >= rescanEnd
         },
@@ -270,13 +276,7 @@ public enum MarkdownSyntaxHighlightRangeService {
       )
     }
 
-    let accumulatedRange = accumulatedRange(
-      previousPlan?.range,
-      replacedRange: replacedRange,
-      currentChangeRange: currentChangeRange,
-      currentLength: current.length
-    )
-    var expandedRange = current.lineRange(for: accumulatedRange)
+    var expandedRange = current.lineRange(for: accumulated)
     for codeBlockRange in updatedCodeBlockRanges {
       if NSIntersectionRange(expandedRange, codeBlockRange).length > 0 {
         expandedRange = NSUnionRange(expandedRange, codeBlockRange)

@@ -288,54 +288,54 @@ struct MarkdownTextEdit {
   /// accessibility, undo, and input-method commits on the incremental syntax
   /// path instead of immediately scheduling a full-document repaint.
   static func inferred(previousText: String, currentText: String) -> Self? {
-    guard previousText != currentText else { return nil }
-    let previous = previousText as NSString
-    let current = currentText as NSString
-    let commonLimit = min(previous.length, current.length)
-    var prefixLength = 0
-    while prefixLength < commonLimit,
-      previous.character(at: prefixLength) == current.character(at: prefixLength)
-    {
-      prefixLength += 1
-    }
-    if prefixLength > 0,
-      prefixLength < previous.length,
-      prefixLength < current.length,
-      isHighSurrogate(previous.character(at: prefixLength - 1))
-    {
-      prefixLength -= 1
+    // Match exact bytes: an IME can replace a precomposed letter with its
+    // decomposed form. Swift String equality hides that UTF-16 length change.
+    var previous = previousText
+    var current = currentText
+    let bounds: (Int, Int)? = previous.withUTF8 { old in
+      current.withUTF8 { new in
+        let limit = min(old.count, new.count)
+        var head = 0
+        // Skip unchanged regions in bulk before locating the changed scalar.
+        let block = 1_024
+        if let lhs = old.baseAddress, let rhs = new.baseAddress {
+          while limit - head >= block, memcmp(lhs + head, rhs + head, block) == 0 {
+            head += block
+          }
+        }
+        while head < limit, old[head] == new[head] { head += 1 }
+        if head == limit && old.count == new.count { return nil }
+        // If the mismatch was inside a scalar, include that whole scalar in
+        // the replacement. The suffix must not overlap the adjusted prefix.
+        while head > 0, head < limit, isContinuation(old[head]) { head -= 1 }
+        var tail = 0
+        if let lhs = old.baseAddress, let rhs = new.baseAddress {
+          while limit - head - tail >= block,
+            memcmp(lhs + (old.count - tail - block), rhs + (new.count - tail - block), block) == 0
+          {
+            tail += block
+          }
+        }
+        while tail < limit - head, old[old.count - tail - 1] == new[new.count - tail - 1] {
+          tail += 1
+        }
+        while tail > 0, isContinuation(old[old.count - tail]) { tail -= 1 }
+        return (head, tail)
+      }
     }
 
-    var suffixLength = 0
-    while suffixLength < previous.length - prefixLength,
-      suffixLength < current.length - prefixLength,
-      previous.character(at: previous.length - suffixLength - 1)
-        == current.character(at: current.length - suffixLength - 1)
-    {
-      suffixLength += 1
-    }
-    if suffixLength > 0,
-      previous.length - suffixLength > prefixLength,
-      current.length - suffixLength > prefixLength,
-      isLowSurrogate(previous.character(at: previous.length - suffixLength))
-    {
-      suffixLength -= 1
-    }
-
+    guard let (prefix, suffix) = bounds else { return nil }
+    let bytes = previous.utf8
+    let start = bytes.index(bytes.startIndex, offsetBy: prefix)
+    let end = bytes.index(bytes.endIndex, offsetBy: -suffix)
+    let location = start.utf16Offset(in: previous)
     return MarkdownTextEdit(
       previousText: previousText,
-      replacedRange: NSRange(
-        location: prefixLength,
-        length: previous.length - prefixLength - suffixLength
-      )
+      replacedRange: NSRange(location: location, length: end.utf16Offset(in: previous) - location)
     )
   }
 
-  private static func isHighSurrogate(_ value: unichar) -> Bool {
-    (0xD800...0xDBFF).contains(value)
-  }
-
-  private static func isLowSurrogate(_ value: unichar) -> Bool {
-    (0xDC00...0xDFFF).contains(value)
+  private static func isContinuation(_ byte: UInt8) -> Bool {
+    byte & 0xC0 == 0x80
   }
 }

@@ -191,7 +191,11 @@ struct PublishChecklistView: View {
       presentation: readiness, selectedIssueID: $selectedIssueID,
       onNavigate: onNavigateIssue.map { callback in
         { issue in
-          guard let draftID = issue.draftID else { return }
+          guard let draftID = issue.draftID, currentDraft?.id == draftID, isActive else { return }
+          guard issue.canNavigate(using: store.cachedPreflightResult(for: draftID)) else {
+            Task { _ = await store.ensurePreflight(for: draftID) }
+            return
+          }
           callback(draftID, issue.target)
         }
       },

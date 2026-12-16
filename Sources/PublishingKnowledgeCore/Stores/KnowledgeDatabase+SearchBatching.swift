@@ -178,7 +178,7 @@ extension KnowledgeDatabase {
           documentIDs: documentIDs
         )
         if !ftsResults.isEmpty {
-          if let narrowed = preferredMixedCJKSearchResults(
+          if let narrowed = try preferredMixedCJKSearchResults(
             ftsResults: ftsResults,
             query: trimmed,
             limit: limit,
@@ -206,7 +206,7 @@ extension KnowledgeDatabase {
     limit: Int,
     onlyRemoteAIAllowed: Bool,
     documentIDs: Set<UUID>?
-  ) -> [KnowledgeSearchResult]? {
+  ) throws -> [KnowledgeSearchResult]? {
     let terms = likeSearchTerms(for: query)
     guard terms.count > 1, containsCJKScalar(query) else { return nil }
     let exactFTS = ftsResults.filter { resultMatchesAllTerms($0, terms: terms) }
@@ -220,6 +220,8 @@ extension KnowledgeDatabase {
         documentIDs: documentIDs
       )
       return likeResults.isEmpty ? nil : likeResults
+    } catch is CancellationError {
+      throw CancellationError()
     } catch {
       return nil
     }

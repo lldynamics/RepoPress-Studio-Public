@@ -610,6 +610,11 @@ extension BrowserWorkbenchDraftsTests {
     try await visibleState(
       "q('#compact-article').contains(q('#show-outline')) && q('#compact-device').contains(q('#workbench-language'))"
     )
+    // Keep the draft explicitly unsaved across the tour, even if WebKit
+    // takes longer than the autosave delay to render the other four areas.
+    try await visibleState("q('#autosave-mac').checked && !q('#autosave-mac').disabled")
+    try await act("q('#autosave-mac').click()")
+    try await visibleState("!q('#autosave-mac').checked")
     try await act(
       """
       const instant = q('#metaDate').value, local = q('#date-local');
@@ -736,6 +741,13 @@ extension BrowserWorkbenchDraftsTests {
     try await visibleState("visible('#body') && q('#body').value === 'unsubmitted'")
     XCTAssertEqual(store.draft(for: draftID)?.bodyMarkdown, "Original")
 
+    // Re-enable the real timer and verify that it commits the preserved text.
+    try await visibleState("!q('#autosave-mac').checked && !q('#save').disabled")
+    try await act("q('#autosave-mac').click()")
+    try await visibleState(
+      "q('#autosave-mac').checked && q('#save').disabled && !q('#refresh').disabled")
+    XCTAssertEqual(store.draft(for: draftID)?.bodyMarkdown, "unsubmitted")
+
     try await visibleState("!q('#library-nav').disabled")
     defaults.set(false, forKey: WorkspaceModuleVisibility.libraryEnabledKey)
     try await act("q('#library-nav').click()")
@@ -744,5 +756,68 @@ extension BrowserWorkbenchDraftsTests {
       _ = try await session.handle(path: "/api/library/open", payload: ["id": noteID.uuidString])
       XCTFail("The disabled workspace was still readable")
     } catch let error as BrowserWorkbenchFailure { XCTAssertEqual(error.status, 403) }
+  }
+}
+
+extension BrowserWorkbenchDraftsTests {
+  func testPairedWritingHandoffOpensNativeCaretAndReturnsSavedPosition() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try projectFixture(at: root, project: root)
+    let suite = UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let session = store.makeBrowserWorkbenchSession(collectionDefaults: defaults)
+    let draft = try XCTUnwrap(store.drafts.first)
+    session.recordNativeHandoff(draftID: draft.id, body: draft.bodyMarkdown, caret: 3)
+    let server = BrowserWorkbenchServer()
+    try await server.start(remoteOrigin: nil) { path, payload in
+      try await session.handle(
+        path: path, payload: payload, publicationOwner: nil,
+        savingDevice: BrowserWorkbenchRequestContext.current.savingDevice)
+    }
+    defer { server.stop() }
+    func pairedPage() async throws -> WKWebView {
+      let configuration = WKWebViewConfiguration()
+      configuration.websiteDataStore = .nonPersistent()
+      let page = WKWebView(
+        frame: CGRect(x: 0, y: 0, width: 414, height: 850), configuration: configuration)
+      page.load(URLRequest(url: try server.localPairingURL()))
+      try await page.waitForWorkbench(
+        "document.querySelector('#resume-writing:not([hidden]):enabled') != null")
+      _ = try await page.evaluateJavaScript(
+        "const el = id => document.getElementById(id); el('resume-writing').click()")
+      try await page.waitForWorkbench(
+        "workbenchBridge.getCurrentDraftId() === '\(draft.id.uuidString)' && !el('refresh').disabled"
+      )
+      return page
+    }
+
+    let first = try await pairedPage()
+    try await first.waitForWorkbench(
+      "el('body').selectionStart === 3 && el('body').value === 'Original'")
+    _ = try await first.evaluateJavaScript(
+      """
+      el('body').value = '中文🍎 position';
+      el('body').setSelectionRange(4, 4);
+      el('body').dispatchEvent(new Event('input',{bubbles:true}));
+      el('save').click();
+      """)
+    try await first.waitForWorkbench(
+      "el('resume-writing').hidden && el('save').disabled && !el('refresh').disabled")
+    let saved = try XCTUnwrap(session.writingHandoff())
+    XCTAssertTrue(saved.fromBrowser)
+    XCTAssertEqual(saved.caret, 4)
+    let device = try await first.evaluateJavaScript("el('device-profile').textContent")
+    XCTAssertEqual(saved.deviceID, device as? String)
+    let second = try await pairedPage()
+    try await second.waitForWorkbench(
+      "el('body').selectionStart === 4 && el('body').value === '中文🍎 position'")
+    _ = try await second.evaluateJavaScript(
+      """
+      el('body').value += ' unsaved';
+      el('body').dispatchEvent(new Event('input',{bubbles:true}));
+      """)
+    try await second.waitForWorkbench("el('resume-writing').disabled")
   }
 }

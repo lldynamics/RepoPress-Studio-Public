@@ -34,7 +34,7 @@ final class WorkspaceWindowSession: ObservableObject {
 
   private var didRestoreStorage = false
   private var didRestoreWritingTabs = false
-  private var moduleVisibility: WorkspaceModuleVisibility
+  private(set) var moduleVisibility: WorkspaceModuleVisibility
   private let editorFocusRequestDelivery: WorkspaceEditorFocusRequestDelivery
 
   init(

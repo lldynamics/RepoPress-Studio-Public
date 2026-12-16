@@ -1,10 +1,125 @@
 import PublishingDomainContracts
+import PublishingGitCore
 import XCTest
 
 @testable import PublishingWorkbenchCore
 
 @MainActor
 final class ReleaseRecordTests: XCTestCase {
+  func testPublishDiagnosisUsesTypedEvidenceAndIgnoresUnstructuredMessages() {
+    typealias Git = RepositoryWorktreePublishError
+    typealias Remote = RemoteRepositoryPublishError
+    let cases: [(any Error, PublishFailureDiagnosis?)] = [
+      (Git.missingOrigin, .checkRepository),
+      (Git.branchMismatch(expected: "main", actual: "draft"), .checkBranch),
+      (Git.dirtyIndex(["one.md"]), .checkIndex),
+      (Git.unmergedPaths(["two.md"]), .resolveConflicts),
+      (Git.remoteOutOfDate(local: "a", remote: "b"), .compareVersions),
+      (Git.sensitivePaths(["file"]), .reviewFiles),
+      (Git.snapshotDrift, .refreshReview),
+      (Git.sitePreflightFailed("HTTP 401"), .fixPreflight),
+      (Git.commitSucceededButPushFailed(commitSHA: "a", message: "HTTP 403"), .verifyPush),
+      (Git.gitFailed(command: "git", output: "HTTP 403"), nil),
+      (Git.noChanges, nil),
+      (
+        Remote.remoteVersionConflict(path: "file", expectedSHA: "a", actualSHA: nil),
+        .compareVersions
+      ),
+      (Remote.missingToken, .checkAccess),
+      (Remote.httpStatus(403, "unavailable"), .checkAccess),
+      (Remote.httpStatus(429, "forbidden"), .waitForService),
+      (Remote.httpStatus(503, "private response"), .waitForService),
+      (Remote.httpStatus(418, "HTTP 401"), nil),
+      (URLError(.timedOut), .checkConnection),
+      (URLError(.cancelled), nil),
+      (CancellationError(), nil),
+      (
+        Remote.partialPublish(
+          provider: .github, mode: .reviewRequest, branchName: "review", targetBranch: "main",
+          changedPaths: ["one.md"], commitSHA: nil, underlyingMessage: "HTTP 503"),
+        .verifyRemoteChanges
+      ),
+    ]
+    for (error, expected) in cases {
+      XCTAssertEqual(PublishFailureDiagnosis.classify(error), expected, "\(error)")
+    }
+  }
+
+  func testFailureDiagnosisSurvivesReloadAndUnknownHintsDoNotBreakHistory() throws {
+    let record = ReleaseRecord(
+      kind: .remotePublishFailure, title: "Failed", summary: "original message",
+      failureDiagnosis: .verifyRemoteChanges)
+    let encoded = try JSONEncoder().encode(record)
+    let decoded = try JSONDecoder().decode(ReleaseRecord.self, from: encoded)
+    XCTAssertEqual(decoded, record)
+    var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    XCTAssertEqual(object["failureDiagnosis"] as? String, "verifyRemoteChanges")
+    for rawValue in ["futureAdvice", nil] {
+      object["failureDiagnosis"] = rawValue
+      let data = try JSONSerialization.data(withJSONObject: object)
+      let restored = try JSONDecoder().decode(ReleaseRecord.self, from: data)
+      XCTAssertNil(restored.failureDiagnosis)
+      XCTAssertEqual(restored.summary, record.summary)
+      XCTAssertEqual(restored.id, record.id)
+    }
+    let success = ReleaseRecord(
+      kind: .remoteDirectCommit, title: "Done", summary: "", failureDiagnosis: .checkAccess)
+    XCTAssertNil(success.failureDiagnosis)
+  }
+
+  func testTypedPolicyAndStorageFailuresStaySeparateFromRemoteAccessIssues() {
+    typealias Policy = RepositoryGitExecutionPolicyError
+    let cases: [(any Error, PublishFailureDiagnosis?)] = [
+      (Policy.invalidSigningKey, .checkSigning),
+      (Policy.trustNoLongerMatches, .reviewHooks),
+      (Policy.unsafeHooksDirectory, .reviewHooks),
+      (Policy.unsafeHook("pre-commit"), .reviewHooks),
+      (Policy.hookFailed("commit-msg", "HTTP 401"), .fixHook),
+      (Policy.reviewedContentChanged, .refreshReview),
+      (Policy.gitFailed("disk full"), nil),
+      (Policy.unsupportedRebase, nil),
+      (CocoaError(.fileWriteOutOfSpace), .checkDiskSpace),
+      (CocoaError(.fileReadNoPermission), .checkFileAccess),
+      (CocoaError(.fileWriteNoPermission), .checkFileAccess),
+      (CocoaError(.fileWriteVolumeReadOnly), .checkFileAccess),
+      (CocoaError(.userCancelled), nil),
+      (POSIXError(.ENOSPC), .checkDiskSpace),
+      (POSIXError(.EDQUOT), .checkDiskSpace),
+      (POSIXError(.EACCES), .checkFileAccess),
+      (POSIXError(.EPERM), .checkFileAccess),
+      (POSIXError(.EROFS), .checkFileAccess),
+      (POSIXError(.EINTR), nil),
+      (NSError(domain: "Test", code: Int(ENOSPC)), nil),
+    ]
+    for (error, expected) in cases {
+      XCTAssertEqual(PublishFailureDiagnosis.classify(error), expected, "\(error)")
+    }
+  }
+
+  func testRemoteDiagnosisRetainsOnlyStableHintsForRecognizedHTTPStatuses() throws {
+    let cases: [(Int, PublishFailureDiagnosis)] = [
+      (404, .checkRemoteTarget), (408, .checkConnection), (409, .compareVersions),
+      (412, .compareVersions), (413, .reduceUpload), (422, .reviewRequest),
+    ]
+    for (status, expected) in cases {
+      let error = RemoteRepositoryPublishError.httpStatus(status, "private response HTTP 401")
+      let hint = try XCTUnwrap(PublishFailureDiagnosis.classify(error))
+      XCTAssertEqual(hint, expected)
+      let data = try JSONEncoder().encode(hint)
+      XCTAssertEqual(try JSONDecoder().decode(String.self, from: data), expected.rawValue)
+    }
+  }
+
+  func testLocalSaveWarningRetainsOriginalFailureAdvice() {
+    let feedback = PublishActionFeedback(
+      message: "Publish failed", status: .failure, source: .publishing, diagnosis: .checkAccess)
+    let outcome = RemotePublishCompletionOutcome(
+      persistence: .requiresLocalRecovery, remoteFeedback: feedback, remoteProgressMessage: "")
+    XCTAssertEqual(outcome.feedback.diagnosis, .checkAccess)
+    XCTAssertEqual(outcome.feedback.status, .failure)
+    XCTAssertTrue(outcome.feedback.message.hasPrefix(feedback.message))
+  }
+
   func testDecodesLegacyReleaseRecordWithTraceableDefaults() throws {
     let json = """
       {
@@ -296,9 +411,11 @@ final class ReleaseRecordTests: XCTestCase {
       items: [batchItem(package: firstPackage), batchItem(package: secondPackage)],
       mode: .directCommit,
       errorMessage: "部分完成后失败",
+      diagnosis: .verifyRemoteChanges,
       changedPaths: ["content/posts/batch-failure-one.md"],
       commitSHA: "partial1234567890"
     )
+    XCTAssertEqual(record.failureDiagnosis, .verifyRemoteChanges)
     let entry = ReleaseLedgerService().ledger(
       releaseRecords: [record],
       deploymentStatusSnapshots: [:]
@@ -331,7 +448,8 @@ final class ReleaseRecordTests: XCTestCase {
       package: package,
       profile: profile,
       mode: .directCommit,
-      errorMessage: "直接提交失败：401"
+      errorMessage: "直接提交失败：401",
+      diagnosis: .checkAccess
     )
 
     XCTAssertEqual(record.kind, .remotePublishFailure)
@@ -340,6 +458,7 @@ final class ReleaseRecordTests: XCTestCase {
     XCTAssertEqual(record.targetBranch, "main")
     XCTAssertEqual(record.changedPaths, [package.markdownPath])
     XCTAssertEqual(record.summary, "直接提交失败：401")
+    XCTAssertEqual(record.failureDiagnosis, .checkAccess)
   }
 
   func testStoreCreatesReleaseRecordWhenWritingSelectedDraftToRepository() async throws {

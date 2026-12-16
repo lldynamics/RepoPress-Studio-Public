@@ -3,7 +3,9 @@ import PublishingWorkbenchCore
 import SwiftUI
 
 struct MacMarkdownEditorToolbar: View {
+  @Environment(\.writingTabAccessory) private var tabAccessory
   @Binding var isFocusModeActive: Bool
+  @Environment(\.workspaceWritingFocus) private var windowFocus
   let store: WorkbenchStore
   let draftID: UUID
   @ObservedObject var commandTarget: MarkdownEditorCommandTarget
@@ -49,9 +51,12 @@ struct MacMarkdownEditorToolbar: View {
 
   var body: some View {
     MarkdownEditorColumnLayout(preferredBodyWidth: CGFloat(bodyWidth), geometry: columnGeometry) {
-      editingTools
+      HStack(spacing: WorkbenchSpacing.tight) {
+        editingTools
+        tabAccessory
+      }
     }
-    .padding(.vertical, WorkbenchSpacing.control)
+    .padding(.vertical, WorkbenchSpacing.tight)
     .background(WorkbenchWritingSurface.color(usesWarmPaper: usesWarmPaper))
     .onAppear { liveEditingController.updateMarkerAccentColor(NSColor(editorAccentColor)) }
     .onChange(of: editorAccentColor) { _, color in
@@ -125,9 +130,10 @@ struct MacMarkdownEditorToolbar: View {
         .fixedSize(horizontal: true, vertical: false)
       editingToolsRow(formattingLayout: .compact, collapsesWritingTools: true)
         .fixedSize(horizontal: true, vertical: false)
+      editingToolsRow(formattingLayout: .essential, collapsesWritingTools: true)
+        .fixedSize(horizontal: true, vertical: false)
       editingToolsRow(formattingLayout: .scrollable, collapsesWritingTools: true)
     }
-    .padding(.vertical, WorkbenchSpacing.tight)
     .accessibilityElement(children: .contain)
     .accessibilityLabel("编辑器工具栏")
     .accessibilityIdentifier("markdown-editor-floating-toolbar")
@@ -144,7 +150,7 @@ struct MacMarkdownEditorToolbar: View {
       formattingTools(layout: formattingLayout)
         .layoutPriority(1)
       Divider().frame(height: WorkbenchIconSize.prominent)
-      writingTools(isCollapsed: collapsesWritingTools)
+      writingTools(isCollapsed: collapsesWritingTools, groupsInMenu: formattingLayout == .essential)
     }
   }
 
@@ -226,18 +232,16 @@ struct MacMarkdownEditorToolbar: View {
     case .scrollable:
       formattingToolbar.withLayout(layout)
         .frame(maxWidth: .infinity, alignment: .leading)
-    case .automatic, .compact:
+    case .automatic, .compact, .essential:
       formattingToolbar.withLayout(layout)
     }
   }
 
-  private func writingTools(isCollapsed: Bool) -> some View {
+  private func writingTools(isCollapsed: Bool, groupsInMenu: Bool) -> some View {
     HStack(spacing: WorkbenchSpacing.tight) {
       if isCollapsed {
-        writingToolsMenu
+        writingToolsMenu(groupsInMenu: groupsInMenu)
       } else {
-        splitPreviewButton(showsTitle: false)
-        findReplaceButton(showsTitle: false)
         outlineButton(showsTitle: false)
         imageInfoButton(showsTitle: false)
         Divider().frame(height: WorkbenchIconSize.prominent)
@@ -248,7 +252,7 @@ struct MacMarkdownEditorToolbar: View {
         }
         moreActionsMenuButton(showsTitle: false)
       }
-      if isFocusModeActive {
+      if isFocusModeActive && windowFocus == nil {
         Button {
           isFocusModeActive = false
         } label: {
@@ -259,7 +263,7 @@ struct MacMarkdownEditorToolbar: View {
           )
         }
         .buttonStyle(MarkdownEditorToolbarButtonStyle(showsTitle: true))
-        .help(String(localized: "退出专注模式，恢复侧栏与顶部工具栏（⌃⌘F）"))
+        .help(String(localized: "退出专注模式"))
         .accessibilityLabel(String(localized: "退出专注模式"))
         .accessibilityIdentifier("markdown-exit-focus-mode-button")
       }
@@ -270,10 +274,12 @@ struct MacMarkdownEditorToolbar: View {
     .accessibilityIdentifier("markdown-editor-toolbar")
   }
 
-  private var writingToolsMenu: some View {
+  private func writingToolsMenu(groupsInMenu: Bool) -> some View {
     Menu {
-      splitPreviewButton(showsTitle: true)
-      findReplaceButton(showsTitle: true)
+      if groupsInMenu {
+        formattingToolbar.overflowMenus
+        Divider()
+      }
       outlineButton(showsTitle: true)
       imageInfoButton(showsTitle: true)
       Divider()
@@ -282,6 +288,7 @@ struct MacMarkdownEditorToolbar: View {
       moreActions
     } label: {
       Label("更多操作", systemImage: "ellipsis.circle")
+        .labelStyle(.iconOnly)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("更多操作")
         .font(.workbenchButtonLabel)
@@ -378,6 +385,7 @@ struct MacMarkdownEditorToolbar: View {
 
   @ViewBuilder
   private var moreActions: some View {
+    findReplaceButton(showsTitle: true)
     splitPreviewButton(showsTitle: true)
     MarkdownFocusModeToggles(isActive: $isFocusModeActive)
     liveEditingButton(showsTitle: true)

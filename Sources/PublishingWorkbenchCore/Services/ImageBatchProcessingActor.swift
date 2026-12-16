@@ -78,6 +78,59 @@ public final class ImageProcessingCancellationToken: Sendable {
   }
 }
 
+/// Shared only for the lifetime of a single JPEG batch. Each repeated source
+/// has its own reservation, so unrelated encoders can run in parallel. Only
+/// the staged URL and outcome are retained, never the decoded image.
+struct JPEGBatchReuse: Sendable {
+  enum Outcome: Sendable, Equatable {
+    case smaller(URL, Int64)
+    case unchanged
+    case unsupported
+  }
+
+  private struct Entry: Sendable {
+    let digest: Data
+    let outcome: Outcome
+  }
+
+  private let shared: [String: OSAllocatedUnfairLock<Entry?>]
+
+  init(drafts: [ArticleDraft], selected: [UUID: Set<UUID>]) {
+    var seen = Set<String>()
+    var shared: [String: OSAllocatedUnfairLock<Entry?>] = [:]
+    for draft in drafts {
+      for attachment in draft.attachments where attachment.mediaKind == .image {
+        guard selected[draft.id]?.contains(attachment.id) != false,
+          let path = attachment.sourceFilePath,
+          !seen.insert(path).inserted, shared[path] == nil
+        else { continue }
+        shared[path] = OSAllocatedUnfairLock(initialState: nil)
+      }
+    }
+    self.shared = shared
+  }
+
+  func result(
+    for source: URL, byteCount: Int64, cancellationToken: ImageProcessingCancellationToken?,
+    encode: @Sendable () throws -> Outcome
+  ) throws -> Outcome {
+    guard let reservation = shared[source.path] else { return try encode() }
+    return try reservation.withLock { cached in
+      try Task.checkCancellation()
+      try cancellationToken?.throwIfCancelled()
+      let limit = Int(clamping: byteCount)
+      let digest = try BoundedFileReader.sha256(at: source, maximumByteCount: limit)
+      if let cached, cached.digest == digest { return cached.outcome }
+      let outcome = try encode()
+      guard try BoundedFileReader.sha256(at: source, maximumByteCount: limit) == digest else {
+        throw ImageWorkbenchError.cannotCreateOptimizedImage(source.lastPathComponent)
+      }
+      cached = Entry(digest: digest, outcome: outcome)
+      return outcome
+    }
+  }
+}
+
 /// Serializes image work away from the main actor. Admission is bounded by
 /// both CPU slots and an estimated decoded-memory budget, while cancellation
 /// remains deterministic between drafts.
@@ -140,6 +193,8 @@ public actor ImageBatchProcessingActor {
     // Drafts receive separate staging directories because imported or legacy
     // drafts can share an attachment UUID.
     let service = self.service
+    let jpegReuse = JPEGBatchReuse(
+      drafts: operation == .optimizeJPEG ? drafts : [], selected: includedAttachmentIDsByDraftID)
     let workItems = drafts.enumerated().map { index, draft in
       ImageBatchMemoryScheduler.WorkItem(
         index: index,
@@ -182,6 +237,7 @@ public actor ImageBatchProcessingActor {
               operation: operation,
               draft: draft,
               includedAttachmentIDs: includedAttachmentIDs,
+              jpegReuse: jpegReuse,
               webPPaths: webPPaths[draft.id] ?? [:],
               destinationDirectory: draftOutputDirectory,
               cancellationToken: cancellationToken
@@ -237,6 +293,7 @@ public actor ImageBatchProcessingActor {
     operation: ImageBatchOperation,
     draft: ArticleDraft,
     includedAttachmentIDs: Set<UUID>?,
+    jpegReuse: JPEGBatchReuse,
     webPPaths: [UUID: WebPConversionPathPlanner.Paths],
     destinationDirectory: URL,
     cancellationToken: ImageProcessingCancellationToken
@@ -254,7 +311,8 @@ public actor ImageBatchProcessingActor {
         draft: draft,
         destinationDirectory: destinationDirectory,
         cancellationToken: cancellationToken,
-        includedAttachmentIDs: includedAttachmentIDs
+        includedAttachmentIDs: includedAttachmentIDs,
+        reuse: jpegReuse
       )
     case .convertWebP:
       return try service.convertAttachmentsToWebP(

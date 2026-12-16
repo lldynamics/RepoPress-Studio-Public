@@ -7,6 +7,10 @@ public struct DraftBodyEditorBuffer: Hashable, Sendable {
   public var revision: UInt64
   public var isDirty: Bool
 
+  package func hasSameSource(as text: String) -> Bool {
+    DraftMarkdownSnapshot.sameSource(bodyMarkdown, text)
+  }
+
   public init(draftID: UUID, bodyMarkdown: String, revision: UInt64, isDirty: Bool) {
     self.draftID = draftID
     self.bodyMarkdown = bodyMarkdown
@@ -36,6 +40,16 @@ struct DraftOperationBaseline: Equatable, Sendable {
 }
 
 extension WorkbenchStore {
+  /// A maximum-wait body commit can invalidate row checks in mid-keystroke.
+  /// Keep the typing deadline across that commit, independent of dirty state.
+  package func draftListCheckDeadline(
+    for draftIDs: [UUID], now: ContinuousClock.Instant = .now
+  ) -> ContinuousClock.Instant? {
+    guard let edit = publishingStore.documentSession.lastLiveBodyEdit else { return nil }
+    let deadline = edit.time.advanced(by: .milliseconds(240))
+    return deadline > now && draftIDs.contains(edit.draftID) ? deadline : nil
+  }
+
   func draftOperationBaseline(for draftID: UUID) -> DraftOperationBaseline? {
     guard let draft = draft(for: draftID) else { return nil }
     return DraftOperationBaseline(
@@ -92,13 +106,8 @@ extension WorkbenchStore {
 
     let current = draftBodyEditorBuffer(for: draftID)
     let canRebaseUnchangedBody =
-      preserveRejectedBody
-      ? baseBodyMarkdown?.utf8.elementsEqual(current.bodyMarkdown.utf8) == true
-      : baseBodyMarkdown == current.bodyMarkdown
-    let matchesCurrentBody =
-      preserveRejectedBody
-      ? bodyMarkdown.utf8.elementsEqual(current.bodyMarkdown.utf8)
-      : bodyMarkdown == current.bodyMarkdown
+      baseBodyMarkdown.map { DraftMarkdownSnapshot.sameSource($0, current.bodyMarkdown) } == true
+    let matchesCurrentBody = DraftMarkdownSnapshot.sameSource(bodyMarkdown, current.bodyMarkdown)
     let matchesEditorBase =
       !preserveRejectedBody || baseBodyMarkdown == nil || canRebaseUnchangedBody
     guard
@@ -149,7 +158,7 @@ extension WorkbenchStore {
   ) -> DraftBodyEditorBufferStageResult? {
     guard drafts.contains(where: { $0.id == draftID }) else { return nil }
     let current = draftBodyEditorBuffer(for: draftID)
-    guard current.bodyMarkdown == baseBodyMarkdown else {
+    guard DraftMarkdownSnapshot.sameSource(current.bodyMarkdown, baseBodyMarkdown) else {
       return DraftBodyEditorBufferStageResult(buffer: current, wasAccepted: false)
     }
     return stageDraftBody(
@@ -179,7 +188,6 @@ extension WorkbenchStore {
   public func flushDraftBodyEditorBuffer(for draftID: UUID) {
     draftBodyCommitTasks[draftID]?.cancel()
     draftBodyCommitTasks[draftID] = nil
-    draftBodyCommitFirstStagedAt[draftID] = nil
 
     guard var buffer = publishingStore.draftBodyEditorBuffers[draftID], buffer.isDirty else {
       return
@@ -213,7 +221,6 @@ extension WorkbenchStore {
   func discardDraftBodyEditorBuffer(for draftID: UUID) {
     draftBodyCommitTasks[draftID]?.cancel()
     draftBodyCommitTasks[draftID] = nil
-    draftBodyCommitFirstStagedAt[draftID] = nil
     draftWordCountRefreshTasks[draftID]?.cancel()
     draftWordCountRefreshTasks[draftID] = nil
     publishingStore.removeDraftBodyEditorBuffer(for: draftID)
@@ -283,24 +290,13 @@ extension WorkbenchStore {
   }
 
   private func scheduleDraftBodyCommit(for draftID: UUID) {
-    draftBodyCommitTasks[draftID]?.cancel()
-    let now = Date()
-    let firstStagedAt = draftBodyCommitFirstStagedAt[draftID] ?? now
-    draftBodyCommitFirstStagedAt[draftID] = firstStagedAt
-    let idleDelayNanoseconds: UInt64 = 1_500_000_000
-    let remainingSeconds = firstStagedAt.addingTimeInterval(5).timeIntervalSince(now)
-    let safeRemainingNanoseconds = min(max(0, remainingSeconds) * 1_000_000_000, Double(UInt64.max))
-    let maximumDelayNanoseconds = UInt64(safeRemainingNanoseconds)
-    let delayNanoseconds = min(idleDelayNanoseconds, maximumDelayNanoseconds)
-    draftBodyCommitTasks[draftID] = Task { [weak self] in
-      do {
-        try await Task.sleep(nanoseconds: delayNanoseconds)
-      } catch {
-        return
-      }
-      guard !Task.isCancelled, let self else { return }
-      self.draftBodyCommitTasks[draftID] = nil
-      self.flushDraftBodyEditorBuffer(for: draftID)
+    let timer =
+      draftBodyCommitTasks[draftID]
+      ?? WorkbenchSaveDebouncer(idle: .milliseconds(1_500), maximumWait: .seconds(5))
+    draftBodyCommitTasks[draftID] = timer
+    timer.schedule { [weak self] in
+      self?.draftBodyCommitTasks[draftID] = nil
+      self?.flushDraftBodyEditorBuffer(for: draftID)
     }
   }
 
@@ -315,7 +311,9 @@ extension WorkbenchStore {
         ), for: draft.id)
       return
     }
-    guard !buffer.isDirty, buffer.bodyMarkdown != draft.bodyMarkdown else {
+    guard !buffer.isDirty,
+      !DraftMarkdownSnapshot.sameSource(buffer.bodyMarkdown, draft.bodyMarkdown)
+    else {
       return
     }
     buffer.bodyMarkdown = draft.bodyMarkdown
@@ -329,7 +327,6 @@ extension WorkbenchStore {
   func synchronizeRecoveredDraftBodyEditorBuffer(with draft: ArticleDraft) {
     draftBodyCommitTasks[draft.id]?.cancel()
     draftBodyCommitTasks[draft.id] = nil
-    draftBodyCommitFirstStagedAt[draft.id] = nil
 
     let priorRevision = publishingStore.draftBodyEditorBuffers[draft.id]?.revision ?? 0
     publishingStore.setDraftBodyEditorBuffer(

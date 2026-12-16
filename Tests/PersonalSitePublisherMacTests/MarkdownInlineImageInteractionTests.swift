@@ -376,6 +376,28 @@ final class MarkdownInlineImageInteractionTests: MarkdownEditorAppKitInteraction
     XCTAssertEqual(view.string, "A different article")
   }
 
+  func testRepeatedInlineImageReplacementsRetainOnlyTheLatestRevision() async throws {
+    let fixture = FileManager.default.temporaryDirectory
+      .appendingPathComponent("InlineRevisions-\(UUID().uuidString).png")
+    defer { try? FileManager.default.removeItem(at: fixture) }
+    let cache = MarkdownInlineAttachmentImageCache()
+    for width in [16, 24, 40, 64] {
+      try writeImageFixture(to: fixture, width: width)
+      let result = await cache.image(at: fixture)
+      let payload = try XCTUnwrap(result)
+      let count = await cache.count
+      let bytes = await cache.cachedDecodedByteCount
+      XCTAssertEqual(payload.image.width, width)
+      XCTAssertEqual(count, 1)
+      XCTAssertEqual(bytes, payload.decodedByteCount)
+    }
+    try Data("invalid replacement".utf8).write(to: fixture, options: .atomic)
+    let failed = await cache.image(at: fixture)
+    let bytes = await cache.cachedDecodedByteCount
+    XCTAssertNil(failed)
+    XCTAssertEqual(bytes, 0)
+  }
+
   func testImageChangedDuringDecodeIsNeverCachedOrReturned() async throws {
     let fixture = FileManager.default.temporaryDirectory
       .appendingPathComponent("InlineDecodeRace-\(UUID().uuidString).png")

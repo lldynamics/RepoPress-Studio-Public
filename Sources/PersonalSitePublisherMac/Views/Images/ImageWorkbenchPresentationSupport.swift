@@ -1,6 +1,57 @@
 import PublishingDomainContracts
 import SwiftUI
 
+struct JPEGComparisonFigures: View {
+  let original: CGImage
+  let compressed: CGImage
+  let originalBytes: Int64
+  let compressedBytes: Int64
+  let savedBytes: Int64
+  let height: CGFloat
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+      HStack(spacing: WorkbenchSpacing.control) {
+        column("原图", image: original, bytes: originalBytes)
+        column("试压缩后", image: compressed, bytes: compressedBytes)
+      }
+      if savedBytes > 0 {
+        let ratio = Double(savedBytes) / Double(originalBytes)
+        Text(
+          String(
+            format: String(localized: "可节省 %@（%@）"),
+            ByteCountFormatter.string(fromByteCount: savedBytes, countStyle: .file),
+            ratio.formatted(.percent.precision(.fractionLength(0...2))))
+        )
+        .font(.workbenchBody.weight(.medium))
+      } else {
+        Text("试压缩后文件没有变小，执行时会保留原图。").font(.workbenchBody)
+      }
+      Text("仅预览当前文件，未修改文章或原图。")
+        .font(.workbenchSupporting).foregroundStyle(.workbenchSecondary)
+    }
+    .accessibilityIdentifier("jpeg-comparison-figures")
+  }
+
+  private func column(_ label: LocalizedStringKey, image: CGImage, bytes: Int64) -> some View {
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
+      Image(decorative: image, scale: 1).resizable().scaledToFit()
+        .frame(maxWidth: .infinity).frame(height: height)
+        .background(WorkbenchBackgroundStyle.subtle)
+        .clipShape(RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
+      HStack {
+        Text(label)
+        Spacer()
+        Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+          .monospacedDigit()
+          .help(bytes.formatted(.byteCount(style: .file, allowedUnits: .bytes)))
+      }
+      .font(.workbenchSupporting)
+    }
+    .accessibilityElement(children: .combine)
+  }
+}
+
 struct RepositoryInventoryRefreshInput: Hashable {
   let requestID: UUID
   let imageRevision: UInt64

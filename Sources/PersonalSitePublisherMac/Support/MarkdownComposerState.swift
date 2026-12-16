@@ -1,6 +1,25 @@
 import Combine
 import Foundation
 import PublishingWorkbenchCore
+import SwiftUI
+
+/// The editor facade observes metadata and external buffer changes. Keep the
+/// store-backed binding available to controls without making its closure a
+/// dynamic property of the whole composer on every SwiftUI transaction.
+@MainActor
+@propertyWrapper
+struct MarkdownComposerDraftAccess {
+  let store: WorkbenchStore
+  let projectedValue: Binding<ArticleDraft>
+
+  var wrappedValue: ArticleDraft {
+    get {
+      let fallback = projectedValue.wrappedValue
+      return store.draft(for: fallback.id) ?? fallback
+    }
+    nonmutating set { projectedValue.wrappedValue = newValue }
+  }
+}
 
 @MainActor
 final class MarkdownComposerEditorSessionState: ObservableObject {
@@ -28,6 +47,7 @@ final class MarkdownComposerEditorSessionState: ObservableObject {
     }
   }
   @Published var editorDocument: String
+  @Published var bodyUTF16Offset: Int
   /// The latest rejected body for quick inspection. Independent recovery
   /// drafts live in the workbench and survive this editor session.
   @Published var rejectedBodyEdit: MarkdownRejectedBodyEdit?
@@ -62,6 +82,7 @@ final class MarkdownComposerEditorSessionState: ObservableObject {
   /// Store before the coalesced editor Binding is committed.
   var liveBodyMarkdown: String
   var liveBodyRevision: UInt64
+  let analysisClock: any Clock<Duration>
   var invalidFrontMatterBaseBodyMarkdown: String?
   var invalidFrontMatterBaseBodyRevision: UInt64?
   var invalidFrontMatterBaseMetadataRevision: UInt64?
@@ -83,6 +104,7 @@ final class MarkdownComposerEditorSessionState: ObservableObject {
     editorScrollRestorationUpdate: MarkdownScrollSyncUpdate?,
     editorScrollProgress: Double,
     editorBodyRevision: UInt64,
+    analysisClock: any Clock<Duration> = ContinuousClock(),
     liveBodyMarkdown: String? = nil,
     liveBodyRevision: UInt64? = nil,
     invalidFrontMatterBaseBodyMarkdown: String? = nil,
@@ -97,6 +119,10 @@ final class MarkdownComposerEditorSessionState: ObservableObject {
   ) {
     self.editorBody = editorBody
     self.editorDocument = editorDocument
+    // Derive this once from the session's actual document. SwiftUI can
+    // construct the composer repeatedly without installing a new session.
+    self.bodyUTF16Offset = max(
+      0, (editorDocument as NSString).length - (editorBody as NSString).length)
     self.selectedRange = selectedRange
     self.isFindReplacePresented = isFindReplacePresented
     self.findQuery = findQuery
@@ -113,6 +139,7 @@ final class MarkdownComposerEditorSessionState: ObservableObject {
     self.editorScrollRestorationUpdate = editorScrollRestorationUpdate
     self.editorScrollProgress = editorScrollProgress
     self.editorBodyRevision = editorBodyRevision
+    self.analysisClock = analysisClock
     self.liveBodyMarkdown = liveBodyMarkdown ?? editorBody
     self.liveBodyRevision = liveBodyRevision ?? editorBodyRevision
     self.invalidFrontMatterBaseBodyMarkdown = invalidFrontMatterBaseBodyMarkdown
@@ -120,6 +147,17 @@ final class MarkdownComposerEditorSessionState: ObservableObject {
     self.invalidFrontMatterBaseMetadataRevision = invalidFrontMatterBaseMetadataRevision
     self.markdownCursorContextSnapshot = markdownCursorContextSnapshot
     self.markdownCursorCompletionSnapshot = markdownCursorCompletionSnapshot
+  }
+
+  /// A live edit can return to the published text before the binding flush.
+  /// Advance revision-based guards without discarding the unchanged body index.
+  func acknowledgeLiveBuffer(_ buffer: DraftBodyEditorBuffer) -> Bool {
+    guard buffer.revision == liveBodyRevision, buffer.hasSameSource(as: liveBodyMarkdown)
+    else { return false }
+    if editorBodyRevision != buffer.revision, buffer.hasSameSource(as: editorBody) {
+      editorBodyRevision = buffer.revision
+    }
+    return true
   }
 }
 
@@ -242,6 +280,15 @@ extension MacMarkdownComposerView {
   var editorDocument: String {
     get { editorSessionState.editorDocument }
     nonmutating set { editorSessionState.editorDocument = newValue }
+  }
+
+  var editorDocumentBodyOffsetCache: Int {
+    get { editorSessionState.bodyUTF16Offset }
+    nonmutating set {
+      if editorSessionState.bodyUTF16Offset != newValue {
+        editorSessionState.bodyUTF16Offset = newValue
+      }
+    }
   }
 
   var isFrontMatterSelection: Bool {

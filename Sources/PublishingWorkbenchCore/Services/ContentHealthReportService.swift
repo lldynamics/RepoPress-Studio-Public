@@ -74,15 +74,23 @@ public struct ContentHealthReportService: Sendable {
     let duplicateIndex = PreflightDuplicateIndex(drafts: drafts, profile: profile)
     let draftsByID = Dictionary(
       drafts.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-    let linkIssuesByDraftID = linkPreflightIssues(
-      report: linkAuditReport,
-      drafts: drafts
-    )
+    let links = try SiteLinkPreflightIndex(
+      linkAuditReport, includeRedirects: drafts.contains { !$0.pendingSlugRedirectPaths.isEmpty },
+      cancellationCheck: cancellationCheck)
+    let slugChangeService = SlugChangeRedirectService()
+    var slugChangeImpacts: [UUID: SlugChangeImpact] = [:]
     cache.prune(keepingDraftIDs: Set(drafts.map(\.id)))
     var draftSummaries: [DraftPreflightSummary] = []
     draftSummaries.reserveCapacity(drafts.count)
     for draft in drafts {
       try cancellationCheck()
+      // The cached summary excludes links. Always project the current audit, even on a hit.
+      let draftLinks = links.preflightReport(for: draft.id)
+      let linkIssues = ContentHealthSuppressionPolicy.linkIssues(for: draft, report: draftLinks)
+      if !draft.pendingSlugRedirectPaths.isEmpty {
+        slugChangeImpacts[draft.id] = slugChangeService.impact(
+          target: draft, drafts: drafts, profile: profile, linkAuditReport: draftLinks)
+      }
       let presentation =
         presentations[draft.id]
         ?? ContentHealthDraftPresentation(
@@ -102,9 +110,7 @@ public struct ContentHealthReportService: Sendable {
         serviceNamespace: cacheNamespace
       )
       if let cachedSummary = cache.lookup(cacheKey) {
-        draftSummaries.append(
-          addingLinkIssues(linkIssuesByDraftID[draft.id] ?? [], to: cachedSummary)
-        )
+        draftSummaries.append(addingLinkIssues(linkIssues, to: cachedSummary))
         continue
       }
 
@@ -125,9 +131,7 @@ public struct ContentHealthReportService: Sendable {
         markdownPath: presentation.markdownPath,
         issues: merge(preflightIssues: preflightIssues, imageIssues: imageIssues)
       )
-      draftSummaries.append(
-        addingLinkIssues(linkIssuesByDraftID[draft.id] ?? [], to: summary)
-      )
+      draftSummaries.append(addingLinkIssues(linkIssues, to: summary))
       if let cacheKey {
         cache.insert(summary, for: cacheKey)
       }
@@ -140,20 +144,6 @@ public struct ContentHealthReportService: Sendable {
     let publicRiskSummary = ContentHealthProjection.publicRiskSummary(from: draftSummaries)
     let aiFixQueueItems = aiFixQueueService.items(
       drafts: drafts, profile: profile, summaries: draftSummaries)
-    let slugChangeService = SlugChangeRedirectService()
-    let slugChangeImpacts = Dictionary(
-      uniqueKeysWithValues: drafts.compactMap { draft -> (UUID, SlugChangeImpact)? in
-        guard !draft.pendingSlugRedirectPaths.isEmpty,
-          let impact = slugChangeService.impact(
-            target: draft,
-            drafts: drafts,
-            profile: profile,
-            linkAuditReport: linkAuditReport
-          )
-        else { return nil }
-        return (draft.id, impact)
-      }
-    )
     try cancellationCheck()
 
     return ContentHealthReport(
@@ -185,10 +175,8 @@ public struct ContentHealthReportService: Sendable {
         profile: profile
       )
     } else {
-      let service = linkAuditService
-      resolvedLinkAuditReport = await Task.detached(priority: .utility) {
-        service.report(drafts: drafts, profile: profile)
-      }.value
+      resolvedLinkAuditReport = try await linkAuditService.localReportAsync(
+        drafts: drafts, profile: profile)
     }
     let task = Task.detached(priority: .utility) {
       try makeReport(
@@ -225,19 +213,6 @@ public struct ContentHealthReportService: Sendable {
     }
   }
 
-  private func linkPreflightIssues(
-    report: SiteLinkAuditReport,
-    drafts: [ArticleDraft]
-  ) -> [UUID: [PreflightIssue]] {
-    Dictionary(
-      uniqueKeysWithValues: drafts.compactMap { draft in
-        let issues = report.preflightIssues(for: draft).map {
-          ContentHealthSuppressionPolicy.linkIssue($0, draftID: draft.id, report: report)
-        }
-        return issues.isEmpty ? nil : (draft.id, issues)
-      })
-  }
-
   private func addingLinkIssues(
     _ linkIssues: [PreflightIssue],
     to summary: DraftPreflightSummary
@@ -259,4 +234,38 @@ public struct ContentHealthReportService: Sendable {
     )
   }
 
+}
+
+/// Keep offsets into this audit snapshot to avoid copying the entire link graph.
+/// Projection needs outgoing findings but only incoming, pending redirects.
+struct SiteLinkPreflightIndex: Sendable {
+  private let report: SiteLinkAuditReport
+  private var itemOffsets: [UUID: [Int]] = [:]
+  private var redirectOffsets: [UUID: [Int]] = [:]
+
+  init(
+    _ report: SiteLinkAuditReport, includeRedirects: Bool = true,
+    cancellationCheck: () throws -> Void
+  ) rethrows {
+    self.report = report
+    for (offset, item) in report.items.enumerated() {
+      try cancellationCheck()
+      itemOffsets[item.draftID, default: []].append(offset)
+    }
+    guard includeRedirects else { return }
+    for (offset, reference) in report.references.enumerated() {
+      try cancellationCheck()
+      guard reference.resolution == .pendingSlugRedirect,
+        let targetID = reference.resolvedDraftID
+      else { continue }
+      redirectOffsets[targetID, default: []].append(offset)
+    }
+  }
+
+  func preflightReport(for draftID: UUID) -> SiteLinkAuditReport {
+    SiteLinkAuditReport(
+      references: (redirectOffsets[draftID] ?? []).map { report.references[$0] },
+      items: (itemOffsets[draftID] ?? []).map { report.items[$0] }
+    )
+  }
 }

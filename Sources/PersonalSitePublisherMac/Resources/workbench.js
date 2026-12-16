@@ -9,6 +9,7 @@
   const tokenKey = sessionPrefix + 'session';
   const activeKey = sessionPrefix + 'article';
   const activeSiteKey = sessionPrefix + 'article-site';
+  const localVisibilityKey = sessionPrefix + 'localDraftSite';
   const scopedActiveKey = site => site ? activeKey + '.' + site : activeKey;
   const Core = window.RepoPressCore;
   const UI = window.RepoPressUI;
@@ -46,6 +47,33 @@
   function savedDeviceName() {
     try { return localStorage.getItem(deviceNameKey) || ''; } catch { return ''; }
   }
+  let rememberBannerDismissed = false;
+  try { rememberBannerDismissed = sessionStorage.getItem('repopress.rememberBannerDismissed') === '1'; } catch {}
+  if (document.documentElement.dataset.workbenchHost === 'linux' && 'serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+    }, { once: true });
+  }
+  const standalonePWA = Boolean(window.navigator?.standalone === true || matchMedia('(display-mode: standalone)').matches);
+  if ($('pair-standalone-hint')) {
+    $('pair-standalone-hint').hidden = !standalonePWA;
+  }
+  $('mobile-remember-now')?.addEventListener('click', () => {
+    $('remember-device')?.click();
+  });
+  $('mobile-remember-dismiss')?.addEventListener('click', () => {
+    rememberBannerDismissed = true;
+    try { sessionStorage.setItem('repopress.rememberBannerDismissed', '1'); } catch {}
+    if ($('mobile-remember-banner')) $('mobile-remember-banner').hidden = true;
+  });
+
+  function syncMobileRememberBanner() {
+    const banner = $('mobile-remember-banner');
+    if (!banner) return;
+    const isMobileViewport = matchMedia('(max-width:899px)').matches || matchMedia('(pointer:coarse)').matches;
+    const inPhoneEditor = matchMedia('(max-width:650px)').matches && $('workspace').classList.contains('editing') && areas.writing;
+    banner.hidden = !(token && canRemember && token !== deviceSession && isMobileViewport && !rememberBannerDismissed && !inPhoneEditor);
+  }
   function updateDeviceProfile(profile) {
     if (!/^[0-9A-F]{8}$/.test(profile?.id) || typeof profile.name !== 'string') return;
     deviceProfile = profile;
@@ -57,6 +85,7 @@
   }
   let pendingPairCode = null;
   let articles = [];
+  let writingHandoff = null;
   let article = null;
   let articleSiteID = '';
   let currentIsLocalDraft = false;
@@ -66,6 +95,8 @@
   let needsWritingSiteRefresh = false;
   let refreshingWritingSite = false;
   let conflict = null;
+  let conflictBase = null;
+  let mergedForManualSave = false;
   let busy = false;
   let saveBusy = false;
   let aiBusy = false;
@@ -75,6 +106,8 @@
   let recoveredForManualSave = false;
   let savingArticle = false;
   let checkingForeground = false;
+  let draftRefreshPending = false, draftRefreshRunning = false;
+  let draftRefreshTimer;
   let hasAreaList = false;
   let checkingAreas = false;
   let capabilities = null;
@@ -104,7 +137,7 @@
     getDocument: () => ({ id: article.id, version: article.version, body: $('body').value, localDraft: currentIsLocalDraft, attachments: article.attachments })
   });
   const areas = window.RepoPressAreas.connect({
-    onLeaveWriting: () => { $('workspace').classList.remove('focused-writing', 'split-editing'); $('focus-writing').setAttribute('aria-pressed','false'); clearPreview(); writing.closeOutline(); },
+    onLeaveWriting: () => { resetComparison(); $('workspace').classList.remove('focused-writing', 'split-editing'); $('focus-writing').setAttribute('aria-pressed','false'); clearPreview(); writing.closeOutline(); },
     api, notice, onWriting: returning => (returning ? returnToWriting() : showList()),
     canNavigate: () => Boolean(token) && !busy && !saveBusy && !composing,
     recoveryScope: () => token ? areaRecoveryScope : null,
@@ -246,11 +279,76 @@
     switchInspectorTab(tab, !expanded.matches);
   }
 
-  function syncSplitPreviewUI() {
+  let comparedID = null, comparedRevision = null;
+  const comparison = UI.connectComparison({
+    $, ui, candidates: () => articles.filter(row => row.id !== article?.id),
+    core: Core, choose: compareArticle, swap: swapComparison, refresh: () => compareArticle(comparedID),
+    close() {
+      resetComparison();
+      applySplitPreviewState();
+      $('compare-article').focus({ preventScroll: true });
+    }
+  });
+
+  function resetComparison() {
+    comparedID = comparedRevision = null;
+    comparison.reset();
+  }
+
+  function displayComparison(doc, top) {
+    clearPreview();
+    writing.closeOutline();
+    comparedID = doc.id;
+    comparedRevision = { version: doc.version, updatedAt: doc.updatedAt };
+    splitInspectorMode = 'auto';
+    if (narrow.matches) {
+      $('workspace').classList.add('editing');
+      inspectorRequested = false;
+    }
+    syncSplitPreviewUI();
+    $('compare-refresh').classList.remove('is-active');
+    comparison.show(doc, top);
+  }
+
+  function compareArticle(id) {
+    const row = articles.find(item => item.id === id);
+    if (!row || !article || article.id === id || conflict || !splitViewport.matches) return;
+    void perform(async () => {
+      const session = token, site = currentSiteID, primary = article.id, navigation = listNavigationEpoch;
+      const doc = validateDoc(await api('open', row.localDraft ? { id, localDraft: true } : { id }), id);
+      if (session !== token || site !== currentSiteID || article?.id !== primary || conflict ||
+          !areas.writing || !splitViewport.matches || navigation !== listNavigationEpoch ||
+          !articles.some(item => item.id === id)) return;
+      displayComparison(doc, comparedID === id ? $('compare-body').scrollTop : 0);
+    }, ui('正在读取对照文章…'));
+  }
+
+  function swapComparison() {
+    if (!comparedID || !article || conflict || changed()) return;
+    void perform(async () => {
+      const previous = article, top = $('body').scrollTop, referenceTop = $('compare-body').scrollTop;
+      if (!await openArticle(comparedID) || conflict || !splitViewport.matches ||
+          !articles.some(row => row.id === previous.id)) return;
+      $('body').scrollTop = referenceTop;
+      displayComparison(previous, top);
+    });
+  }
+
+  function syncSplitPreviewUI(dirty = changed()) {
+    if (comparedID && (!token || !article || !areas.writing || conflict || !splitViewport.matches)) resetComparison();
+    const compare = $('compare-article');
+    compare.hidden = !splitViewport.matches || !article;
+    compare.disabled = busy || saveBusy || composing || Boolean(conflict) || !articles.some(row => row.id !== article?.id);
+    const label = comparedID ? ui('更换对照') : ui('对照文章');
+    if (compare.textContent !== label) compare.textContent = label;
+    $('compare-refresh').disabled = compare.disabled || !comparedID;
+    $('compare-swap').disabled = busy || saveBusy || composing || !comparedID || dirty;
+    $('compare-swap').title = $('compare-swap').disabled ? ui('请先保存当前文章再交换。') : ui('交换编辑与对照文章');
+    $('editorSplitter').setAttribute('aria-label', comparedID ? ui('调整双文档分栏') : ui('调整编辑与预览分栏'));
     const canSplit = Boolean(!workbenchSourceOnly && cap('preview') && token && article && areas.writing && splitViewport.matches);
-    const active = Boolean(splitPreviewRequested && canSplit && !conflict);
-    if (!active) splitInspectorMode = 'auto';
-    $('workspace').classList.toggle('split-editing', active);
+    const active = Boolean(!comparedID && splitPreviewRequested && canSplit && !conflict);
+    if (!active && !comparedID) splitInspectorMode = 'auto';
+    $('workspace').classList.toggle('split-editing', active || Boolean(comparedID));
     const btn = $('split-preview');
     if (btn) {
       const stacked = innerWidth < 900 && splitViewport.matches;
@@ -258,7 +356,7 @@
       btn.textContent = label;
       $('editorSplitter').setAttribute('aria-orientation', stacked ? 'horizontal' : 'vertical');
       btn.setAttribute('aria-pressed', String(active && writing.live));
-      btn.hidden = !splitViewport.matches;
+      btn.hidden = workbenchSourceOnly || !cap('preview') || !splitViewport.matches;
       btn.disabled = !splitViewport.matches || busy || saveBusy || !token || composing || !article || Boolean(conflict);
     }
     renderInspector();
@@ -275,7 +373,8 @@
 
   function toggleSplitPreview() {
     if (workbenchSourceOnly || !cap('preview') || !article || conflict || !splitViewport.matches) return;
-    splitPreviewRequested = !splitPreviewRequested;
+    splitPreviewRequested = Boolean(comparedID) || !splitPreviewRequested;
+    if (comparedID) resetComparison();
     try { localStorage.setItem(splitPreviewKey, splitPreviewRequested ? '1' : '0'); } catch {}
     if (!splitPreviewRequested && writing.live) clearPreview();
     applySplitPreviewState();
@@ -406,12 +505,53 @@
     $('detail-date').textContent = Number.isFinite(date) ? new Date(date).toLocaleString(document.documentElement.lang) : '—';
   }
 
+  let headings = [], headingTimer, headingArticleID, currentHeading;
+  function rebuildHeadings() {
+    clearTimeout(headingTimer);
+    headingTimer = null;
+    headings = Core.headingIndex($('body').value);
+    renderCursor();
+  }
+
+  function updateHeadings(text) {
+    clearTimeout(headingTimer);
+    const available = text && !workbenchSourceOnly && cap('outline');
+    if (!available || headingArticleID !== article?.id) {
+      headings = [];
+      currentHeading = null;
+      $('current-heading').hidden = true;
+    }
+    headingArticleID = article?.id;
+    headingTimer = available ? setTimeout(rebuildHeadings, 180) : null;
+  }
+
   function renderCursor() {
     const field = $('body');
     const cursor = field.selectionDirection === 'backward' ? field.selectionStart : field.selectionEnd;
     const pos = Core.findLineColumn(lineStarts, cursor);
     $('cursor-position').textContent = article ? ui("行 ") + pos.line + ui("，列 ") + pos.column : '—';
+    if (headingTimer) return;
+    const path = Core.headingPath(headings, cursor);
+    if (path.at(-1) === currentHeading) return;
+    currentHeading = path.at(-1);
+    const button = $('current-heading');
+    button.hidden = !currentHeading;
+    button.textContent = currentHeading?.title || '';
+    button.title = path.map(item => item.title).join(' › ');
+    button.setAttribute('aria-label', ui('当前章节') + ' · ' + button.title);
   }
+
+  $('current-heading').onclick = event => {
+    if (headingTimer) rebuildHeadings();
+    if (!currentHeading) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const path = Core.headingPath(headings, currentHeading?.start);
+    openWritingContextMenu(rect.left, rect.bottom, [
+      ...path.map(item => ({ label: item.title, checked: item === currentHeading,
+        action: () => { if (headings.includes(item)) writing.jumpToHeading(item.start, item.length); } })),
+      { separator: true }, { label: ui('文章大纲'), action: () => $('show-outline').click() }
+    ]);
+  };
 
   let diagnosedSource = null;
   let diagnosticLines = new Set();
@@ -463,13 +603,16 @@
     const text = article ? $('body').value : null;
     if (measuredBody !== text) {
       measuredBody = text;
+      updateHeadings(text);
       scheduleColorSource(text || '');
       lineStarts = Core.computeLineStarts(text || '');
       const count = Core.countWritingUnits(text || '');
       let goalSuffix = '';
       if (text !== null && article?.id) {
-        let goal = 0;
-        try { goal = Number(localStorage.getItem('repopress.wordGoal.' + article.id) || 0); } catch {}
+        let goal = Number(article.wordGoal || 0);
+        if (!goal) {
+          try { goal = Number(localStorage.getItem('repopress.wordGoal.' + article.id) || 0); } catch {}
+        }
         if (goal > 0) {
           const pct = Math.min(999, Math.round((count / goal) * 100));
           goalSuffix = ' / ' + goal + ui(" 字") + ' (' + pct + '%)';
@@ -591,7 +734,8 @@
     const coverEl = $('metaCover');
     const out = {
       slug: $('edit-slug').value,
-      categories: $('edit-categories').value.split('\n').map(s => s.trim()).filter(Boolean),
+      categories: $('edit-categories').value === (article.categories || []).join('\n') ? (article.categories || []) :
+        $('edit-categories').value.split('\n').map(s => s.trim()).filter(Boolean),
       title: $('edit-title').value,
       summary: $('edit-summary').value,
       tags: $('edit-tags').value === (article.tags || []).join('\n') ? (article.tags || []) :
@@ -637,6 +781,7 @@
     stashDebounceTimer = setTimeout(() => {
       stashDebounceTimer = null;
       stash();
+      renderControls();
     }, 250);
   }
 
@@ -653,7 +798,7 @@
       return;
     }
     lastCheckpointTime = Math.max(Date.now(), lastCheckpointTime + 1, (previous?.checkpoint?.savedAt || 0) + 1);
-    const copy = {...snapshot(), siteId:articleSiteID, sourceCheckpoint, reviewBeforeSave, recoveredForManualSave,
+    const copy = {...snapshot(), siteId:articleSiteID, sourceCheckpoint, reviewBeforeSave, recoveredForManualSave, mergedForManualSave,
       checkpoint:{key, savedAt:lastCheckpointTime}};
     remember(storageKey, JSON.stringify(copy));
     void RepoPressWorkbenchStash.put({...copy, draftId:key, savedAt:lastCheckpointTime});
@@ -682,13 +827,16 @@
       button.disabled = busy || saveBusy || !token || composing;
     }
     refreshWritingSiteWhenIdle();
+    if (draftRefreshPending && !blocked) scheduleDraftRefresh();
     $('connection').textContent = !token ? ui("未配对") : online ? ui("已连接 Mac") : ui("等待连接 Mac");
     $('connection').parentElement.dataset.online = String(online && Boolean(token));
     const stages = {draft:ui("草稿"), ready:ui("待发布"), pendingChanges:ui("有更新待发布"),
+      pushed:ui('已推送'), deployed:ui('部署已确认'),
       waitingForDeployment:ui("正在等待网站部署"), verifyingArticle:ui("正在核验文章版本"),
       verifiedOnline:ui("已上线"), needsAttention:ui("已推送，尚未确认上线")};
     const stage = stages[article?.publicationStage];
-    $('publication-stage').hidden = !stage || currentIsLocalDraft;
+    $('publication-stage').hidden = !stage || currentIsLocalDraft ||
+      (article?.publicationStage === 'draft' && $('site-draft').checked);
     $('publication-stage').textContent = stage && dirty ? ui('已保存版本') + ' · ' + stage : (stage || '');
     $('article-kind').hidden = Boolean(stage && !currentIsLocalDraft && !$('site-draft').checked) || typeof article?.siteDraft !== 'boolean' && !currentIsLocalDraft;
     $('article-kind').textContent = currentIsLocalDraft ? ui("本地草稿") : $('site-draft').checked ? ui("网站草稿") : ui("正式文章");
@@ -697,9 +845,24 @@
     $('device-profile').title = ui("设备资料");
     $('device-profile').setAttribute('aria-label', ui("设备资料"));
     $('device-profile').disabled = blocked;
+    $('resume-writing').disabled = blocked || dirty || Boolean(conflict) || publish.hasPlan();
     $('remember-device').hidden = !token || !canRemember || token === deviceSession;
     $('remember-device').disabled = blocked;
-    $('pin-article').disabled = !article || !areas.writing;
+    syncMobileRememberBanner();
+    $('pin-article').disabled = !article || !areas.writing || !pinKey;
+    $('reopen-tab').disabled = blocked;
+    const activeTab = $('pinned-tabs').querySelector('[aria-current]')?.parentElement;
+    if (activeTab) activeTab.dataset.dirty = String(dirty);
+    $('offline-copies').hidden = !article || (online && navigator.onLine && !reviewBeforeSave && !recoveredForManualSave);
+    $('offline-copies').disabled = blocked;
+    const saveTime = $('save-time');
+    const saved = article?.updatedAt ? new Date(article.updatedAt) : null;
+    saveTime.hidden = !saved || !Number.isFinite(saved.getTime());
+    if (!saveTime.hidden && saveTime.dateTime !== article.updatedAt) {
+      saveTime.dateTime = article.updatedAt;
+      saveTime.textContent = ui('最近保存') + ' ' + saved.toLocaleTimeString(document.documentElement.lang, { hour:'2-digit', minute:'2-digit' });
+      saveTime.title = saved.toLocaleString(document.documentElement.lang);
+    }
     $('export-md').disabled = blocked || !article || Boolean(conflict);
     $('export-body').disabled = !article;
     $('close-session').hidden = !token;
@@ -727,17 +890,16 @@
     if ($('split-preview')) $('split-preview').disabled = blocked || !article || Boolean(conflict);
     if ($('translationLang')) $('translationLang').disabled = blocked || !article || Boolean(conflict);
     if ($('create-translation')) $('create-translation').disabled = blocked || !article || Boolean(conflict);
-    syncSplitPreviewUI();
-    for (const button of $('workspace').querySelectorAll('.rail button[data-area]')) {
-      button.disabled = busy || saveBusy || !token || composing;
-    }
+    syncSplitPreviewUI(dirty);
     $('trash-draft').disabled = blocked || !article || dirty || currentIsLocalDraft || Boolean(conflict);
     $('trash-draft').hidden = !cap('recycleBin');
     $('recycled-drafts').hidden = !cap('recycleBin');
     $('version-panel').hidden = !cap('snapshots');
     $('article-history').hidden = !cap('snapshots');
+    $('history-recycle').hidden = !cap('recycleBin');
     const localOpt = document.querySelector('.include-local-option');
-    if (localOpt) localOpt.hidden = !cap('localDrafts');
+    if (localOpt) localOpt.hidden = workbenchSourceOnly || !cap('localDrafts');
+    $('includeLocalToggle').disabled = $('more-filters').disabled = $('article-filter').disabled = blocked;
     const aiTabBtn = document.querySelector('[data-inspector-tab="ai"]');
     const showAITab = inspectorTabAvailable('ai');
     if (aiTabBtn) aiTabBtn.hidden = !showAITab;
@@ -769,6 +931,8 @@
     $('prepare').title = currentIsLocalDraft ? ui("仅本地草稿不能直接发布，请先转为站点文章。") :
       article?.siteDraft ? ui("取消网站草稿并保存后可准备发布。") : '';
     $('merge').disabled = $('use-remote').disabled = blocked || !conflict;
+    $('preview-merge').hidden = !conflictBase;
+    $('preview-merge').disabled = blocked || !conflict || !conflictBase;
     $('empty-editor').hidden = Boolean(article);
     $('editor').hidden = !article;
     $('conflict').hidden = !conflict;
@@ -778,34 +942,19 @@
     $('recovery-panel').hidden = !recovery;
     $('recovery-body').value = recovery?.body || '';
     $('recovery-title').textContent = recovery?.title || ui("恢复副本");
-    $('find-copies').disabled = $('article-history').disabled = !article || !areas.writing || blocked;
+    $('history-copies').disabled = $('find-copies').disabled = $('article-history').disabled = !article || !areas.writing || blocked;
     $('review-copy').hidden = !article || !reviewBeforeSave || !dirty;
     $('review-copy').disabled = blocked;
     $('project-save-state').hidden = !article?.filePending;
     $('save').disabled ||= reviewBeforeSave && dirty;
     if (article) {
-      let status = ui("当前为 Mac 已保存版本");
-      let dotState = 'saved';
-      if (dirty) {
-        status = recoveredForManualSave ? ui("离线副本已载入，请手动保存到 Mac") : ui("有修改，尚未保存到 Mac");
-        dotState = 'dirty';
-      }
-      if (dirty && (reviewBeforeSave || !online)) {
-        status = ui("修改已暂存于浏览器，尚未保存到 Mac");
-        dotState = 'offline';
-      }
-      if (savingArticle) {
-        status = ui("正在保存到 Mac…");
-        dotState = 'saving';
-      }
-      if (conflict) {
-        status = ui("版本冲突，修改待核对");
-        dotState = 'conflict';
-      }
-      if (dirty && failedWrites.has(scopedRecoveryKey(article.id,articleSiteID))) {
-        status = ui("修改仅在内存中，请先复制正文再离开");
-        dotState = 'conflict';
-      }
+      const { status, dot: dotState } = Publish.savePresentation({
+        article, local: currentIsLocalDraft, linux: workbenchIsLinux, dirty, composing,
+        offline: !online || !navigator.onLine, conflict, saving: savingArticle,
+        pendingCheckpoint: stashDebounceTimer !== null,
+        checkpointFailed: failedWrites.has(scopedRecoveryKey(article.id, articleSiteID)),
+        review: reviewBeforeSave, merged: mergedForManualSave, recovered: recoveredForManualSave
+      }, ui);
       if ($('save-state').textContent !== status) $('save-state').textContent = status;
       if ($('save-dot')) $('save-dot').dataset.state = dotState;
     } else if ($('save-dot')) {
@@ -821,6 +970,7 @@
   }
   function openWritingContextMenu(x, y, entries) {
     dismissWritingContextMenu();
+    const origin = document.activeElement;
     const menu = document.createElement('div');
     menu.className = 'workbench-context-menu';
     menu.setAttribute('role', 'menu');
@@ -850,6 +1000,20 @@
     menu.style.top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8)) + 'px';
     menu.style.visibility = 'visible';
     writingContextMenu = menu;
+    menu.addEventListener('keydown', event => {
+      if (event.key === 'Escape' || event.key === 'Tab') {
+        event.stopPropagation();
+        dismissWritingContextMenu();
+        origin?.focus({ preventScroll: true });
+        return;
+      }
+      const buttons = [...menu.querySelectorAll('button:not(:disabled)')];
+      const index = buttons.indexOf(event.target);
+      const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: buttons.length - 1 }[event.key];
+      if (!Number.isInteger(next)) return;
+      event.preventDefault();
+      buttons[(next + buttons.length) % buttons.length]?.focus();
+    });
     menu.querySelector('button:not(:disabled)')?.focus();
   }
   document.addEventListener('pointerdown', event => {
@@ -873,50 +1037,140 @@
   }
 
   let pinKey = '';
-  let pins = [];
+  let pins = [], openTabs = [], closedTabs = [];
+  const tabPositions = new Map();
+
+  function storedIDs(key) {
+    if (!key) return [];
+    try {
+      const ids = JSON.parse(stored(key));
+      return Array.isArray(ids) ? [...new Set(ids.filter(id => typeof id === 'string'))] : [];
+    } catch { return []; }
+  }
+
+  function saveTabs() {
+    if (!pinKey) return;
+    remember(pinKey, JSON.stringify(pins));
+    remember(pinKey + '.open', JSON.stringify(openTabs));
+    remember(pinKey + '.closed', JSON.stringify(closedTabs));
+  }
+
   function togglePinID(id) {
     if (!id || !pinKey) return;
     pins = pins.includes(id) ? pins.filter(item => item !== id) : [...pins, id];
-    remember(pinKey, JSON.stringify(pins));
+    if (!openTabs.includes(id)) openTabs.push(id);
+    saveTabs();
+    renderList();
+  }
+
+  function moveTab(id, target) {
+    if (pins.includes(id) !== pins.includes(target)) return;
+    if (pins.includes(id)) pins = Core.moveWritingTab(pins, id, target);
+    else openTabs = Core.moveWritingTab(openTabs, id, target);
+    saveTabs();
     renderPins();
   }
-  function renderPins() {
-    const tabs = $('pinned-tabs');
-    tabs.replaceChildren();
-    for (const id of pins) {
-      const row = articles.find(item => item.id === id);
-      if (!row) continue;
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'pinned-tab';
-      button.textContent = row.title || ui("无标题文章");
-      button.title = row.title || ui("无标题文章");
-      if (id === article?.id) button.setAttribute('aria-current', 'page');
-      button.onclick = () => perform(() => openArticle(id));
-      button.addEventListener('contextmenu', event => {
-        event.preventDefault();
+
+  function reopenTab() {
+    const id = closedTabs.findLast(id => !openTabs.includes(id) && articles.some(row => row.id === id));
+    if (id) selectTab(id);
+  }
+  $('reopen-tab').onclick = reopenTab;
+
+  function selectTab(id) {
+    if (id === article?.id) {
+      $('body').focus({ preventScroll: true });
+      return;
+    }
+    void perform(() => openArticle(id));
+  }
+
+  function closeTabs(ids) {
+    if (!ids.length) return;
+    void perform(async () => {
+      const closing = new Set(ids);
+      if (closing.has(article?.id)) {
+        if (changed() || conflict || publish.hasPlan() || aiBusy) {
+          notice(ui('请先保存修改或完成当前操作，再关闭标签页。'));
+          return;
+        }
+        const tabs = Core.writingTabs(articles, pins, openTabs, article.id);
+        const index = tabs.indexOf(article.id);
+        const next = [...tabs.slice(index + 1), ...tabs.slice(0, index).reverse()].find(id => !closing.has(id));
+        if (next) {
+          if (!await openArticle(next)) return;
+        } else {
+          remember(scopedActiveKey(articleSiteID), null);
+          remember(activeKey, null);
+          clearWritingEditor();
+          showList();
+        }
+      }
+      pins = pins.filter(id => !closing.has(id));
+      closedTabs = [...closedTabs.filter(id => !closing.has(id)), ...closing].slice(-20);
+      openTabs = openTabs.filter(id => !closing.has(id));
+      for (const id of closing) tabPositions.delete(id);
+      saveTabs();
+      renderList();
+    });
+  }
+
+  function renderPins(tabCopies) {
+    const pinned = new Set(pins);
+    const ids = Core.writingTabs(articles, pins, openTabs, article?.id);
+    const rows = new Map(articles.map(item => [item.id, item]));
+    $('reopen-tab').hidden = !closedTabs.some(id => !openTabs.includes(id) && rows.has(id));
+    const items = ids.map(id => {
+      const active = id === article?.id;
+      const local = active ? null : readStash(id);
+      if (!active) tabCopies?.set(id, local);
+      return {
+        id, active, pinned: pinned.has(id),
+        dirty: active ? changed() : Boolean(local),
+        title: (active ? $('article-title').textContent : local?.title ?? rows.get(id)?.title) || ui('无标题文章')
+      };
+    });
+    UI.renderWritingTabs($('pinned-tabs'), items, {
+      select: selectTab, close: closeTabs, pin: togglePinID, move: moveTab,
+      menu(event, item) {
+        const unpinned = ids.filter(id => !pinned.has(id));
+        const others = unpinned.filter(id => id !== item.id);
         openWritingContextMenu(event.clientX, event.clientY, [
-          { label: ui("取消固定"), action: () => togglePinID(id) },
-          ...(pins.length > 1 ? [{
-            label: ui("关闭其他固定标签"),
-            action: () => {
-              pins = [id];
-              remember(pinKey, JSON.stringify(pins));
-              renderPins();
-            }
+          { label: item.pinned ? ui('取消固定') : ui('固定标签页'), disabled: !pinKey, action: () => togglePinID(item.id) },
+          ...comparisonEntry(item.id),
+          { separator: true },
+          { label: ui('关闭标签页'), action: () => closeTabs([item.id]) },
+          { label: ui('重新打开已关闭标签页'), disabled: $('reopen-tab').hidden, action: reopenTab },
+          { label: ui('关闭其他未固定标签页'), disabled: !others.length, action: () => closeTabs(others) },
+          { label: ui('关闭全部未固定标签页'), disabled: !unpinned.length, action: () => closeTabs(unpinned) },
+          ...(item.pinned && pins.length > 1 ? [{
+            label: ui('关闭其他固定标签'), action: () => closeTabs(pins.filter(id => id !== item.id))
           }] : [])
         ]);
-      });
-      tabs.append(button);
-    }
-    tabs.hidden = !tabs.childElementCount;
-    const pinned = pins.includes(article?.id);
-    $('pin-article').textContent = pinned ? ui("取消固定") : ui("固定标签页");
-    $('pin-article').setAttribute('aria-pressed', String(pinned));
+      }
+    }, ui);
+    $('pin-article').textContent = pinned.has(article?.id) ? ui('取消固定') : ui('固定标签页');
+    $('pin-article').setAttribute('aria-pressed', String(pinned.has(article?.id)));
+    return pinned;
   }
-  $('pin-article').onclick = () => {
-    if (!article || !pinKey) return;
-    togglePinID(article.id);
+
+  function comparisonEntry(id) {
+    if (!article || id === article.id || !splitViewport.matches || conflict) return [];
+    return [{ label: ui('在另一栏对照'), action: () => compareArticle(id) }];
+  }
+
+  $('pin-article').onclick = () => togglePinID(article?.id);
+
+  function setCompactHeading(compact) {
+    $('editor').classList.toggle('compact-heading', compact);
+    $('compact-heading').setAttribute('aria-pressed', String(compact));
+    $('compact-heading').textContent = compact ? ui('展开标题区') : ui('紧凑视图');
+  }
+  setCompactHeading(stored(sessionPrefix + 'compactHeading') === '1');
+  $('compact-heading').onclick = () => {
+    const compact = !$('editor').classList.contains('compact-heading');
+    remember(sessionPrefix + 'compactHeading', compact ? '1' : '0');
+    setCompactHeading(compact);
   };
 
   async function loadCalendar() {
@@ -957,10 +1211,124 @@
     const index = month === localMonth(today) ? today.getDate() - 1 : 0;
     grid.querySelectorAll('button')[index]?.click();
   }
+  let writingStatsDays = 180;
+  async function loadWritingStats() {
+    if (!workbenchIsLinux || workbenchSourceOnly) return;
+    const dlg = $('calendar-dialog');
+    if (!dlg) return;
+    let host = $('writing-stats-section');
+    if (!host) {
+      host = document.createElement('section');
+      host.id = 'writing-stats-section';
+      host.className = 'writing-stats-section';
+      dlg.append(host);
+    }
+    host.replaceChildren(Object.assign(document.createElement('p'), { className: 'muted', textContent: ui("正在汇总写作统计…") }));
+    try {
+      const data = await api('writing-stats', { days: writingStatsDays });
+      host.replaceChildren();
+      const hdr = document.createElement('div');
+      hdr.className = 'writing-stats-header';
+      const title = document.createElement('h3');
+      title.textContent = ui("写作统计与热力图");
+      const rangeSel = document.createElement('select');
+      rangeSel.setAttribute('aria-label', ui("统计时间范围"));
+      for (const [d, label] of [[90, ui("近 90 天")], [180, ui("近 180 天")], [365, ui("近 365 天")]]) {
+        rangeSel.append(new Option(label, String(d)));
+      }
+      rangeSel.value = String(writingStatsDays);
+      rangeSel.onchange = () => {
+        writingStatsDays = Number(rangeSel.value) || 180;
+        void loadWritingStats();
+      };
+      hdr.append(title, rangeSel);
+      host.append(hdr);
+
+      const s = data.summary || {};
+      const kpis = document.createElement('div');
+      kpis.className = 'writing-stats-kpis';
+      const metric = (label, value) => {
+        const card = document.createElement('div');
+        card.className = 'writing-stats-kpi';
+        const val = document.createElement('strong');
+        val.textContent = value;
+        const lbl = document.createElement('span');
+        lbl.className = 'muted';
+        lbl.textContent = label;
+        card.append(val, lbl);
+        return card;
+      };
+      kpis.append(
+        metric(ui("站点总字数"), Number(s.totalWords || 0).toLocaleString()),
+        metric(ui("当前连续天数"), (s.currentStreakDays || 0) + ui(" 天") + (s.longestStreakDays ? ' / ' + ui("最长 ") + s.longestStreakDays + ui(" 天") : '')),
+        metric(ui("活跃写作天数"), (s.activeDays || 0) + ui(" 天（保存 ") + (s.totalSaves || 0) + ui(" 次）")),
+        metric(ui("文章与目标"), (s.totalArticles || 0) + ui(" 篇") + (s.goalsSetCount ? ' · ' + ui("达标 ") + s.goalsMetCount + '/' + s.goalsSetCount : ''))
+      );
+      host.append(kpis);
+
+      const heatWrap = document.createElement('div');
+      heatWrap.className = 'writing-heatmap-wrap';
+      const heatGrid = document.createElement('div');
+      heatGrid.className = 'writing-heatmap-grid';
+      heatGrid.setAttribute('role', 'list');
+      heatGrid.setAttribute('aria-label', ui("写作活跃热力图"));
+      const dayReadout = document.createElement('p');
+      dayReadout.className = 'muted writing-heatmap-readout';
+      dayReadout.textContent = ui("点击或悬停色块查看当日写作活动。");
+      for (const cellData of (data.heatmap || [])) {
+        const cell = document.createElement('button');
+        cell.type = 'button';
+        cell.className = 'writing-heatmap-cell level-' + (cellData.level || 0);
+        const info = cellData.day + ' · ' + ui("保存 ") + cellData.saves + ui(" 次")
+          + ' · +' + cellData.added + ' / -' + cellData.removed
+          + (cellData.articles ? ' · ' + ui("发表 ") + cellData.articles + ui(" 篇") : '');
+        cell.title = info;
+        cell.setAttribute('aria-label', info);
+        cell.onclick = () => {
+          dayReadout.textContent = info;
+          const m = cellData.day.slice(0, 7);
+          if ($('calendar-month').value !== m) {
+            $('calendar-month').value = m;
+            void loadCalendar();
+          }
+        };
+        heatGrid.append(cell);
+      }
+      heatWrap.append(heatGrid);
+      host.append(heatWrap, dayReadout);
+
+      const topList = data.topArticles || [];
+      if (topList.length) {
+        const topHead = document.createElement('h4');
+        topHead.textContent = ui("近期高频编辑文章");
+        const ul = document.createElement('ul');
+        ul.className = 'writing-tool-list';
+        for (const item of topList) {
+          const li = document.createElement('li');
+          li.className = 'writing-tool-row';
+          const info = document.createElement('span');
+          info.textContent = item.title + ui(" · 保存 ") + item.saves + ui(" 次（+") + item.added + '/-' + item.removed + '）';
+          li.append(info);
+          if (item.exists) {
+            const openBtn = document.createElement('button');
+            openBtn.type = 'button';
+            openBtn.textContent = ui("打开");
+            openBtn.onclick = () => { dlg.close(); perform(() => openArticle(item.id)); };
+            li.append(openBtn);
+          }
+          ul.append(li);
+        }
+        host.append(topHead, ul);
+      }
+    } catch (err) {
+      host.replaceChildren(Object.assign(document.createElement('p'), { className: 'muted', textContent: err.message }));
+    }
+  }
   function localMonth(date) { return Core.localMonth(date); }
   $('show-calendar').onclick = () => perform(async () => {
     $('calendar-month').value ||= localMonth(new Date());
     await loadCalendar();
+    void loadWritingStats();
     $('calendar-dialog').showModal();
   });
   $('calendar-month').onchange = () => perform(loadCalendar);
@@ -1073,15 +1441,90 @@
     const bar = $('writing-filter-pills');
     if (!bar) return;
     const scope = $('article-filter').value || 'all';
-    for (const pill of bar.querySelectorAll('button[data-filter-scope]')) {
+    const more = $('more-filters');
+    const pills = [...bar.querySelectorAll('button[data-filter-scope]')];
+    const active = !pills.some(pill => !pill.hidden && pill.dataset.filterScope === scope);
+    more.textContent = active ? $('article-filter').selectedOptions[0].textContent : ui('更多筛选');
+    more.title = more.textContent;
+    more.setAttribute('aria-pressed', String(active));
+    more.hidden = workbenchSourceOnly;
+    for (const pill of pills) {
       const matched = pill.dataset.filterScope === scope;
       pill.classList.toggle('is-active', matched);
       pill.setAttribute('aria-pressed', String(matched));
     }
   }
 
+  function localVisibilityScope() {
+    return currentSiteID && JSON.stringify([currentSiteID, areaRecoveryScope, deviceProfile?.id]);
+  }
+
+  function setLocalVisibility(visible) {
+    $('includeLocalToggle').checked = visible;
+    remember(localVisibilityKey, visible ? localVisibilityScope() : null);
+    if (!visible && $('article-filter').value === 'localOnly') $('article-filter').value = 'all';
+  }
+
+  function selectedReviewFilter() {
+    const option = $('article-filter').selectedOptions[0];
+    return option?.hasAttribute('data-review') && !option.hidden ? option.value : undefined;
+  }
+
+  function applyWritingFilter(scope) {
+    $('article-filter').value = scope;
+    const requestLocal = scope === 'localOnly' && !$('includeLocalToggle').checked;
+    if (requestLocal || selectedReviewFilter()) {
+      if (requestLocal) setLocalVisibility(true);
+      void perform(async () => {
+        try { await list(); }
+        catch (error) {
+          if (requestLocal) setLocalVisibility(false);
+          $('article-filter').value = 'all';
+          renderList();
+          throw error;
+        }
+      }, ui('正在读取 Mac 工作区…'));
+    } else renderList();
+  }
+
+  $('more-filters').onclick = event => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const filter = $('article-filter');
+    openWritingContextMenu(rect.left, rect.bottom, [...filter.options].filter(option => !option.hidden).map(option => ({
+      label: option.textContent, checked: option.selected, action: () => applyWritingFilter(option.value)
+    })));
+  };
+
+  function showWritingHandoff(position) {
+    const row = Core.writingHandoffRow(position, articles, deviceProfile?.id);
+    writingHandoff = row ? { ...position, siteID: currentSiteID } : null;
+    const resume = $('resume-writing');
+    resume.hidden = !row;
+    $('resume-title').textContent = row ? ui("继续写作") + ' · ' + (row.title || ui("无标题文章")) : '';
+    $('resume-detail').textContent = row ? (position.deviceName || position.deviceID || ui("其他设备")) +
+      ' · ' + new Date(position.savedAt).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : '';
+    resume.title = row ? $('resume-title').textContent + ' · ' + $('resume-detail').textContent : '';
+  }
+
+  async function resumeWriting() {
+    const position = writingHandoff;
+    if (!position || position.siteID !== currentSiteID || changed() || conflict || publish.hasPlan()) return;
+    const opened = await openArticle(position.id);
+    if (!opened || position.siteID !== currentSiteID || !token || changed() || conflict || reviewBeforeSave) return;
+    const target = Core.writingHandoffTarget(position, article, $('body').value);
+    if (!target) {
+      showWritingHandoff(null);
+      notice(ui("文章版本已变化，已打开当前版本。"));
+      return;
+    }
+    writing.jumpToHeading(target.caret, 0);
+    notice(ui("已回到上次保存的位置") + (target.heading ? ' · ' + target.heading : ''));
+  }
+
   function renderList() {
-    renderPins();
+    // Share only this render's tab reads, including missing copies.
+    const tabCopies = new Map();
+    const pinned = renderPins(tabCopies);
     syncWritingFilterPills();
     const filter = $('search').value.trim();
     const pattern = filter && literalPattern(filter);
@@ -1091,19 +1534,25 @@
     const activeFilters = [scope !== 'all', sortBy !== 'updatedDesc', groupBy !== 'none', $('includeLocalToggle').checked].filter(Boolean).length;
     $('compact-article-filters').querySelector('summary').textContent = ui("筛选") + (activeFilters ? ' (' + activeFilters + ')' : '');
     const entries = [];
+    const totals = { all: articles.length, siteDraft: 0, article: 0, ready: 0, published: 0, pushed: 0 };
     for (const item of articles) {
-      const local = readStash(item.id);
+      const local = item.id === article?.id ? (changed() ? snapshot() : null)
+        : tabCopies.has(item.id) ? tabCopies.get(item.id) : readStash(item.id);
       const summary = local?.summary ?? item.summary ?? '';
       const siteDraft = local?.siteDraft ?? item.siteDraft;
-      if (scope === 'siteDraft' && siteDraft !== true) continue;
-      if (scope === 'article' && siteDraft !== false) continue;
+      if (!item.localDraft && siteDraft === true) totals.siteDraft++;
+      if (!item.localDraft && siteDraft === false) {
+        totals.article++;
+        if (['ready','published','pushed'].includes(item.articleState)) totals[item.articleState]++;
+      }
+      if (!Core.matchesWritingFilter(scope, item, local, pinned.has(item.id))) continue;
       const hit = filter && !searchPending && !searchError && hitForCopy(searchHits.get(item.id), local, pattern);
       if (filter && !hit) continue;
       const button = document.createElement('button');
       button.type = 'button';
       button.dataset.id = item.id;
       if (hit) displayedHits.set(button, hit);
-      const isDirtyItem = Boolean(local || (item.id === article?.id && changed()));
+      const isDirtyItem = Boolean(local);
       const head = document.createElement('div');
       head.className = 'draft-card-head';
       if (isDirtyItem) {
@@ -1129,8 +1578,17 @@
       if (!item.localDraft && typeof siteDraft === 'boolean') {
         const chip = document.createElement('span');
         chip.className = 'draft-status-chip' + (siteDraft ? ' is-draft' : ' is-published');
-        chip.textContent = siteDraft ? ui("网站草稿") : ui("正式文章");
+        chip.textContent = siteDraft ? ui("网站草稿") : item.articleState === 'published' ? ui('已发布') :
+          item.publicationStage === 'deployed' ? ui('部署已确认') : item.articleState === 'pushed' ? ui('已推送') :
+          item.publicationStage === 'pendingChanges' ? ui('有更新待发布') :
+          item.articleState === 'ready' ? ui('待发布') : ui("正式文章");
         meta.append(chip);
+      }
+      if (local?.isPrivate ?? item.isPrivate) {
+        const badge = document.createElement('span');
+        badge.className = 'draft-status-chip';
+        badge.textContent = ui('私密文章');
+        meta.append(badge);
       }
       const shortDate = formatShortDraftDate(item.updatedAt || item.date);
       if (shortDate) {
@@ -1181,18 +1639,11 @@
       li.append(button);
       entries.push({ item, li, local });
     }
-    if (!filter && sortBy !== 'updatedDesc') {
-      entries.sort((a, b) => {
-        if (sortBy === 'titleAsc') {
-          const at = (a.local?.title ?? a.item.title ?? '').toLocaleLowerCase();
-          const bt = (b.local?.title ?? b.item.title ?? '').toLocaleLowerCase();
-          return at.localeCompare(bt);
-        }
-        const ad = Date.parse(a.item.date || a.item.updatedAt || '') || 0;
-        const bd = Date.parse(b.item.date || b.item.updatedAt || '') || 0;
-        return bd - ad;
-      });
+    tabCopies.clear();
+    for (const pill of $('writing-filter-pills').querySelectorAll('[data-filter-scope]')) {
+      pill.dataset.count = totals[pill.dataset.filterScope];
     }
+    entries.sort((a, b) => Core.compareWritingRows(a, b, sortBy));
     const domRows = [];
     if (groupBy === 'none') {
       for (const entry of entries) domRows.push(entry.li);
@@ -1230,8 +1681,36 @@
     return value;
   }
 
+  // The conflict view carries the newest body but exposes the local version
+  // to snapshot(). Keep the real ancestor separately for refreshes of that view.
+  function mergeBaseFor(copy, latest) {
+    const base = conflict ? conflictBase : article;
+    return base && copy && articleSiteID === currentSiteID && (!copy.siteId || copy.siteId === currentSiteID) &&
+      base.id === latest.id && copy.id === base.id && base.version === copy.version &&
+      latest.version !== base.version ? base : null;
+  }
+
   function showArticle(value, copy) {
-    if (article?.id !== value.id || articleSiteID !== currentSiteID) {
+    const ancestor = mergeBaseFor(copy, value);
+    const switching = article?.id !== value.id || articleSiteID !== currentSiteID;
+    if (switching) {
+      if (article) tabPositions.set(article.id, { selection: bodySelection(), top: $('body').scrollTop, version: article.version });
+      if (currentIsLocalDraft && article?.id === value.previousID && articleSiteID === currentSiteID) {
+        // Moving a NAS draft into a site gives it a file-based identifier.
+        const remap = ids => [...new Set(ids.map(id => id === value.previousID ? value.id : id))];
+        pins = remap(pins);
+        openTabs = remap(openTabs);
+        tabPositions.delete(value.previousID);
+        const row = articles.find(item => item.id === value.previousID);
+        if (row) row.id = value.id;
+        saveTabs();
+      }
+      if (!openTabs.includes(value.id)) {
+        closedTabs = closedTabs.filter(id => id !== value.id);
+        openTabs.push(value.id);
+        saveTabs();
+      }
+      if (comparedID === value.id) resetComparison();
       diagnosedSource = null;
       diagnosticLines.clear();
       measuredBody = undefined;
@@ -1240,6 +1719,7 @@
       ? copy.checkpoint : copy?.sourceCheckpoint ?? null;
     reviewBeforeSave = Boolean(copy?.reviewBeforeSave);
     recoveredForManualSave = Boolean(copy?.recoveredForManualSave);
+    mergedForManualSave = Boolean(copy?.mergedForManualSave);
     closeBodyMatches();
     const keepPreview = writing.live && article?.id === value.id;
     if (!keepPreview) clearPreview();
@@ -1247,6 +1727,8 @@
     clearPlan();
     clearTimeout(autosaveTimer);
     conflict = null;
+    conflictBase = null;
+    $('remote-body').textContent = '';
     if (article?.id !== value.id && !expanded.matches) inspectorRequested = false;
     currentIsLocalDraft = Boolean(value.isLocalDraft ?? value.localDraft);
     articleSiteID = currentSiteID;
@@ -1258,6 +1740,9 @@
       _initialDate: initialDate,
       _initialAuthorsText: initialAuthorsText
     };
+    // Image insertion and version restore can return a document without a Git comparison.
+    if (workbenchIsLinux && !currentIsLocalDraft && value.siteDraft === false && !value.publicationStage &&
+        !$('article-filter').querySelector('option[value="pushed"]').hidden) schedulePublicationRefresh();
     let replaceTargetsDirty = true;
     function populateReplaceTargets() {
       if (!replaceTargetsDirty) return;
@@ -1314,6 +1799,9 @@
       if (value.route) row.route = value.route;
       if (typeof value.summary === 'string') row.summary = value.summary;
       if (typeof value.siteDraft === 'boolean') row.siteDraft = value.siteDraft;
+      row.articleState = value.articleState;
+      row.publicationStage = value.publicationStage;
+      if (typeof value.isPrivate === 'boolean') row.isPrivate = value.isPrivate;
       if (Array.isArray(value.tags)) row.tags = value.tags.slice(0, 5);
       if (value.date) row.date = value.date;
       if (value.updatedAt) row.updatedAt = value.updatedAt;
@@ -1325,9 +1813,10 @@
     $('article-title').hidden = false;
     $('article-title').textContent = (copy?.title ?? value.title) || ui("无标题文章");
     closeEditorFindBar(false);
-    $('site-draft-option').hidden = typeof value.siteDraft !== 'boolean';
+    $('site-draft-option').hidden = currentIsLocalDraft || typeof value.siteDraft !== 'boolean';
     const nextBody = copy?.body ?? copy?.bodyMarkdown ?? value.body;
     if ($('body').value !== nextBody) $('body').value = nextBody;
+    if (comparedID) comparison.changed();
     openHistory(value.id, $('body').value);
     $('site-draft').checked = copy?.siteDraft ?? value.siteDraft ?? false;
     if ($('private-article-option') && $('article-private')) {
@@ -1336,6 +1825,7 @@
     }
     if (copy && changed() && copy.version !== value.version) {
       conflict = value;
+      conflictBase = ancestor;
       article = { ...article, version: copy.version };
       const flag = typeof value.siteDraft === 'boolean' ? (value.siteDraft ? ui("网站草稿") : ui("正式文章")) + '\n\n' : '';
       const details = [];
@@ -1360,6 +1850,13 @@
     renderGalleryList(value);
     void refreshPublishReceipt();
     applySplitPreviewState();
+    if (switching) {
+      const position = tabPositions.get(value.id);
+      const restore = position && position.version === article.version;
+      $('body').setSelectionRange(...(restore ? position.selection : [0, 0]));
+      $('body').scrollTop = restore ? position.top : 0;
+      renderCursor();
+    }
     window.dispatchEvent(new CustomEvent('workbench:draft-opened', {
       detail: { id: article.id, title: article.title, localDraft: currentIsLocalDraft, article }
     }));
@@ -1398,18 +1895,52 @@
   let publicationRefreshTimer;
   function schedulePublicationRefresh() {
     clearTimeout(publicationRefreshTimer);
-    if (!article || !token || !areas.writing || currentIsLocalDraft) return;
-    const current = article;
+    if (!token || !areas.writing) return;
+    const current = article, session = token, site = currentSiteID;
     publicationRefreshTimer = setTimeout(async () => {
       try {
+        if (session !== token || site !== currentSiteID || !areas.writing) return;
+        await list();
+        if (!current || current !== article || currentIsLocalDraft || session !== token || site !== currentSiteID) return;
         const doc = await api('open',{id:current.id});
-        if (article === current && doc.version === current.version && doc.publicationStage) {
+        if (session === token && site === currentSiteID && article === current && doc.version === current.version) {
           article.publicationStage = doc.publicationStage;
+          article.articleState = doc.articleState;
           renderControls();
         }
       } catch { /* The next workspace refresh reloads the article and its status. */ }
     }, 350);
   }
+  // Multiple notifications, including those arriving during IME input or a save,
+  // should result in one list refresh as soon as it is safe to read again.
+  function queueDraftRefresh() {
+    if (!token || !areas.writing) return;
+    draftRefreshPending = true;
+    scheduleDraftRefresh();
+  }
+
+  function scheduleDraftRefresh() {
+    if (draftRefreshTimer || draftRefreshRunning || checkingForeground || busy || saveBusy || composing ||
+        needsWritingSiteRefresh || refreshingWritingSite || !areas.writing || !token) return;
+    draftRefreshTimer = setTimeout(async () => {
+      draftRefreshTimer = null;
+      if (!draftRefreshPending || busy || saveBusy || composing || checkingForeground ||
+          !token || !areas.writing || needsWritingSiteRefresh || refreshingWritingSite) return;
+      draftRefreshRunning = true;
+      draftRefreshPending = false;
+      const session = token, site = currentSiteID;
+      try {
+        await list();
+        if (session === token && site === currentSiteID) await refreshOnReturn();
+      } catch (error) {
+        if (session === token && site === currentSiteID) notice(error.message, true);
+      } finally {
+        draftRefreshRunning = false;
+        if (draftRefreshPending) scheduleDraftRefresh();
+      }
+    }, 100);
+  }
+
   function handleSSEEvent(event, data) {
     if (event === 'site-changed' && data?.siteID && data.siteID !== currentSiteID && token) {
       queueWritingSiteRefresh();
@@ -1417,18 +1948,16 @@
     window.dispatchEvent(new CustomEvent('workbench:sse', { detail: { event, data } }));
     if (!token) return;
     if (event === 'drafts-changed') {
-      if (areas.writing && !busy && !saveBusy && !composing) {
-        void list().then(() => refreshOnReturn()).catch(() => {});
-      }
+      queueDraftRefresh();
     } else if (event === 'site-changed') {
-      if (areas.writing && !busy && !saveBusy && !composing && !refreshingWritingSite && !needsWritingSiteRefresh) {
-        void list().catch(() => {});
-      }
+      if (!needsWritingSiteRefresh && !refreshingWritingSite) queueDraftRefresh();
     } else if (event === 'publish-status') {
-      schedulePublicationRefresh();
+      if (!data?.running) schedulePublicationRefresh();
       if (!busy && areas.writing) void refreshPublishReceipt();
-      const statusText = data?.message || data?.phase || (data?.running ? ui("进行中") : ui("已更新"));
-      recordTask(ui("发布状态"), statusText, data?.status === 'error' || data?.failed === true);
+      if (data?.phase !== 'deploymentChecked') {
+        const statusText = data?.message || data?.phase || (data?.running ? ui("进行中") : ui("已更新"));
+        recordTask(ui("发布状态"), statusText, data?.status === 'error' || data?.failed === true);
+      }
       if (activeInspectorTab === 'preflight' && !$('inspector').hidden) {
         void refreshPublishStatusOnly();
       }
@@ -1440,6 +1969,16 @@
   }
 
   function expired() {
+    draftRefreshPending = false;
+    clearTimeout(draftRefreshTimer);
+    draftRefreshTimer = null;
+    setLocalVisibility(false);
+    resetComparison();
+    tabPositions.clear();
+    openTabs = [];
+    closedTabs = [];
+    pins = [];
+    pinKey = '';
     search.reset();
     $('workspace').classList.remove('focused-writing', 'split-editing');
     $('taskCenterPanel')?.classList.add('hidden');
@@ -1478,9 +2017,10 @@
     $('calendar-grid').replaceChildren();
     $('calendar-day').replaceChildren();
     $('pinned-tabs').replaceChildren();
-    article = conflict = null;
+    article = conflict = conflictBase = null;
     renderPublishReceipt(null);
     articles = [];
+    showWritingHandoff(null);
     searchEpoch++; clearTimeout(searchTimer); searchHits.clear();
     for (const id of ['edit-title', 'edit-summary', 'edit-tags','edit-slug','edit-categories', 'find-text', 'replace-text', 'metaDate', 'metaAuthors']) {
       if ($(id)) $(id).value = '';
@@ -1528,16 +2068,26 @@
     notice(progress);
     try { await work(); return true; }
     catch (error) { notice(error.message, true); }
-    finally { busy = false; renderControls(); processPairingLink(); }
+    finally {
+      busy = false;
+      if (progress && $('notice').textContent === ui(progress)) notice();
+      renderControls();
+      processPairingLink();
+    }
   }
 
   async function list() {
     const request = ++writingListRequest;
     const includeLocal = Boolean($('includeLocalToggle')?.checked);
-    const result = await api('list', includeLocal ? { includeLocal: true } : {});
+    const payload = includeLocal ? { includeLocal: true } : {};
+    const review = selectedReviewFilter();
+    if (review) payload.reviewFilter = review;
+    const result = await api('list', payload);
     if (request !== writingListRequest) return;
     if (!Array.isArray(result?.drafts)) throw new Error(ui("无法读取文章列表，请刷新重试。"));
-    $('new-template').replaceChildren(new Option(ui("空白文章"),''), ...(result.templates || []).map(t=>new Option(t.title,t.id)));
+    if (!$('new-dialog').open) {
+      $('new-template').replaceChildren(new Option(ui("空白文章"),''), ...(result.templates || []).map(t=>new Option(t.title,t.id)));
+    }
     canRemember = result.canRemember === true;
     editorCapabilities = result.editorCapabilities || null;
     capabilities = result.capabilities && typeof result.capabilities === 'object' ? result.capabilities : null;
@@ -1553,15 +2103,52 @@
     } else currentSiteID = nextSiteID;
     areaRecoveryScope = nextRecoveryScope;
     areas.setAvailable(result.areas);
-    pinKey = result.siteID ? 'repopress.pins.' + result.siteID : '';
-    try { const saved = JSON.parse(stored(pinKey) || '[]'); pins = Array.isArray(saved) ? saved : []; }
-    catch { pins = []; }
+    const nextPinKey = result.siteID ? 'repopress.pins.' + result.siteID : '';
+    if (pinKey !== nextPinKey) {
+      pinKey = nextPinKey;
+      pins = storedIDs(pinKey);
+      openTabs = storedIDs(pinKey && pinKey + '.open');
+      closedTabs = storedIDs(pinKey && pinKey + '.closed').slice(-20);
+      // Confirm the paired workspace before requesting any local-only content on reload.
+      const restoreLocal = Boolean(currentSiteID && !workbenchSourceOnly && cap('localDrafts') &&
+        stored(localVisibilityKey) === localVisibilityScope());
+      $('includeLocalToggle').checked = restoreLocal;
+      if (restoreLocal !== includeLocal) return list();
+    }
     for (const box of taxonomyEditors) {
       const key = box.dataset.taxonomy;
       const options = [...new Set([...(result[key] || []), ...box.querySelector('textarea').value.split('\n')])].filter(Boolean);
       box.querySelector('datalist').replaceChildren(...options.map(term => new Option(term,term)));
     }
     articles = result.drafts.filter(item => typeof item?.id === 'string' && typeof item.title === 'string');
+    if (comparedID) {
+      const row = articles.find(item => item.id === comparedID);
+      if (!row) resetComparison();
+      else if (row.version ? row.version !== comparedRevision.version : row.updatedAt !== comparedRevision.updatedAt) {
+        $('compare-version').textContent = ui('对照文章有新版本');
+        $('compare-refresh').classList.add('is-active');
+      }
+    }
+    const hasPushBaseline = result.hasPushBaseline === true;
+    const hasState = hasPushBaseline || articles.some(row => row.articleState);
+    const filter = $('article-filter');
+    for (const pill of $('writing-filter-pills').querySelectorAll('[data-filter-scope]')) {
+      const scope = pill.dataset.filterScope;
+      if (scope === 'article') pill.hidden = hasState;
+      if (scope === 'ready') pill.hidden = !hasState;
+      if (scope === 'published') pill.hidden = !hasState || hasPushBaseline;
+      if (scope === 'pushed') pill.hidden = !hasPushBaseline;
+    }
+    for (const option of filter.options) {
+      if (option.hasAttribute('data-review')) option.hidden = !result.reviewFilters?.includes(option.value);
+      if (option.value === 'ready') option.hidden = !hasState;
+      if (option.value === 'published') option.hidden = !hasState || hasPushBaseline;
+      if (option.value === 'pushed') option.hidden = !hasPushBaseline;
+      if (option.value === 'private') option.hidden = !workbenchIsLinux || workbenchSourceOnly;
+      if (option.value === 'localOnly') option.hidden = !cap('localDrafts') || workbenchSourceOnly;
+    }
+    if (filter.selectedOptions[0]?.hidden) filter.value = 'all';
+    showWritingHandoff(result.handoff);
     $('search').placeholder = ui('当前站点全文搜索');
     $('site-name').textContent = typeof result.siteName === 'string' && result.siteName.trim() ? result.siteName : ui("当前站点");
     if ($('search').value.trim()) searchArticles();
@@ -1570,6 +2157,7 @@
   }
 
   function changeWritingSite(site) {
+    setLocalVisibility(false);
     clearTimeout(autosaveTimer);
     if (changed()) {
       reviewBeforeSave = true;
@@ -1579,8 +2167,21 @@
       }
     }
     currentSiteID = site;
+    showWritingHandoff(null);
+    tabPositions.clear();
+    pinKey = '';
+    pins = [];
+    openTabs = [];
+    closedTabs = [];
+    clearWritingEditor();
+  }
+
+  function clearWritingEditor() {
+    resetComparison();
+    clearTimeout(autosaveTimer);
+    clearTimeout(stashDebounceTimer);
     articleSiteID = '';
-    article = conflict = sourceCheckpoint = null;
+    article = conflict = conflictBase = sourceCheckpoint = null;
     currentIsLocalDraft = reviewBeforeSave = recoveredForManualSave = false;
     clearPlan();
     clearPreview();
@@ -1592,7 +2193,8 @@
     editHistory = beforeSelection = null;
     $('body').value = '';
     $('article-title').textContent = $('remote-body').textContent = '';
-    $('workspace').classList.remove('editing');
+    $('workspace').classList.remove('editing', 'focused-writing');
+    $('focus-writing').setAttribute('aria-pressed', 'false');
     window.dispatchEvent(new CustomEvent('workbench:draft-opened'));
   }
 
@@ -1611,6 +2213,7 @@
     Core,
     ui,
     stashStore: RepoPressWorkbenchStash,
+    mergeBaseFor,
     readStash,
     stashDiffersFromServer,
     ownCheckpointKey,
@@ -1665,45 +2268,292 @@
     notice();
   }
 
-  function openCapture() {
+  const OFFLINE_CAPTURE_KEY = 'repopress.offlineCaptureQueue';
+  function readOfflineCaptureQueue() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(OFFLINE_CAPTURE_KEY) || '[]');
+      return Array.isArray(parsed) ? parsed : [];
+    } catch { return []; }
+  }
+  function writeOfflineCaptureQueue(items) {
+    try {
+      if (items.length) localStorage.setItem(OFFLINE_CAPTURE_KEY, JSON.stringify(items.slice(-20)));
+      else localStorage.removeItem(OFFLINE_CAPTURE_KEY);
+    } catch {}
+  }
+  async function flushOfflineCaptureQueue() {
+    if (!workbenchIsNAS || !token || !navigator.onLine) return;
+    const queue = readOfflineCaptureQueue();
+    if (!queue.length) return;
+    const remaining = [];
+    let synced = 0;
+    for (const item of queue) {
+      try {
+        if (item.mode === 'clip' && item.url) {
+          const preview = await api('library/import-preview', { kind: 'webpage', url: item.url, folderID: item.folderID || null });
+          if (preview?.ticket) {
+            await api('library/import-confirm', { ticket: preview.ticket, folderID: item.folderID || null, tags: item.tags || [], confirmed: true });
+          } else {
+            await api('library/create', { title: item.title || item.url, body: [item.body, item.url].filter(Boolean).join('\n\n'), folderID: item.folderID || null, tags: item.tags || [] });
+          }
+        } else {
+          await api('library/create', { title: item.title || '', body: item.body || '', folderID: item.folderID || null, tags: item.tags || [] });
+        }
+        synced += 1;
+      } catch (err) {
+        if (err?.status >= 400 && err?.status < 500 && err?.status !== 408 && err?.status !== 429) continue;
+        remaining.push(item);
+      }
+    }
+    writeOfflineCaptureQueue(remaining);
+    if (synced > 0) notice(ui("已同步离线收集的 ") + synced + ui(" 条资料。"));
+  }
+
+  async function readPendingSharedCapture() {
+    if (typeof caches === 'undefined') return null;
+    try {
+      const cache = await caches.open('repopress-pending-share-v1');
+      const hit = await cache.match('/_pending_share');
+      if (!hit) return null;
+      const payload = await hit.json();
+      await cache.delete('/_pending_share');
+      return payload && typeof payload === 'object' ? payload : null;
+    } catch { return null; }
+  }
+
+  async function openCapture() {
     if (!workbenchIsNAS || location.pathname !== '/capture' || $('nas-capture')) return;
     const params = new URLSearchParams(location.search || location.hash.slice(1));
+    const shared = params.get('shared') === '1' ? await readPendingSharedCapture() : null;
+    const initTitle = (shared?.title || params.get('title') || '').slice(0, 200);
+    const initURL = (shared?.url || params.get('url') || '').trim();
+    const initText = shared?.text || params.get('text') || '';
+    const sharedFiles = Array.isArray(shared?.files) ? shared.files : [];
+
     const dialog = document.createElement('dialog');
     dialog.id = 'nas-capture';
+    dialog.className = 'library-dialog nas-capture-dialog';
     const heading = document.createElement('h2');
     heading.textContent = ui('收集到资料库');
-    dialog.setAttribute('aria-label',heading.textContent);
+    dialog.setAttribute('aria-label', heading.textContent);
+
+    const header = document.createElement('div');
+    header.className = 'library-dialog-header';
+    const closeX = document.createElement('button');
+    closeX.type = 'button';
+    closeX.className = 'icon-button';
+    closeX.textContent = '×';
+    closeX.setAttribute('aria-label', ui('关闭'));
+    closeX.onclick = () => dialog.close();
+    header.append(heading, closeX);
+
+    const content = document.createElement('div');
+    content.className = 'library-dialog-body area-form';
+
+    let modeSelect = null;
+    if (/^https?:\/\//i.test(initURL)) {
+      const modeLabel = document.createElement('label');
+      modeLabel.textContent = ui('保存方式');
+      modeSelect = document.createElement('select');
+      modeSelect.append(
+        new Option(ui('剪藏网页正文'), 'clip'),
+        new Option(ui('保存为纯笔记'), 'note')
+      );
+      modeLabel.append(modeSelect);
+      content.append(modeLabel);
+    }
+
+    const titleLabel = document.createElement('label');
+    titleLabel.textContent = ui('标题');
     const title = document.createElement('input');
-    title.maxLength=200; title.setAttribute('aria-label',ui('标题'));
-    title.value = (params.get('title') || '').slice(0,200);
+    title.maxLength = 200;
+    title.setAttribute('aria-label', ui('标题'));
+    title.value = initTitle;
+    titleLabel.append(title);
+
+    const folderLabel = document.createElement('label');
+    folderLabel.textContent = ui('目标文件夹');
+    const folderSelect = document.createElement('select');
+    folderSelect.append(new Option(ui('未分类'), ''));
+    folderLabel.append(folderSelect);
+    if (token && navigator.onLine) {
+      void api('library/collections').then(col => {
+        for (const f of (col?.folders || [])) {
+          folderSelect.append(new Option(f.displayPath || f.name, f.id));
+        }
+      }).catch(() => {});
+    }
+
+    const tagsLabel = document.createElement('label');
+    tagsLabel.textContent = ui('标签（逗号分隔）');
+    const tagsInput = document.createElement('input');
+    tagsInput.placeholder = ui('例如：灵感, 摘录');
+    tagsLabel.append(tagsInput);
+
+    const bodyLabel = document.createElement('label');
+    bodyLabel.textContent = ui('正文');
     const body = document.createElement('textarea');
-    body.setAttribute('aria-label',ui('正文')); body.rows=8;
-    body.value = [params.get('text'),params.get('url')].filter(Boolean).join('\n\n');
+    body.setAttribute('aria-label', ui('正文'));
+    body.rows = 7;
+    body.value = [initText, initURL].filter(Boolean).join('\n\n');
+    bodyLabel.append(body);
+
+    const filesNote = document.createElement('p');
+    filesNote.className = 'muted';
+    filesNote.hidden = !sharedFiles.length;
+    if (sharedFiles.length) {
+      filesNote.textContent = ui('已附带分享文件：') + sharedFiles.map(f => f.name).join('、');
+    }
+
     const status = document.createElement('p');
-    status.setAttribute('role','status');
+    status.setAttribute('role', 'status');
+    status.className = 'muted';
+
+    // Optional Voice-to-Note recording button (reuses NAS whisper.cpp)
+    let voiceBtn = null;
+    let activeRecorder = null;
+    let activeStream = null;
+    let voiceTimer = 0;
+    const stopVoiceStream = () => {
+      clearInterval(voiceTimer);
+      voiceTimer = 0;
+      if (activeStream) {
+        for (const t of activeStream.getTracks()) t.stop();
+        activeStream = null;
+      }
+      activeRecorder = null;
+    };
+    if (typeof MediaRecorder !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+      voiceBtn = document.createElement('button');
+      voiceBtn.type = 'button';
+      voiceBtn.textContent = ui('语音速记');
+      voiceBtn.onclick = async () => {
+        if (activeRecorder && activeRecorder.state === 'recording') {
+          activeRecorder.stop();
+          return;
+        }
+        try {
+          activeStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          const chunks = [];
+          const preferred = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg'].find(t => MediaRecorder.isTypeSupported?.(t));
+          const recorder = preferred ? new MediaRecorder(activeStream, { mimeType: preferred }) : new MediaRecorder(activeStream);
+          activeRecorder = recorder;
+          const startedAt = Date.now();
+          voiceBtn.textContent = ui('停止录音') + ' 00:00';
+          voiceTimer = setInterval(() => {
+            const sec = Math.floor((Date.now() - startedAt) / 1000);
+            voiceBtn.textContent = ui('停止录音') + ' ' + String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0');
+          }, 500);
+          recorder.ondataavailable = e => { if (e.data?.size) chunks.push(e.data); };
+          recorder.onstop = async () => {
+            const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+            stopVoiceStream();
+            voiceBtn.textContent = ui('正在转写…');
+            voiceBtn.disabled = true;
+            try {
+              const data = window.RepoPressAreas?.fileToBase64 ? await window.RepoPressAreas.fileToBase64(blob) : await asBase64(blob);
+              const res = await api('library/voice-note', { data, confirmed: true, createNote: false });
+              const transcript = res.plainText || res.markdown || '';
+              if (transcript) {
+                body.value = body.value.trim() ? (body.value.trimEnd() + '\n\n' + transcript) : transcript;
+                status.textContent = ui('语音转写已插入正文。');
+              }
+            } catch (err) {
+              status.textContent = err.message || ui('语音转写失败。');
+            } finally {
+              voiceBtn.disabled = false;
+              voiceBtn.textContent = ui('语音速记');
+            }
+          };
+          recorder.start();
+        } catch (err) {
+          stopVoiceStream();
+          status.textContent = err.message || ui('无法访问麦克风。');
+        }
+      };
+    }
+
+    const actionsRow = document.createElement('div');
+    actionsRow.className = 'button-row library-dialog-actions';
     const cancel = document.createElement('button');
-    cancel.textContent = ui('取消'); cancel.onclick=()=>dialog.close();
+    cancel.type = 'button';
+    cancel.textContent = ui('取消');
+    cancel.onclick = () => dialog.close();
     const save = document.createElement('button');
+    save.type = 'button';
+    save.className = 'primary';
     save.textContent = ui('保存笔记');
     save.onclick = async () => {
-      if (!(body.value.trim() || title.value.trim())) return;
+      const mode = modeSelect?.value || 'note';
+      if (!(body.value.trim() || title.value.trim() || sharedFiles.length || (mode === 'clip' && initURL))) return;
+      const tags = tagsInput.value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+      const folderID = folderSelect.value || null;
       save.disabled = cancel.disabled = true;
       try {
-        const created = await api('library/create',{ title:title.value,body:body.value });
-        dialog.close(); await areas.select('library',{documentID:created.id}); notice(ui('笔记已保存到 Mac。'));
-      } catch (error) { status.textContent=error.message; }
-      finally { save.disabled = cancel.disabled = false; }
+        if (!navigator.onLine || !online) throw Object.assign(new Error('offline'), { offline: true });
+        let targetID = null;
+        if (sharedFiles.length) {
+          for (const sf of sharedFiles) {
+            const preview = await api('library/import-preview', { name: sf.name, data: sf.dataBase64, folderID });
+            if (preview?.ticket) {
+              const confirmed = await api('library/import-confirm', { ticket: preview.ticket, folderID, tags, confirmed: true });
+              targetID = confirmed?.id || targetID;
+            }
+          }
+        }
+        if (mode === 'clip' && initURL) {
+          status.textContent = ui('正在抓取网页正文…');
+          const preview = await api('library/import-preview', { kind: 'webpage', url: initURL, folderID });
+          const confirmed = await api('library/import-confirm', { ticket: preview.ticket, folderID, tags, confirmed: true });
+          targetID = confirmed?.id || targetID;
+        } else if (body.value.trim() || title.value.trim() || !sharedFiles.length) {
+          const created = await api('library/create', { title: title.value, body: body.value, folderID, tags });
+          targetID = created?.id || targetID;
+        }
+        dialog.close();
+        if (targetID) await areas.select('library', { documentID: targetID });
+        notice(ui('笔记已保存到 Mac。'));
+      } catch (error) {
+        if (error?.offline || !navigator.onLine || !error?.status) {
+          const queue = readOfflineCaptureQueue();
+          queue.push({ mode, title: title.value, body: body.value, url: initURL, folderID, tags, savedAt: Date.now() });
+          writeOfflineCaptureQueue(queue);
+          dialog.close();
+          notice(ui('当前离线，已加入本地收集队列，恢复联网后将自动同步。'));
+        } else {
+          status.textContent = error.message;
+        }
+      } finally {
+        save.disabled = cancel.disabled = false;
+      }
     };
+    if (voiceBtn) actionsRow.append(voiceBtn);
+    actionsRow.append(cancel, save);
+
+    content.append(titleLabel, folderLabel, tagsLabel, bodyLabel, filesNote, status, actionsRow);
     dialog.oncancel = e => { if (save.disabled) e.preventDefault(); };
-    dialog.onclose = () => { history.replaceState(history.state,'','/'); dialog.remove(); };
-    dialog.append(heading,title,body,status,cancel,save); document.body.append(dialog);
-    dialog.showModal(); title.focus();
+    dialog.onclose = () => {
+      stopVoiceStream();
+      history.replaceState(history.state, '', '/');
+      dialog.remove();
+    };
+    dialog.append(header, content);
+    document.body.append(dialog);
+    dialog.showModal();
+    title.focus();
   }
 
   async function loadInitialWorkspace() {
     const session = token;
+    if (workbenchIsNAS && location.pathname === '/capture') {
+      void openCapture();
+    }
     await refresh();
-    if (session === token) { initialWorkspacePending = false; openCapture(); }
+    if (session === token) {
+      initialWorkspacePending = false;
+      void openCapture();
+      void flushOfflineCaptureQueue();
+    }
   }
 
   async function openInitialWorkspace() {
@@ -1744,7 +2594,10 @@
       if (!areas.writing || session !== token || current !== article ||
           busy || saveBusy || composing || changed() || conflict || publish.hasPlan() || $('outline-dialog').open || !$('preview-panel').hidden) return;
       if (value.version === current.version) {
+        const statusChanged = current.publicationStage !== value.publicationStage || current.articleState !== value.articleState;
         current.publicationStage = value.publicationStage;
+        current.articleState = value.articleState;
+        if (statusChanged) await list();
         return;
       }
       const body = $('body');
@@ -1841,7 +2694,7 @@
     writing.changed(composing);
     if ((!online || !navigator.onLine) && changed()) reviewBeforeSave = true;
     scheduleStash();
-    if ($('search').value.trim() && !composing) {
+    if (($('search').value.trim() || $('article-filter').value !== 'all') && !composing) {
       clearTimeout(localSearchTimer);
       localSearchTimer = setTimeout(renderList, 140);
     }
@@ -1905,6 +2758,10 @@
 
   async function save(options = {}) {
     const before = snapshot();
+    const bodyField = $('body');
+    if (!isSourceOnlyEditor()) {
+      before.caret = bodyField.selectionDirection === 'backward' ? bodyField.selectionStart : bodyField.selectionEnd;
+    }
     if (new TextEncoder().encode(before.body).length > 1024 * 1024) {
       throw new Error(ui("正文超过 1 MiB，请缩短后保存。"));
     }
@@ -1919,27 +2776,35 @@
     let result;
     try { result = validateDoc(await watchVersion(() => api('save', before)), before.id); }
     finally { savingArticle = false; renderControls(); }
-    recoveredForManualSave = false;
+    recoveredForManualSave = mergedForManualSave = false;
     if (recovered) void RepoPressWorkbenchStash.remove(recovered, before);
     if (sourceCheckpoint === recovered) sourceCheckpoint = null;
     if (article?.id !== before.id || !token) return;
+    if (writingHandoff) showWritingHandoff(null);
+    if (selectedReviewFilter()) void list().catch(error => notice(error.message, true));
     if (options.silent) {
       // Advance the persisted baseline without rebuilding panels, moving focus or replacing newer typing.
       if ($('metaDate').value === before.date) showLocalDate(result.date || '');
       article = {...result, _initialDate:result.date || '', _initialAuthorsText:(result.authors || []).join(', ')};
       const row = articles.find(item => item.id === result.id);
-      if (row) Object.assign(row, {title:result.title, summary:result.summary, siteDraft:result.siteDraft});
+      if (row) Object.assign(row, { title: result.title, summary: result.summary, siteDraft: result.siteDraft,
+        articleState: result.articleState, publicationStage: result.publicationStage,
+        isPrivate: result.isPrivate, date: result.date, updatedAt: result.updatedAt });
       $('article-title').textContent = result.title;
       stash();
       renderList();
       renderControls();
+      if (result.activityRecordingFailed) notice(ui("正文已保存，但未能记录编辑统计。"));
       if (changed() && !editorStillMatches(before)) scheduleAutosave();
       return;
     }
     const newer = editorStillMatches(before) ? null : { ...snapshot(), version: result.version, reviewBeforeSave };
     showArticle(result, newer);
     if ($('search').value.trim()) searchArticles();
-    notice(newer ? ui("刚才提交的版本已保存。编辑框中还有新的修改。") : options.silent ? ui("已自动保存到 Mac。") : ui("已保存到 Mac。"));
+    const savedMessage = result.isLocalDraft ? ui("已保存到本地草稿。")
+      : (workbenchIsLinux ? ui("已写入站点文件。") : ui("已保存到 Mac。"));
+    notice(newer ? ui("刚才提交的版本已保存。编辑框中还有新的修改。")
+      : result.activityRecordingFailed ? ui("正文已保存，但未能记录编辑统计。") : savedMessage);
     recordTask(ui("保存文章"), ui("已完成"));
   }
 
@@ -1954,7 +2819,11 @@
 
   async function uploadInlineImage(file) {
     if (!file || !article || !token || conflict || busy || saveBusy || composing) return;
-    const rawName = window.RepoPressAreas.imageUploadName(file);
+    const prepared = window.RepoPressAreas.prepareImageUpload
+      ? await window.RepoPressAreas.prepareImageUpload(file, { maxBytes: 6 * 1024 * 1024 })
+      : null;
+    const rawName = prepared ? prepared.name : window.RepoPressAreas.imageUploadName(file);
+    const uploadBlob = prepared ? prepared.file : file;
     if (!rawName) {
       notice(ui("请选择不超过 6 MiB 的 PNG、JPEG、WebP、HEIC 或 HEIF 图片。"));
       return;
@@ -1964,9 +2833,10 @@
     const cursorOffset = field.selectionStart;
     saveBusy = true;
     renderControls();
-    notice(ui("正在上传图片并插入正文…"));
+    notice(prepared?.compressed ? ui("已自动压缩大图，正在上传并插入正文…") : ui("正在上传图片并插入正文…"));
     try {
-      const data = await asBase64(file);
+      const data = await asBase64(uploadBlob);
+      const autoWebP = workbenchIsLinux && (() => { try { return localStorage.getItem('repopress.autoWebP') === '1'; } catch { return false; } })();
       const result = validateDoc(await watchVersion(() => api('image', {
         id: before.id,
         version: before.version,
@@ -1975,7 +2845,8 @@
         cursorOffset,
         bodyMarkdown: before.body,
         autoRename: true,
-        localDraft: currentIsLocalDraft
+        localDraft: currentIsLocalDraft,
+        autoWebP
       })), before.id);
       const insertedBody = typeof result.bodyMarkdown === 'string' ? result.bodyMarkdown : result.body;
       const bodyUnchangedWhileUploading = field.value === before.body;
@@ -1996,6 +2867,13 @@
     } finally {
       saveBusy = false;
       renderControls();
+    }
+  }
+
+  async function uploadInlineImages(files) {
+    for (const file of files) {
+      if (!article || !token || conflict || busy || composing) break;
+      await uploadInlineImage(file);
     }
   }
 
@@ -2092,8 +2970,21 @@
 
   $('pair-form').addEventListener('submit', event => {
     event.preventDefault();
-    const code = $('pair-code').value.trim();
-    if (code) perform(() => pair(code), ui("正在配对…"));
+    const raw = $('pair-code').value;
+    const code = Core.extractPairingCode ? Core.extractPairingCode(raw) : raw.trim();
+    if (code) {
+      $('pair-code').value = code;
+      perform(() => pair(code), ui("正在配对…"));
+    }
+  });
+  $('pair-code')?.addEventListener('paste', event => {
+    const pasted = event.clipboardData?.getData('text');
+    if (!pasted) return;
+    const extracted = Core.extractPairingCode ? Core.extractPairingCode(pasted) : pasted.trim();
+    if (extracted && extracted !== pasted.trim()) {
+      event.preventDefault();
+      $('pair-code').value = extracted;
+    }
   });
   $('device-profile').addEventListener('click', () => {
     if (!deviceProfile) return;
@@ -2168,15 +3059,28 @@
     if (initialWorkspacePending) void openInitialWorkspace();
     else void perform(refresh, ui("正在读取 Mac 工作区…"));
   });
-  $('includeLocalToggle')?.addEventListener('change', () => perform(refresh, ui("正在读取 Mac 工作区…")));
+  $('includeLocalToggle')?.addEventListener('change', () => {
+    setLocalVisibility($('includeLocalToggle').checked);
+    void perform(list, ui('正在读取 Mac 工作区…'));
+  });
   $('listGroupBy')?.addEventListener('change', renderList);
   $('draft-sort')?.addEventListener('change', renderList);
   $('writing-filter-pills')?.addEventListener('click', event => {
     const pill = event.target.closest('button[data-filter-scope]');
     if (!pill) return;
-    $('article-filter').value = pill.dataset.filterScope;
-    renderList();
+    applyWritingFilter(pill.dataset.filterScope);
   });
+  function rememberInspectorSection(section) {
+    const key = sessionPrefix + 'inspector.' + section.dataset.section;
+    try {
+      const preference = localStorage.getItem(key);
+      if (preference !== null) section.open = preference === '1';
+    } catch {}
+    section.addEventListener('toggle', () => {
+      try { localStorage.setItem(key, section.open ? '1' : '0'); } catch {}
+    });
+  }
+  $('inspectorPanelInfo').querySelectorAll('details[data-section]').forEach(rememberInspectorSection);
   for (const [id, property] of [['editor-size','--writing-size'],['editor-leading','--writing-leading']]) {
     const select = $(id), key = 'repopress.' + id;
     try {
@@ -2204,11 +3108,32 @@
     const {items} = await api('recycle-list');
     const rows = items.map(row => {
       const button = document.createElement('button');
-      button.textContent = ui('恢复') + ' · ' + row.title;
+      button.disabled = Boolean(row.fileMissing);
+      button.textContent = (row.fileMissing ? ui('缺少文件，请恢复完整备份') : ui('恢复')) + ' · ' + row.title;
+      const target = {id:row.id, version:row.version};
+      const restore = async asCopy => {
+        const restored = await api('recycle-restore',{...target, confirmed:true, asCopy});
+        await list(); await readRecycleBin(); await openArticle(restored?.id || row.id);
+      };
       button.onclick = () => perform(async () => {
-        if (!window.confirm(ui('恢复') + ' · ' + row.title + '？')) return;
-        await api('recycle-restore',{id:row.id,version:row.version,confirmed:true});
-        await list(); await readRecycleBin(); await openArticle(row.id);
+        const comparison = row.supportsComparison && await api('recycle-compare',target);
+        if (!comparison?.occupied) {
+          if (window.confirm(ui('恢复') + ' · ' + row.title + '？')) await restore(false);
+          return;
+        }
+        const dialog = document.createElement('dialog');
+        dialog.setAttribute('aria-label', row.title);
+        for (const [label, text] of [[ui('原路径已有文章'), comparison.current], [ui('回收站版本'), comparison.recycled]]) {
+          const heading = document.createElement('h3'), content = document.createElement('pre');
+          heading.textContent = label; content.textContent = text; content.className = 'area-reading-text';
+          dialog.append(heading, content);
+        }
+        const cancel = document.createElement('button'), copy = document.createElement('button');
+        cancel.textContent = ui('取消'); cancel.onclick = () => dialog.close();
+        copy.textContent = ui('另存为新文件，保留原文');
+        copy.onclick = () => { dialog.close(); perform(() => restore(true)); };
+        dialog.onclose = () => dialog.remove();
+        dialog.append(cancel, copy); document.body.append(dialog); dialog.showModal();
       });
       return button;
     });
@@ -2218,10 +3143,35 @@
     if ($('recycled-drafts').open) readRecycleBin().catch(error => notice(error.message));
   };
   $('trash-draft').onclick = () => perform(async () => {
-    if (!article || changed() || !window.confirm(ui('将此文章移到回收站？关联的仓库文件将加入待清理队列。'))) return;
+    if (!article || changed()) return;
+    let confirmMsg = ui('将此文章移到回收站？关联的仓库文件将加入待清理队列。');
+    if (workbenchIsLinux && !workbenchSourceOnly && !currentIsLocalDraft) {
+      try {
+        const impact = await api('unpublish-impact', { id: article.id });
+        if (impact?.affectedCount > 0) {
+          const names = impact.incoming.slice(0, 5).map(item => '「' + item.title + '」').join('、');
+          confirmMsg = ui('注意：当前站点有 ') + impact.affectedCount + ui(' 篇文章链接到了本文（') + names + (impact.affectedCount > 5 ? ui(' 等') : '') + ui('）。移入回收站会导致这些站内链接失效，仍要继续？');
+        }
+      } catch {}
+    }
+    if (!window.confirm(confirmMsg)) return;
+    const removing = article;
     await api('trash',{id:article.id,version:article.version,confirmed:true});
+    if (article !== removing) return;
+    if (changed() || composing) {
+      reviewBeforeSave = true;
+      stash();
+      queueDraftRefresh();
+      notice(ui('文章已移入回收站，刚输入的内容仍在编辑器中，请先复制或导出。'));
+      return;
+    }
     remember(scopedActiveKey(articleSiteID),null);
-    clearPreview(); clearPlan(); article = null; conflict = null; remember(activeKey,null);
+    pins = pins.filter(id => id !== article.id);
+    openTabs = openTabs.filter(id => id !== article.id);
+    tabPositions.delete(article.id);
+    saveTabs();
+    clearWritingEditor();
+    remember(activeKey,null);
     await list(); await readRecycleBin(); renderControls(); showList();
   });
   $('format-more').onclick = () => {
@@ -2245,6 +3195,7 @@
   });
 
   const compactWidth = matchMedia('(max-width:650px)');
+  const compactDeviceWidth = matchMedia('(max-width:899px)');
   const compactTools = $('compact-tools');
   const compactItems = ['workbench-language','pin-article','show-outline','device-profile','remember-device','close-session'].map(id => {
     const item = $(id), place = document.createComment(id);
@@ -2266,21 +3217,41 @@
       if (compactWidth.matches) menu.append(item);
       else place.after(item);
     }
-    $('compact-device-section').hidden = !compactWidth.matches;
+    $('compact-device-section').hidden = !compactDeviceWidth.matches;
     compactTools.close();
     for (const {item,place} of compactItems) {
-      if (compactWidth.matches) $(['pin-article','show-outline'].includes(item.id) ? 'compact-article' : 'compact-device').append(item);
-      else place.after(item);
+      const deviceAction = item.id === 'device-profile' || item.id === 'remember-device';
+      if (compactWidth.matches || (deviceAction && compactDeviceWidth.matches)) {
+        $(['pin-article','show-outline'].includes(item.id) ? 'compact-article' : 'compact-device').append(item);
+      } else place.after(item);
     }
   }
   compactWidth.addEventListener('change', arrangeCompactTools);
+  compactDeviceWidth.addEventListener('change', arrangeCompactTools);
   arrangeCompactTools();
+  $('inspector-sheet-toggle')?.addEventListener('click', () => {
+    const active = $('workspace').classList.toggle('inspector-sheet');
+    const toggle = $('inspector-sheet-toggle');
+    toggle.setAttribute('aria-pressed', String(active));
+    toggle.textContent = active ? ui("全屏详情") : ui("半屏对照");
+  });
+  $('details-close')?.addEventListener('click', () => {
+    $('workspace').classList.remove('inspector-sheet');
+    const toggle = $('inspector-sheet-toggle');
+    if (toggle) { toggle.setAttribute('aria-pressed', 'false'); toggle.textContent = ui("半屏对照"); }
+  });
   $('compact-open').onclick = () => {
     compactTools.showModal();
   };
   $('find-copies').onclick = () => {
     compactTools.close();
     void perform(() => openArticle(article.id,true));
+  };
+  $('history-copies').onclick = () => $('find-copies').click();
+  $('history-recycle').onclick = () => {
+    if (compactWidth.matches) $('compact-list-tools').closest('details')?.setAttribute('open', '');
+    $('recycled-drafts').open = true;
+    $('recycled-drafts').querySelector('summary').focus();
   };
   $('article-history').onclick = () => {
     compactTools.close();
@@ -2307,6 +3278,7 @@
     getToken: () => token,
     getArticle: () => article,
     getArticles: () => articles,
+    createLocalDraft: () => createArticleDialog(true),
     hasConflict: () => Boolean(conflict),
     isBusy: () => busy || saveBusy,
     isSplitViewport: () => splitViewport.matches,
@@ -2337,6 +3309,14 @@
     const vv = window.visualViewport;
     if (vv) {
       document.documentElement.style.setProperty('--vvh', vv.height + 'px');
+      document.documentElement.style.setProperty('--vv-top', vv.offsetTop + 'px');
+      const active = document.activeElement;
+      const isEditable = Boolean(active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT' || active.isContentEditable));
+      const keyboardOpen = window.innerWidth <= 959 && isEditable && (window.innerHeight - vv.height) > 130;
+      document.body.classList.toggle('mobile-keyboard-open', keyboardOpen);
+      document.body.classList.toggle('mobile-body-keyboard', keyboardOpen && active === $('body'));
+    } else {
+      document.body.classList.remove('mobile-keyboard-open', 'mobile-body-keyboard');
     }
     const workspace = $('workspace');
     if (!workspace?.classList.contains('focused-writing') || !vv) return;
@@ -2346,6 +3326,8 @@
   sizeFocusViewport();
   window.visualViewport?.addEventListener('resize', sizeFocusViewport);
   window.visualViewport?.addEventListener('scroll', sizeFocusViewport);
+  document.addEventListener('focusin', () => setTimeout(sizeFocusViewport, 50));
+  document.addEventListener('focusout', () => setTimeout(sizeFocusViewport, 80));
   $('exit-focus').onclick = () => {
     $('focus-writing').click();
     $('focus-writing').focus();
@@ -2387,7 +3369,7 @@
   $('match-next').addEventListener('click', () => moveBodyMatch(1));
   $('match-close').addEventListener('click', () => { closeBodyMatches(); $('body').focus(); });
   $('empty-new').onclick = () => $('new').click();
-  $('article-filter').addEventListener('change', renderList);
+  $('article-filter').addEventListener('change', () => applyWritingFilter($('article-filter').value));
   $('article-info').addEventListener('click', () => $('details-toggle').click());
   $('details-toggle').addEventListener('click', () => {
     $('workspace').classList.remove('focused-writing'); $('focus-writing').setAttribute('aria-pressed','false');
@@ -2442,6 +3424,7 @@
     if (narrow.matches) inspectorRequested = false;
     renderInspector();
   });
+  $('resume-writing').addEventListener('click', () => perform(resumeWriting));
   $('drafts').addEventListener('click', event => {
     const button = event.target.closest('button[data-id]');
     if (button) perform(async () => {
@@ -2460,6 +3443,7 @@
     const isPinned = pins.includes(id);
     const entries = [
       { label: ui("打开"), action: () => perform(() => openArticle(id)) },
+      ...comparisonEntry(id),
       { label: isPinned ? ui("取消固定") : ui("固定标签页"), action: () => togglePinID(id) },
       { label: ui("在新窗口编辑"), action: () => window.open(location.pathname, '_blank') },
       { separator: true },
@@ -2709,20 +3693,28 @@
     notice(ui("已替换 ") + count + ui(" 处匹配。"));
   });
   $('back-to-list').addEventListener('click', () => showList());
-  $('new').addEventListener('click', () => {
+  function createArticleDialog(localOnly = false) {
+    if ($('new').disabled) return;
+    $('new-local-option').hidden = workbenchSourceOnly || !cap('localDrafts');
+    $('new-local').checked = localOnly && !$('new-local-option').hidden;
+    $('new-dialog-title').textContent = $('new-local-option').hidden ? ui('新建站点文章') : ui('新建文章');
     $('new-title').value = '';
     $('new-dialog').showModal();
     $('new-title').focus();
-  });
+  }
+  $('new').addEventListener('click', () => createArticleDialog());
   $('cancel-new').addEventListener('click', () => $('new-dialog').close());
   $('new-form').addEventListener('submit', event => {
     event.preventDefault();
     const title = $('new-title').value.trim();
     if (!title) return;
+    const localDraft = $('new-local').checked;
+    const template = $('new-template').value || undefined;
     $('new-dialog').close();
     perform(async () => {
       await saveBeforeArticleChange();
-      const payload = { title, template:$('new-template').value || undefined };
+      const payload = { title, template };
+      if (localDraft) payload.localDraft = true;
       const requestKey = 'repopress.sourceCreate.' + currentSiteID;
       if (workbenchSourceOnly) {
         let pending;
@@ -2732,6 +3724,7 @@
       }
       const result = validateDoc(await api('create', payload), undefined);
       if (workbenchSourceOnly) remember(requestKey, null);
+      if (localDraft) setLocalVisibility(true);
       stash();
       articles = [{ id: result.id, title: result.title }, ...articles.filter(item => item.id !== result.id)];
       $('search').value = '';
@@ -2739,7 +3732,8 @@
       $('article-filter').value = 'all';
       showArticle(result, null);
       $('body').focus();
-      notice(ui("已在 Mac 创建草稿。"));
+      notice(localDraft ? ui('已创建仅本地草稿，尚未加入站点。') : ui("已在 Mac 创建草稿。"));
+      if (localDraft) await list();
     }, ui("正在创建草稿…"));
   });
 
@@ -2876,10 +3870,10 @@
     if (!article || !token || busy) return;
     const files = [...(event.dataTransfer?.files || [])];
     if (workbenchSourceOnly && files.length) { event.preventDefault(); return; }
-    const imageFile = files.find(f => f.type.startsWith('image/') || /\.(png|jpe?g|webp|heic|heif)$/i.test(f.name));
-    if (imageFile) {
+    const imageFiles = files.filter(f => f.type.startsWith('image/') || /\.(png|jpe?g|webp|heic|heif)$/i.test(f.name));
+    if (imageFiles.length) {
       event.preventDefault();
-      void uploadInlineImage(imageFile);
+      void uploadInlineImages(imageFiles);
     }
   });
 
@@ -2892,7 +3886,267 @@
   $('format-toolbar').addEventListener('mousedown', event => {
     if (event.target.closest('button[data-format], button[data-fmt], button[data-action]')) event.preventDefault();
   });
+  $('format-toolbar').addEventListener('pointerdown', event => {
+    if (event.isPrimary && event.target.closest('button[data-format], button[data-fmt], button[data-action]')) event.preventDefault();
+  });
+  function openInsertBlockDialog(triggerEl = null) {
+    if (!article) return;
+    const field = $('body');
+    if (!field || field.disabled || field.readOnly) return;
+    const opener = (triggerEl && typeof triggerEl.focus === 'function' && triggerEl.isConnected)
+      ? triggerEl
+      : document.activeElement;
+    const selStart = field.selectionStart;
+    const selEnd = field.selectionEnd;
+    const selectedText = field.value.slice(selStart, selEnd);
+
+    document.getElementById('insert-block-dialog')?.remove();
+    const dlg = document.createElement('dialog');
+    dlg.id = 'insert-block-dialog';
+    dlg.className = 'writing-tool-dialog insert-block-dialog';
+    dlg.setAttribute('aria-labelledby', 'insert-block-title');
+
+    const hdr = document.createElement('div');
+    hdr.className = 'section-heading';
+    const h2 = document.createElement('h2');
+    h2.id = 'insert-block-title';
+    h2.textContent = ui("可视化插入 Markdown 块");
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.textContent = ui("关闭");
+    closeBtn.onclick = () => dlg.close();
+    hdr.append(h2, closeBtn);
+
+    const tabs = document.createElement('div');
+    tabs.className = 'insert-block-tabs';
+    tabs.setAttribute('role', 'tablist');
+    tabs.setAttribute('aria-label', ui("插入块类型"));
+
+    const formArea = document.createElement('div');
+    formArea.className = 'writing-tool-form';
+    const previewLabel = document.createElement('p');
+    previewLabel.className = 'muted';
+    previewLabel.textContent = ui("Markdown 预览");
+    const previewPre = document.createElement('pre');
+    previewPre.className = 'insert-block-preview';
+
+    const insertBtn = document.createElement('button');
+    insertBtn.type = 'button';
+    insertBtn.className = 'primary';
+    insertBtn.textContent = ui("插入到光标处");
+
+    let activeTab = 'table';
+    let currentBuilder = () => '';
+    const tabDefs = [
+      ['table', ui("表格")],
+      ['code', ui("代码块")],
+      ['callout', ui("提示框")],
+      ['footnote', ui("脚注")],
+      ['extra', ui("折叠 / 链接")]
+    ];
+    const tabBtns = new Map();
+
+    const updatePreview = () => {
+      previewPre.textContent = currentBuilder();
+    };
+
+    function renderTab(kind) {
+      activeTab = kind;
+      for (const [k, btn] of tabBtns) {
+        btn.setAttribute('aria-selected', String(k === kind));
+        btn.classList.toggle('is-active', k === kind);
+      }
+      formArea.replaceChildren();
+
+      if (kind === 'table') {
+        const rowControls = document.createElement('div');
+        rowControls.className = 'area-actions';
+        const colsSel = document.createElement('select');
+        colsSel.setAttribute('aria-label', ui("列数"));
+        for (let c = 2; c <= 6; c += 1) colsSel.append(new Option(c + ui(" 列"), String(c)));
+        colsSel.value = '3';
+        const rowsSel = document.createElement('select');
+        rowsSel.setAttribute('aria-label', ui("行数"));
+        for (let r = 1; r <= 8; r += 1) rowsSel.append(new Option(r + ui(" 行"), String(r)));
+        rowsSel.value = '2';
+        const alignSel = document.createElement('select');
+        alignSel.setAttribute('aria-label', ui("对齐方式"));
+        for (const [v, lbl] of [['left', ui("左对齐")], ['center', ui("居中对齐")], ['right', ui("右对齐")]]) {
+          alignSel.append(new Option(lbl, v));
+        }
+        rowControls.append(colsSel, rowsSel, alignSel);
+        const headersIn = document.createElement('input');
+        headersIn.type = 'text';
+        headersIn.placeholder = ui("可选自定义表头（逗号分隔，如：功能, NAS 版, 桌面版）");
+        formArea.append(rowControls, headersIn);
+        currentBuilder = () => Core.buildMarkdownTable({
+          cols: Number(colsSel.value),
+          rows: Number(rowsSel.value),
+          align: alignSel.value,
+          headers: headersIn.value.split(/[,，]/u).map(s => s.trim()).filter(Boolean)
+        });
+        for (const c of [colsSel, rowsSel, alignSel, headersIn]) c.addEventListener('input', updatePreview);
+      } else if (kind === 'code') {
+        const chips = document.createElement('div');
+        chips.className = 'area-actions insert-block-chips';
+        const langIn = document.createElement('input');
+        langIn.type = 'text';
+        langIn.placeholder = ui("语言标识（如 bash、swift、python、mermaid）");
+        langIn.value = 'bash';
+        for (const lang of ['bash', 'swift', 'javascript', 'python', 'yaml', 'json', 'sql', 'mermaid']) {
+          const chip = document.createElement('button');
+          chip.type = 'button';
+          chip.textContent = lang;
+          chip.onclick = () => { langIn.value = lang; updatePreview(); };
+          chips.append(chip);
+        }
+        const codeIn = document.createElement('textarea');
+        codeIn.rows = 4;
+        codeIn.placeholder = ui("输入或粘贴代码…");
+        codeIn.value = selectedText || '';
+        formArea.append(chips, langIn, codeIn);
+        currentBuilder = () => Core.buildCodeBlock({ language: langIn.value, code: codeIn.value });
+        langIn.addEventListener('input', updatePreview);
+        codeIn.addEventListener('input', updatePreview);
+      } else if (kind === 'callout') {
+        const kindSel = document.createElement('select');
+        kindSel.setAttribute('aria-label', ui("提示框类型"));
+        for (const [k, lbl] of [
+          ['NOTE', 'NOTE · ' + ui("说明")],
+          ['TIP', 'TIP · ' + ui("技巧")],
+          ['IMPORTANT', 'IMPORTANT · ' + ui("重要")],
+          ['WARNING', 'WARNING · ' + ui("警告")],
+          ['CAUTION', 'CAUTION · ' + ui("注意")],
+          ['LETTER', 'LETTER · ' + ui("信笺")]
+        ]) kindSel.append(new Option(lbl, k));
+        const titleIn = document.createElement('input');
+        titleIn.type = 'text';
+        titleIn.placeholder = ui("可选标题");
+        const bodyIn = document.createElement('textarea');
+        bodyIn.rows = 3;
+        bodyIn.placeholder = ui("提示内容…");
+        bodyIn.value = selectedText || '';
+        formArea.append(kindSel, titleIn, bodyIn);
+        currentBuilder = () => Core.buildCalloutBlock({ kind: kindSel.value, title: titleIn.value, body: bodyIn.value });
+        for (const c of [kindSel, titleIn, bodyIn]) c.addEventListener('input', updatePreview);
+      } else if (kind === 'footnote') {
+        const nextNum = Core.nextFootnoteIndex(field.value);
+        const info = document.createElement('p');
+        info.className = 'muted';
+        info.textContent = ui("将在光标处插入引用 ") + '[^' + nextNum + ']' + ui("，并在文末自动追加脚注定义。");
+        const noteIn = document.createElement('textarea');
+        noteIn.rows = 3;
+        noteIn.placeholder = ui("输入脚注说明内容…");
+        formArea.append(info, noteIn);
+        currentBuilder = () => {
+          const fn = Core.buildFootnoteInsertion({ bodyText: field.value, noteText: noteIn.value });
+          return fn.reference + '\n\n...\n\n' + fn.definition;
+        };
+        noteIn.addEventListener('input', updatePreview);
+        formArea._noteInput = noteIn;
+      } else {
+        const modeSel = document.createElement('select');
+        modeSel.setAttribute('aria-label', ui("附加块类型"));
+        modeSel.append(new Option(ui("折叠详情 (<details>)"), 'details'), new Option(ui("标准链接 ([文字](URL))"), 'link'));
+        const firstIn = document.createElement('input');
+        firstIn.type = 'text';
+        const secondIn = document.createElement('textarea');
+        secondIn.rows = 3;
+        const syncLabels = () => {
+          if (modeSel.value === 'details') {
+            firstIn.placeholder = ui("折叠摘要标题（如：查看完整配置）");
+            secondIn.placeholder = ui("折叠内部正文…");
+            if (!secondIn.value && selectedText) secondIn.value = selectedText;
+          } else {
+            firstIn.placeholder = ui("链接显示文字");
+            if (!firstIn.value && selectedText) firstIn.value = selectedText;
+            secondIn.placeholder = ui("链接地址（https://… 或站内路径）");
+          }
+          updatePreview();
+        };
+        formArea.append(modeSel, firstIn, secondIn);
+        currentBuilder = () => {
+          if (modeSel.value === 'details') {
+            return Core.buildDetailsBlock({ summary: firstIn.value, body: secondIn.value });
+          }
+          const label = firstIn.value.trim() || ui("链接文字");
+          const href = secondIn.value.trim() || 'https://';
+          return '[' + label.replace(/[\r\n]+/g, ' ') + '](' + href.replace(/\s+/g, '') + ')';
+        };
+        modeSel.onchange = syncLabels;
+        firstIn.addEventListener('input', updatePreview);
+        secondIn.addEventListener('input', updatePreview);
+        syncLabels();
+      }
+      updatePreview();
+    }
+
+    for (const [k, lbl] of tabDefs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('role', 'tab');
+      btn.textContent = lbl;
+      btn.onclick = () => renderTab(k);
+      tabBtns.set(k, btn);
+      tabs.append(btn);
+    }
+
+    let inserted = false;
+    insertBtn.onclick = () => {
+      const beforeSel = { start: selStart, end: selEnd };
+      field.focus({ preventScroll: true });
+      if (activeTab === 'footnote') {
+        const fn = Core.buildFootnoteInsertion({ bodyText: field.value, noteText: formArea._noteInput?.value || '' });
+        const before = field.value.slice(0, selEnd);
+        const after = field.value.slice(selEnd);
+        const tailSep = (before + fn.reference + after).endsWith('\n') ? '\n' : '\n\n';
+        field.value = before + fn.reference + after + tailSep + fn.definition + '\n';
+        const caretPos = selEnd + fn.reference.length;
+        field.setSelectionRange(caretPos, caretPos);
+        recordBodyEdit('format', beforeSel);
+        editorChanged();
+        renderCursor();
+      } else {
+        const snippet = currentBuilder();
+        const needsLeadingNL = selStart > 0 && field.value[selStart - 1] !== '\n' && activeTab !== 'extra';
+        const needsTrailingNL = selEnd < field.value.length && field.value[selEnd] !== '\n' && activeTab !== 'extra';
+        const wrapped = (needsLeadingNL ? '\n\n' : '') + snippet + (needsTrailingNL ? '\n\n' : '');
+        field.setRangeText(wrapped, selStart, selEnd, 'end');
+        recordBodyEdit('format', beforeSel);
+        editorChanged();
+        renderCursor();
+      }
+      inserted = true;
+      dlg.close();
+      notice(ui("已插入 Markdown 块。"));
+    };
+
+    dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
+    dlg.addEventListener('close', () => {
+      dlg.remove();
+      if (!inserted && opener && typeof opener.focus === 'function' && opener.isConnected) {
+        opener.focus({ preventScroll: true });
+      }
+    });
+
+    renderTab('table');
+    dlg.append(hdr, tabs, formArea, previewLabel, previewPre, insertBtn);
+    document.body.append(dlg);
+    dlg.showModal();
+  }
+
   $('format-toolbar').addEventListener('click', event => {
+    const insertBlockBtn = event.target.closest('button[data-action="insert-block"]');
+    if (insertBlockBtn && !insertBlockBtn.disabled) {
+      openInsertBlockDialog(insertBlockBtn);
+      return;
+    }
+    const quickAI = event.target.closest('button[data-action="quick-ai"]');
+    if (quickAI && !quickAI.disabled) {
+      if (inspectorTabAvailable('ai')) openInspectorTab('ai');
+      else openInspectorTab('info');
+      return;
+    }
     const findBtn = event.target.closest('button[data-action="find"]');
     if (findBtn && !findBtn.disabled) {
       if ($('editor-find-bar') && !$('editor-find-bar').hidden) closeEditorFindBar(true);
@@ -2976,7 +4230,8 @@
       const rbBtn = $('replace-rollback-btn');
       if (rbBtn) { rbBtn.dataset.rollbackId = confirmed.rollbackID; rbBtn.hidden = false; }
     }
-    await openArticle(article.id);
+    await list();
+    if (article?.id && !changed() && !conflict) await openArticle(article.id);
     notice(ui("已替换并保存 ") + preview.items.length + ui(" 篇文章，原文可在版本历史中查看。"));
   }, ui("正在核对文章…")));
 
@@ -3031,7 +4286,8 @@
         return;
       }
       delete rbBtn.dataset.rollbackId;
-      if (article?.id) await openArticle(article.id);
+      await list();
+      if (article?.id && !changed() && !conflict) await openArticle(article.id);
       notice(ui("已回滚 ") + (res.restored || 0) + ui(" 篇文章。"));
     }, ui("正在回滚批量替换…"));
     $('replace-batch').after(rbBtn);
@@ -3256,24 +4512,32 @@
       const blob = new Blob([res.html || ''], { type: 'text/html;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       if (printWindow && !printWindow.closed) {
+        let revoked = false;
+        const revokeNow = () => {
+          if (revoked) return;
+          revoked = true;
+          URL.revokeObjectURL(url);
+        };
         printWindow.location.replace(url);
         const started = Date.now();
         const ready = setInterval(() => {
-          if (printWindow.closed || Date.now() - started > 30000) { clearInterval(ready); return; }
+          if (printWindow.closed || Date.now() - started > 30000) { clearInterval(ready); revokeNow(); return; }
           try {
             if (printWindow.location.href !== url || printWindow.document.readyState !== 'complete') return;
             clearInterval(ready);
+            printWindow.addEventListener('afterprint', revokeNow, { once: true });
             printWindow.print();
-          } catch { clearInterval(ready); }
+          } catch { clearInterval(ready); revokeNow(); }
         }, 100);
+        setTimeout(revokeNow, 60000);
       } else {
         if (printAfter) notice(ui("浏览器拦截了打印窗口，已改为下载 HTML 文件。"));
         const a = document.createElement('a');
         a.href = url;
         a.download = (res.filename || 'article.html').replace(/[\\/:*?"<>|]/g, '_');
         a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
       }
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
     }, ui("正在生成 HTML…"));
   }
 
@@ -3355,38 +4619,105 @@
     const dlg = createWritingModal('metadata-batch-dialog', ui("批量标签与分类维护"));
     const form = document.createElement('form');
     form.className = 'writing-tool-form';
+    const site = currentSiteID, session = token;
     const note = document.createElement('p');
     note.className = 'muted';
-    note.textContent = ui("将对当前站点全部文章（或在批量替换面板勾选的文章）执行标签/分类维护，修改前自动创建快照。");
+    note.textContent = ui('选择要修改的文章，最多 200 篇。确认后会先保存快照。');
+    const scope = document.createElement('select');
+    scope.setAttribute('aria-label', ui('修改范围'));
+    scope.append(new Option(ui('勾选文章'), 'selected'), new Option(ui('全部站点文章'), 'all'));
+    const targets = document.createElement('div');
+    targets.className = 'metadata-targets';
+    const selected = new Set([...$('replace-targets').querySelectorAll('input:checked')].map(input => input.value));
+    for (const row of articles) {
+      const label = document.createElement('label');
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.value = row.id;
+      box.checked = selected.has(row.id);
+      label.append(box, row.title + (row.localDraft ? ' · ' + ui('本地草稿') : row.route ? ' · ' + row.route : ''));
+      targets.append(label);
+    }
+    scope.onchange = () => { targets.hidden = scope.value === 'all'; };
     const addTagsIn = document.createElement('input'); addTagsIn.placeholder = ui("新增标签（逗号分隔）");
     const remTagsIn = document.createElement('input'); remTagsIn.placeholder = ui("移除标签（逗号分隔）");
     const renFromIn = document.createElement('input'); renFromIn.placeholder = ui("重命名标签：原名称");
     const renToIn = document.createElement('input'); renToIn.placeholder = ui("重命名标签：新名称");
     const addCatsIn = document.createElement('input'); addCatsIn.placeholder = ui("新增分类（逗号分隔）");
     const remCatsIn = document.createElement('input'); remCatsIn.placeholder = ui("移除分类（逗号分隔）");
-    const runBtn = document.createElement('button'); runBtn.type = 'submit'; runBtn.textContent = ui("执行批量维护");
-    form.append(note, addTagsIn, remTagsIn, renFromIn, renToIn, addCatsIn, remCatsIn, runBtn);
-    form.onsubmit = e => {
-      e.preventDefault();
-      const splitCSV = v => String(v || '').split(/[,，\n]/).map(s => s.trim()).filter(Boolean);
-      const checkedIDs = [...($('replace-targets')?.querySelectorAll('input:checked') || [])].map(i => i.value);
-      dlg.close();
-      void perform(async () => {
-        const res = await api('metadata-batch', {
-          ids: checkedIDs,
-          addTags: splitCSV(addTagsIn.value),
-          removeTags: splitCSV(remTagsIn.value),
-          renameTagFrom: renFromIn.value.trim(),
-          renameTagTo: renToIn.value.trim(),
-          addCategories: splitCSV(addCatsIn.value),
-          removeCategories: splitCSV(remCatsIn.value)
-        });
-        await list();
-        if (article?.id) await openArticle(article.id);
-        notice(ui("已批量更新 ") + (res.updated || 0) + ui(" 篇文章的标签/分类。"));
-      }, ui("正在批量维护标签与分类…"));
+    const runBtn = document.createElement('button');
+    runBtn.type = 'submit';
+    runBtn.textContent = ui('预览修改');
+    const review = document.createElement('section');
+    const message = document.createElement('p');
+    message.setAttribute('role', 'status');
+    for (const input of [addTagsIn, remTagsIn, renFromIn, renToIn, addCatsIn, remCatsIn]) {
+      input.setAttribute('aria-label', input.placeholder);
+    }
+    form.append(note, scope, targets, addTagsIn, remTagsIn, renFromIn, renToIn, addCatsIn, remCatsIn, runBtn);
+    const live = () => dlg.open && session === token && site === currentSiteID;
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (!live() || runBtn.disabled) return;
+      const split = value => value.split(/[,，\n]/u).map(v => v.trim()).filter(Boolean);
+      const ids = targets.hidden ? [] : [...targets.querySelectorAll('input:checked')].map(input => input.value);
+      const count = scope.value === 'selected' ? ids.length : articles.filter(row => !row.localDraft).length;
+      if (!count || count > 200) {
+        message.textContent = ui('请勾选 1 至 200 篇文章。');
+        return;
+      }
+      if (!!renFromIn.value.trim() !== !!renToIn.value.trim()) {
+        message.textContent = ui('重命名时请同时填写原名称和新名称。');
+        return;
+      }
+      const payload = { scope: scope.value, ids, addTags: split(addTagsIn.value), removeTags: split(remTagsIn.value),
+        renameTagFrom: renFromIn.value.trim(), renameTagTo: renToIn.value.trim(),
+        addCategories: split(addCatsIn.value), removeCategories: split(remCatsIn.value) };
+      form.inert = runBtn.disabled = true;
+      message.textContent = ui('正在核对文章…');
+      try {
+        const preview = await api('metadata-batch', { ...payload, preview: true });
+        if (!live()) return;
+        if (!preview.updated) { message.textContent = ui('没有需要修改的文章。'); return; }
+        message.textContent = '';
+        form.hidden = true;
+        const summary = document.createElement('h3');
+        summary.textContent = scope.selectedOptions[0].textContent + ' · ' + preview.updated + ui(' 篇');
+        const changes = document.createElement('div');
+        changes.className = 'metadata-targets';
+        for (const item of preview.items) {
+          const line = document.createElement('p');
+          const values = list => list?.join('、') || '—';
+          line.textContent = [item.title,
+            ui('标签') + '  ' + values(item.beforeTags) + ' → ' + values(item.tags),
+            ui('分类') + '  ' + values(item.beforeCategories) + ' → ' + values(item.categories)].join('\n');
+          changes.append(line);
+        }
+        const back = document.createElement('button'), confirm = document.createElement('button');
+        back.textContent = ui('返回修改');
+        confirm.textContent = ui('确认批量修改');
+        confirm.className = 'primary';
+        back.onclick = () => { form.hidden = false; review.replaceChildren(); message.textContent = ''; runBtn.focus(); };
+        confirm.onclick = async () => {
+          if (!live() || confirm.disabled) return;
+          back.disabled = confirm.disabled = true;
+          try {
+            const result = await api('metadata-batch', { ...payload, expected: preview.digest, confirmed: true });
+            if (session !== token || site !== currentSiteID) return;
+            dlg.close();
+            queueDraftRefresh();
+            notice(ui("已批量更新 ") + result.updated + ui(" 篇文章的标签/分类。"));
+          } catch (error) {
+            message.textContent = error.status === 409 ? ui('文章已变化，请返回重新预览。') : error.message;
+            back.disabled = false;
+          }
+        };
+        review.replaceChildren(summary, changes, back, confirm);
+        back.focus();
+      } catch (error) { message.textContent = error.message; }
+      finally { form.inert = runBtn.disabled = false; }
     };
-    dlg.append(form);
+    dlg.append(form, review, message);
     dlg.showModal();
   }
 
@@ -3405,6 +4736,11 @@
     const twCheck = document.createElement('input');
     twCheck.type = 'checkbox';
     twLabel.append(twCheck, document.createTextNode(' ' + ui("打字机模式（光标居中滚动）")));
+    const webpLabel = document.createElement('label');
+    webpLabel.className = 'inline-check';
+    const webpCheck = document.createElement('input');
+    webpCheck.type = 'checkbox';
+    webpLabel.append(webpCheck, document.createTextNode(' ' + ui("上传图片自动转为 WebP（需宿主机支持）")));
     const goalIn = document.createElement('input');
     goalIn.type = 'number'; goalIn.min = '0'; goalIn.step = '100';
     goalIn.placeholder = ui("当前文章字数目标（0 为关闭）");
@@ -3413,24 +4749,33 @@
       fontSel.value = localStorage.getItem('repopress.editorFont') || 'sans';
       widthSel.value = localStorage.getItem('repopress.editorWidth') || 'standard';
       twCheck.checked = localStorage.getItem('repopress.typewriter') === '1';
-      if (article?.id) goalIn.value = localStorage.getItem('repopress.wordGoal.' + article.id) || '';
+      webpCheck.checked = localStorage.getItem('repopress.autoWebP') === '1';
+      if (article?.id) {
+        goalIn.value = String(article.wordGoal || localStorage.getItem('repopress.wordGoal.' + article.id) || '');
+      }
     } catch {}
     const saveBtn = document.createElement('button');
     saveBtn.type = 'submit'; saveBtn.textContent = ui("应用设置");
-    form.append(themeSel, fontSel, widthSel, twLabel, goalIn, saveBtn);
+    form.append(themeSel, fontSel, widthSel, twLabel, webpLabel, goalIn, saveBtn);
     form.onsubmit = e => {
       e.preventDefault();
+      let newGoal = 0;
       try {
         localStorage.setItem('repopress.editorTheme', themeSel.value);
         localStorage.setItem('repopress.editorFont', fontSel.value);
         localStorage.setItem('repopress.editorWidth', widthSel.value);
         localStorage.setItem('repopress.typewriter', twCheck.checked ? '1' : '0');
+        localStorage.setItem('repopress.autoWebP', webpCheck.checked ? '1' : '0');
         if (article?.id) {
-          const g = Math.max(0, Math.floor(Number(goalIn.value) || 0));
-          if (g > 0) localStorage.setItem('repopress.wordGoal.' + article.id, String(g));
+          newGoal = Math.max(0, Math.floor(Number(goalIn.value) || 0));
+          article.wordGoal = newGoal;
+          if (newGoal > 0) localStorage.setItem('repopress.wordGoal.' + article.id, String(newGoal));
           else localStorage.removeItem('repopress.wordGoal.' + article.id);
         }
       } catch {}
+      if (workbenchIsLinux && !workbenchSourceOnly && article?.id && token) {
+        void api('word-goal', { id: article.id, wordGoal: newGoal }).catch(() => {});
+      }
       applyEditorComfort();
       measuredBody = undefined;
       renderStatistics();
@@ -3441,9 +4786,147 @@
     dlg.showModal();
   }
 
+  async function copyRichTextFormat(preset) {
+    if (!article || workbenchSourceOnly) return;
+    await perform(async () => {
+      const snap = snapshot();
+      const res = await api('export-richtext', {
+        title: snap.title || article.title || '',
+        body: snap.body || '',
+        preset
+      });
+      const html = res?.html || '';
+      const plain = res?.plainText || snap.body || '';
+      let copied = false;
+      if (navigator.clipboard?.write && typeof ClipboardItem === 'function') {
+        try {
+          await navigator.clipboard.write([new ClipboardItem({
+            'text/html': new Blob([html], { type: 'text/html' }),
+            'text/plain': new Blob([plain], { type: 'text/plain' })
+          })]);
+          copied = true;
+        } catch {}
+      }
+      if (!copied && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(html);
+        copied = true;
+      }
+      const label = preset === 'zhihu' ? ui("知乎富文本") : ui("公众号富文本");
+      const extra = preset === 'wechat' && res?.externalLinksCount
+        ? ui("（已转换 ") + res.externalLinksCount + ui(" 条外链为文末参考链接）")
+        : '';
+      notice(copied ? (ui("已复制") + label + extra + '。') : ui("无法写入剪贴板。"));
+    }, ui("正在生成富文本…"));
+  }
+
+  function openSlugRedirectDialog() {
+    if (!article || workbenchSourceOnly || currentIsLocalDraft) {
+      notice(ui("仅站点文章支持网址别名改名联动。"));
+      return;
+    }
+    if (changed()) {
+      notice(ui("请先保存当前文章，再执行网址别名改名与引用联动。"));
+      return;
+    }
+    const dlg = createWritingModal('slug-redirect-dialog', ui("网址别名改名与内链联动"));
+    const bodyBox = document.createElement('div');
+    bodyBox.className = 'writing-tool-body';
+    const slugLabel = document.createElement('label');
+    slugLabel.textContent = ui("新网址别名（Slug）");
+    const slugIn = document.createElement('input');
+    slugIn.value = $('edit-slug').value || article.slug || '';
+    slugIn.autocapitalize = 'off';
+    slugLabel.append(slugIn);
+    const previewBtn = document.createElement('button');
+    previewBtn.type = 'button';
+    previewBtn.textContent = ui("检查改名影响");
+    const resultBox = document.createElement('div');
+    resultBox.className = 'writing-tool-body';
+
+    const runPreview = async () => {
+      resultBox.replaceChildren();
+      const targetSlug = slugIn.value.trim();
+      const impact = await api('slug-impact', { id: article.id, slug: targetSlug });
+      const routeP = document.createElement('p');
+      routeP.textContent = ui("路径变化：") + impact.oldRoute + ' → ' + impact.newRoute;
+      resultBox.append(routeP);
+      if (impact.unchanged) {
+        const sameP = document.createElement('p');
+        sameP.className = 'muted';
+        sameP.textContent = ui("新旧访问路径相同，无需重定向或更新引用。");
+        resultBox.append(sameP);
+        return;
+      }
+      const aliasLabel = document.createElement('label');
+      aliasLabel.className = 'inline-check';
+      const aliasCheck = document.createElement('input');
+      aliasCheck.type = 'checkbox';
+      aliasCheck.checked = true;
+      aliasLabel.append(aliasCheck, document.createTextNode(' ' + ui("在 Front Matter 自动写入旧路径 aliases 重定向")));
+      resultBox.append(aliasLabel);
+
+      const refChecks = [];
+      if (impact.impactedArticles.length) {
+        const h = document.createElement('p');
+        h.textContent = ui("检测到以下 ") + impact.impactedArticles.length + ui(" 篇文章引用了旧路径（勾选自动更新）：");
+        const ul = document.createElement('ul');
+        ul.className = 'writing-tool-list';
+        for (const item of impact.impactedArticles) {
+          const li = document.createElement('li');
+          li.className = 'writing-tool-row';
+          const lb = document.createElement('label');
+          lb.className = 'inline-check';
+          const cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.checked = true;
+          cb.value = item.id;
+          refChecks.push(cb);
+          lb.append(cb, document.createTextNode(' ' + item.title + ' (' + item.matchCount + ui(" 处引用") + ')'));
+          li.append(lb);
+          ul.append(li);
+        }
+        resultBox.append(h, ul);
+      } else {
+        const noneP = document.createElement('p');
+        noneP.className = 'muted';
+        noneP.textContent = ui("未发现其他文章引用旧路径。");
+        resultBox.append(noneP);
+      }
+
+      const applyBtn = document.createElement('button');
+      applyBtn.type = 'button';
+      applyBtn.className = 'primary';
+      applyBtn.textContent = ui("确认改名并同步引用");
+      applyBtn.onclick = () => perform(async () => {
+        const updateArticleIDs = refChecks.filter(c => c.checked).map(c => c.value);
+        const applied = await api('slug-apply', {
+          id: article.id,
+          version: article.version,
+          slug: targetSlug,
+          addAlias: aliasCheck.checked,
+          updateArticleIDs,
+          confirmed: true
+        });
+        dlg.close();
+        showArticle(validateDoc(applied.article, article.id), null);
+        await list();
+        notice(ui("已完成改名") + (applied.aliasAdded ? ui("并写入重定向别名") : '') + (applied.updatedReferences?.length ? (ui("，联动更新 ") + applied.updatedReferences.length + ui(" 篇文章引用")) : '') + '。');
+      }, ui("正在应用改名与引用更新…"));
+      resultBox.append(applyBtn);
+    };
+
+    previewBtn.onclick = () => perform(runPreview, ui("正在扫描全站引用…"));
+    bodyBox.append(slugLabel, previewBtn, resultBox);
+    dlg.append(bodyBox);
+    dlg.showModal();
+    slugIn.focus();
+  }
+
   if (workbenchIsLinux && !workbenchSourceOnly && $('version-panel') && !$('writing-tools-panel')) {
     const details = document.createElement('details');
     details.id = 'writing-tools-panel';
+    details.dataset.section = 'tools';
+    rememberInspectorSection(details);
     details.className = 'inspector-section';
     const summary = document.createElement('summary');
     summary.textContent = ui("写作增强工具");
@@ -3453,6 +4936,9 @@
       [ui("中英文排版"), runFormatTypography],
       [ui("文档诊断"), openDiagnosticsDialog],
       [ui("双向链接"), openBacklinksDialog],
+      [ui("复制公众号格式"), () => copyRichTextFormat('wechat')],
+      [ui("复制知乎格式"), () => copyRichTextFormat('zhihu')],
+      [ui("网址别名改名"), openSlugRedirectDialog],
       [ui("导出 HTML"), () => exportArticleHTML(false)],
       [ui("打印 / PDF"), () => exportArticleHTML(true)],
       [ui("模板与片段"), openTemplatesDialog],
@@ -3469,6 +4955,92 @@
     details.append(summary, grid);
     $('version-panel').after(details);
   }
+  function renderPartialRestoreControls(result, snapshotID) {
+    let box = $('version-partial-box');
+    if (!workbenchIsLinux || workbenchSourceOnly) {
+      if (box) box.remove();
+      return;
+    }
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'version-partial-box';
+      box.className = 'version-partial-box';
+      $('version-diff').after(box);
+    }
+    const changes = Array.isArray(result.fieldChanges)
+      ? result.fieldChanges
+      : (Array.isArray(result.changes) ? result.changes.filter(c => c.key) : []);
+    const hunks = Array.isArray(result.hunks) ? result.hunks : [];
+    if (!changes.length && !hunks.length) {
+      box.replaceChildren();
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    const details = document.createElement('details');
+    details.className = 'version-partial-details';
+    const summary = document.createElement('summary');
+    summary.textContent = ui("局部恢复（按字段或正文段落选择）");
+    details.append(summary);
+
+    const listWrap = document.createElement('div');
+    listWrap.className = 'version-partial-list';
+    const fieldChecks = [];
+    for (const ch of changes) {
+      const lb = document.createElement('label');
+      lb.className = 'inline-check version-partial-item';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.dataset.fieldKey = ch.key;
+      fieldChecks.push(cb);
+      lb.append(cb, document.createTextNode(' ' + ui("元数据：") + ch.label));
+      listWrap.append(lb);
+    }
+    const hunkChecks = [];
+    for (const h of hunks) {
+      const lb = document.createElement('label');
+      lb.className = 'inline-check version-partial-item';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.dataset.hunkIndex = String(h.index);
+      hunkChecks.push(cb);
+      const previewText = (h.restoredLines[0] || h.currentLines[0] || '').slice(0, 48);
+      lb.append(cb, document.createTextNode(' ' + ui("正文变更 #") + (h.index + 1) + ' (L' + (h.currentStart + 1) + ')：' + previewText));
+      listWrap.append(lb);
+    }
+
+    const applyPartialBtn = document.createElement('button');
+    applyPartialBtn.type = 'button';
+    applyPartialBtn.textContent = ui("仅恢复所选项");
+    applyPartialBtn.onclick = () => perform(async () => {
+      if (!article || composing || changed() || conflict) return;
+      const restoreFields = fieldChecks.filter(cb => cb.checked).map(cb => cb.dataset.fieldKey);
+      const bodyHunkIndices = hunkChecks.filter(cb => cb.checked).map(cb => Number(cb.dataset.hunkIndex));
+      if (!restoreFields.length && !bodyHunkIndices.length) {
+        notice(ui("请至少勾选一项要恢复的字段或正文变更。"));
+        return;
+      }
+      if (!window.confirm(ui("仅恢复所选的字段与正文段落？当前版本将先保存为快照。"))) return;
+      const before = snapshot(), session = token, site = currentSiteID;
+      const restored = await api('version-partial-restore', {
+        id: before.id,
+        version: before.version,
+        snapshot: snapshotID,
+        localDraft: currentIsLocalDraft,
+        restoreFields,
+        bodyMode: bodyHunkIndices.length ? (bodyHunkIndices.length === hunks.length ? 'all' : 'selected') : 'none',
+        bodyHunkIndices
+      });
+      if (session !== token || site !== currentSiteID || article?.id !== before.id) return;
+      queueDraftRefresh();
+      showArticle(validateDoc(restored, before.id), null);
+      notice(ui("已按所选项完成局部恢复。"));
+    }, ui("正在局部恢复…"));
+
+    details.append(listWrap, applyPartialBtn);
+    box.replaceChildren(details);
+  }
+
   async function compareVersion() {
     const id = article.id, version = article.version, snapshot = $('version-list').value;
     delete $('version-diff').dataset.snapshot;
@@ -3476,27 +5048,50 @@
     const result = await api('version-diff', {id, version, snapshot, localDraft:currentIsLocalDraft});
     if (article?.id !== id || article.version !== version || $('version-list').value !== snapshot) return;
     $('version-diff').dataset.snapshot = snapshot;
-    // The API describes changes since the snapshot. Show the effect of replacing today's text.
-    const marks = {added: '− ', removed: '+ ', unchanged: '  '};
-    $('version-diff').textContent = [ui("替换后") + " · " + ui("新增 ") + result.removed + ui(" 行，删除 ") + result.added + ui(" 行"),
-      ...result.fields.map(field => ui("已修改 · ") + field),
-      ...result.lines.map(line => line.kind === 'skipped' ? '… ' + line.text + ui(" 行 …") : marks[line.kind] + line.text)].join('\n');
+    $('version-diff').textContent = Recovery.restorePreview(result, ui);
+    renderPartialRestoreControls(result, snapshot);
   }
   $('load-versions').addEventListener('click', () => perform(async () => {
-    const result = await api('versions', {id: article.id, version: article.version, localDraft: currentIsLocalDraft});
+    const { id, version } = article, session = token, site = currentSiteID;
+    delete $('version-diff').dataset.snapshot;
+    const result = await api('versions', {id, version, localDraft: currentIsLocalDraft});
+    if (session !== token || site !== currentSiteID || article?.id !== id || article.version !== version) return;
     $('version-list').replaceChildren(...result.versions.map(v => new Option(new Date(v.at).toLocaleString(document.documentElement.lang) + ' · ' + v.reason, v.id)));
     $('restore-version').hidden = $('version-list').hidden = !result.versions.length;
     if (result.versions.length) await compareVersion();
     else $('version-diff').textContent = ui("这篇文章还没有历史版本。");
   }, ui("正在读取版本…")));
   $('restore-version').onclick = () => perform(async () => {
-    if (!window.confirm(ui("恢复所选版本？当前内容将先保存为快照。"))) return;
-    const result = await api('version-restore',{id:article.id,version:article.version,snapshot:$('version-list').value,localDraft:currentIsLocalDraft});
-    showArticle(validateDoc(result,article.id),null);
+    if (!article || composing || changed() || conflict || !window.confirm(ui("恢复所选版本？当前内容将先保存为快照。"))) return;
+    const before = snapshot(), session = token, site = currentSiteID;
+    const result = await api('version-restore', { id: before.id, version: before.version,
+      snapshot: $('version-list').value, localDraft: currentIsLocalDraft });
+    if (session !== token || site !== currentSiteID || article?.id !== before.id) return;
+    queueDraftRefresh();
+    if (composing || article.version !== before.version || !editorStillMatches(before)) {
+      reviewBeforeSave = true;
+      clearTimeout(autosaveTimer);
+      stash();
+      notice(ui('版本已恢复，刚输入的内容已保留。请对比后再保存。'));
+      return;
+    }
+    showArticle(validateDoc(result, before.id), null);
     notice(ui("已恢复所选版本。"));
   });
   $('version-list').addEventListener('change', () => perform(compareVersion, ui("正在对比版本…")));
-  $('site-draft').addEventListener('change', editorChanged);
+  $('site-draft').addEventListener('change', () => {
+    editorChanged();
+    if (workbenchIsLinux && !workbenchSourceOnly && article && !currentIsLocalDraft && article.siteDraft === false && $('site-draft').checked && token) {
+      const docID = article.id;
+      void api('unpublish-impact', { id: docID }).then(impact => {
+        if (article?.id !== docID || !$('site-draft').checked) return;
+        if (impact?.affectedCount > 0) {
+          const names = impact.incoming.slice(0, 4).map(item => '「' + item.title + '」').join('、');
+          notice(ui('提醒：站内有 ') + impact.affectedCount + ui(' 篇文章引用了本文（') + names + (impact.affectedCount > 4 ? ui(' 等') : '') + ui('），改为草稿可能影响内链。'));
+        }
+      }).catch(() => {});
+    }
+  });
   $('body').addEventListener('compositionstart', () => {
     beforeSelection = bodySelection();
     composing = true;
@@ -3511,6 +5106,7 @@
   });
   $('save').addEventListener('click', () => perform(save, ui("正在保存到 Mac…")));
   document.addEventListener('keydown', event => {
+    if (event.defaultPrevented || event.isComposing || composing || document.querySelector('dialog[open]')) return;
     if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'k' && token) {
       event.preventDefault();
       if (!search.isOpen() && !document.querySelector('dialog[open]')) search.openSearch('workspace');
@@ -3583,6 +5179,18 @@
       if (!event.isComposing && !$('save').disabled) $('save').click();
     }
   });
+  $('preview-merge').addEventListener('click', async () => {
+    if (!conflict || !conflictBase || $('preview-merge').disabled) return;
+    const latest = conflict, base = conflictBase, before = snapshot();
+    const merged = await recovery.previewMerge(base, before, latest);
+    if (!merged || !token || conflict !== latest || conflictBase !== base) return;
+    if (!editorStillMatches(before) || $('preview-merge').disabled) {
+      notice(ui("编辑内容已变化，请重新预览合并。"));
+      return;
+    }
+    showArticle(latest, { ...merged, sourceCheckpoint, recoveredForManualSave: true, mergedForManualSave: true });
+    notice(ui("合并结果已载入，请核对后手动保存。"));
+  });
   $('merge').addEventListener('click', () => {
     if (!conflict) return;
     const latest = conflict;
@@ -3598,9 +5206,9 @@
   });
   $('upload').addEventListener('click', () => $('image-file').click());
   $('image-file').addEventListener('change', () => {
-    const file = $('image-file').files[0];
+    const files = [...($('image-file').files || [])];
     $('image-file').value = '';
-    if (file) void uploadInlineImage(file);
+    if (files.length) void uploadInlineImages(files);
   });
   let previewReturn;
   function rememberPreviewPosition() {
@@ -3623,6 +5231,7 @@
     field.scrollTop = pos.editorTop;
   }
   $('preview').addEventListener('click', () => {
+    if (comparedID) { resetComparison(); syncSplitPreviewUI(); }
     const closing = writing.live, wasSplit = $('workspace').classList.contains('split-editing');
     if (!closing) rememberPreviewPosition();
     writing.togglePreview();
@@ -3638,7 +5247,7 @@
     if ($('workspace').classList.contains('split-editing')) renderInspector();
   }).observe($('editor'));
   splitViewport.addEventListener('change', applySplitPreviewState);
-  matchMedia('(min-width:900px)').addEventListener('change', syncSplitPreviewUI);
+  matchMedia('(min-width:900px)').addEventListener('change', () => syncSplitPreviewUI());
   $('site-preview').addEventListener('click', () => perform(previewSite, ui("正在 Mac 上生成站点实景…")));
   $('close-preview').addEventListener('click', () => {
     const wasSplit = $('workspace').classList.contains('split-editing');
@@ -3707,9 +5316,52 @@
     btn?.setAttribute('aria-expanded', 'false');
   });
 
+  let hiddenAt = 0;
+
+  function sameBaselineDocument(a, b) {
+    if (!a || !b) return false;
+    if (a.version !== b.version) return false;
+    const fields = Array.isArray(Recovery.COPY_FIELDS) ? Recovery.COPY_FIELDS : ['body', 'title', 'summary', 'slug', 'tags', 'categories', 'authors', 'date', 'cover', 'siteDraft', 'private'];
+    for (const key of fields) {
+      const av = a[key] ?? '';
+      const bv = b[key] ?? '';
+      if (Array.isArray(av) || Array.isArray(bv)) {
+        if (JSON.stringify(av) !== JSON.stringify(bv)) return false;
+      } else if (av !== bv) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  async function tryResumeAfterTransientOffline() {
+    if (!reviewBeforeSave || !article || !token || !areas.writing || conflict || recoveredForManualSave || mergedForManualSave) {
+      return false;
+    }
+    const base = article;
+    const session = token;
+    const site = currentSiteID;
+    const allowLocal = Boolean(currentIsLocalDraft);
+    const serverDoc = validateDoc(await api('open', allowLocal ? { id: base.id, localDraft: true } : { id: base.id }), base.id);
+    if (session !== token || site !== currentSiteID || article !== base) return true;
+    if (sameBaselineDocument(serverDoc, base)) {
+      reviewBeforeSave = false;
+      stash();
+      renderControls();
+      notice(ui("网络已恢复，可继续保存。"));
+      if ($('autosave-mac').checked && changed()) scheduleAutosave();
+      return true;
+    }
+    return false;
+  }
+
   async function returnedToPage() {
     if (document.visibilityState !== 'visible' || !token || checkingAreas || busy || composing) return;
+    const wasHiddenMs = hiddenAt ? Date.now() - hiddenAt : 0;
+    hiddenAt = 0;
     if (!transport.isSSEActive()) startSSE();
+    else if (wasHiddenMs >= 15000) transport.reconnectSSEIfStale(15000);
+    else transport.reconnectSSEIfStale(35000);
     if (initialWorkspacePending) {
       await openInitialWorkspace();
       return;
@@ -3727,20 +5379,41 @@
     }
     await refreshOnReturn();
   }
+  $('offline-copies').onclick = () => {
+    if (!article) return;
+    if (online && navigator.onLine) return $('find-copies').click();
+    // The last opened version is available even if the server cannot be reached.
+    const dialog = createWritingModal('offline-review', ui('离线副本'));
+    const saved = document.createElement('pre'), local = document.createElement('pre');
+    const copy = snapshot();
+    UI.renderCopyComparison(saved, local, article, copy, Recovery.COPY_FIELDS, ui, Core.diffLineWindow);
+    const download = document.createElement('button');
+    download.textContent = ui('仅导出正文');
+    download.onclick = () => downloadMarkdown(copy.body, (copy.title || article.title || 'article') + '.md');
+    dialog.append(ui('已保存版本'), saved, ui('离线副本'), local, download);
+    dialog.showModal();
+  };
   $('review-copy').onclick = () => perform(() => openArticle(article.id,true));
   window.addEventListener('offline', markOffline);
   window.addEventListener('online', () => {
     renderControls();
+    if (token) {
+      transport.reconnectSSEIfStale(5000);
+      void flushOfflineCaptureQueue();
+    }
     if (reviewBeforeSave && article && token && areas.writing && !document.querySelector('dialog[open]')) {
-      void perform(() => openArticle(article.id,true));
+      void perform(async () => {
+        const autoResumed = await tryResumeAfterTransientOffline();
+        if (!autoResumed) await openArticle(article.id, true);
+      });
     } else void returnedToPage();
   });
-  window.addEventListener('pagehide', () => { stash(); stopSSE(); });
+  window.addEventListener('pagehide', () => { hiddenAt = Date.now(); stash(); stopSSE(); });
   window.addEventListener('pageshow', event => {
     if (event.persisted) void returnedToPage();
   });
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') stash();
+    if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); stash(); }
     else void returnedToPage();
   });
   window.addEventListener('focus', () => { void returnedToPage(); });
@@ -3803,6 +5476,12 @@
     toggleSplitPreview,
     recordTask,
     openDraftById: id => perform(() => openArticle(id)),
+    refreshDrafts: async (updatedIDs = []) => {
+      await list();
+      if (article && !changed() && Array.isArray(updatedIDs) && updatedIDs.includes(article.id)) {
+        await openArticle(article.id);
+      }
+    },
     applyAIProposal(proposal) {
       if (!article || !proposal) return false;
       const bodyEl = $('body');

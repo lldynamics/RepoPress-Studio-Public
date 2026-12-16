@@ -272,6 +272,105 @@ final class WorkbenchThumbnailViewTests: XCTestCase {
     XCTAssertEqual(maximumActive, 1)
   }
 
+  func testOversizedThumbnailIsDeliveredWithoutEvictingTheWorkingSet() async throws {
+    let small = try makeDecodedImage()
+    let large = try makeDecodedImage(width: 128, height: 128)
+    let budget = small.value.bytesPerRow * small.value.height
+    let sequence = ThumbnailResultSequence(results: [.image(small), .image(large)])
+    let cache = WorkbenchThumbnailCache(
+      maximumCachedBytes: budget, decoder: { _ in await sequence.nextResult() })
+    let first = request(named: "working-set")
+    _ = await cache.image(for: first)
+    let oversized = await cache.image(for: request(named: "too-large"))
+    let refreshed = await cache.image(for: first)
+    let count = await cache.cachedEntryCount
+    let bytes = await cache.cachedByteCount
+    let calls = await sequence.callCount
+    XCTAssertEqual(oversized?.value.width, 128)
+    XCTAssertEqual(refreshed?.value.width, small.value.width)
+    XCTAssertEqual(count, 1)
+    XCTAssertEqual(bytes, budget)
+    XCTAssertEqual(calls, 2)
+  }
+
+  func testThumbnailReplacementReleasesAllOlderSizesAndRejectsLateDecode() async throws {
+    let url = FileManager.default.temporaryDirectory
+      .appendingPathComponent("thumbnail-replacement-\(UUID()).png")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try Data([1]).write(to: url, options: .atomic)
+    let image = try makeDecodedImage()
+    let oldImage = try makeDecodedImage(width: 16)
+    let suspended = SuspendedThumbnailDecoder()
+    let cache = WorkbenchThumbnailCache { request in
+      if request.maxPixelSize == 256 { return await suspended.decode(request) }
+      return image
+    }
+    func thumbnail(_ size: Int) -> WorkbenchThumbnailRequest {
+      WorkbenchThumbnailRequest(fileURL: url, maxPixelSize: size, displayScale: 1)
+    }
+    _ = await cache.image(for: thumbnail(64))
+    _ = await cache.image(for: thumbnail(128))
+    let warmed = await cache.cachedEntryCount
+    XCTAssertEqual(warmed, 2)
+    let oldRequest = thumbnail(256)
+    let oldTask = Task { await cache.image(for: oldRequest) }
+    defer { oldTask.cancel() }
+    let didStart = await waitUntil { await suspended.startedCount == 1 }
+    XCTAssertTrue(didStart)
+    guard didStart else { return }
+    try Data([1, 2, 3]).write(to: url, options: .atomic)
+    let current = await cache.image(for: thumbnail(64))
+    await suspended.release(oldRequest, with: oldImage)
+    let stale = await oldTask.value
+    let count = await cache.cachedEntryCount
+    let bytes = await cache.cachedByteCount
+    XCTAssertNotNil(current)
+    XCTAssertNil(stale)
+    XCTAssertEqual(count, 1)
+    XCTAssertEqual(bytes, image.value.bytesPerRow * image.value.height)
+  }
+
+  func testFailedReplacementRemovesOnlyItsVariantsAndPreservesOtherFilesRecency() async throws {
+    let url = FileManager.default.temporaryDirectory
+      .appendingPathComponent("thumbnail-failed-replacement-\(UUID()).png")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try Data([1]).write(to: url, options: .atomic)
+    let image = try makeDecodedImage()
+    let decoder = CountingThumbnailDecoder(image: image)
+    let cache = WorkbenchThumbnailCache(maximumCachedEntries: 4) { request in
+      guard request.maxPixelSize != 512 else { return nil }
+      return await decoder.decode(request)
+    }
+    func variant(_ size: Int) -> WorkbenchThumbnailRequest {
+      WorkbenchThumbnailRequest(fileURL: url, maxPixelSize: size, displayScale: 1)
+    }
+    let first = request(named: "unrelated-first")
+    let second = request(named: "unrelated-second")
+    for item in [first, variant(64), second, variant(128)] {
+      _ = await cache.image(for: item)
+    }
+    try Data([2, 3]).write(to: url, options: .atomic)
+    let failed = await cache.image(for: variant(512))
+    let count = await cache.cachedEntryCount
+    let bytes = await cache.cachedByteCount
+    XCTAssertNil(failed)
+    XCTAssertEqual(count, 2)
+    XCTAssertEqual(bytes, 2 * image.value.bytesPerRow * image.value.height)
+
+    _ = await cache.image(for: first)
+    for index in 0..<3 {
+      _ = await cache.image(for: request(named: "fill-\(index)"))
+    }
+    _ = await cache.image(for: first)
+    _ = await cache.image(for: second)
+    let firstCalls = await decoder.callCount(for: first)
+    let secondCalls = await decoder.callCount(for: second)
+    let finalCount = await cache.cachedEntryCount
+    XCTAssertEqual(firstCalls, 1)
+    XCTAssertEqual(secondCalls, 2)
+    XCTAssertEqual(finalCount, 4)
+  }
+
   func testCacheEvictsLeastRecentlyUsedEntriesByDecodedByteCost() async throws {
     let image = try makeDecodedImage(width: 8, height: 4, bytesPerRow: 64)
     let byteCost = image.value.bytesPerRow * image.value.height

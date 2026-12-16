@@ -3,97 +3,6 @@ import Foundation
 import OSLog
 import PublishingMarkdownCore
 
-private struct MarkdownSyntaxSnapshotMergeResult: Sendable {
-  let snapshot: MarkdownSyntaxHighlightSnapshot
-  let runIndex: MarkdownSyntaxHighlightRunIndex
-}
-
-private enum MarkdownSyntaxSnapshotMerger {
-  static func merge(
-    current: MarkdownSyntaxHighlightSnapshot,
-    previous: MarkdownSyntaxHighlightSnapshot?,
-    previousText: String?,
-    replacedRange: NSRange?,
-    currentText: String
-  ) -> MarkdownSyntaxSnapshotMergeResult {
-    guard let previous,
-      let previousText,
-      let replacedRange,
-      contains(replacedRange, in: previous.range)
-    else {
-      return MarkdownSyntaxSnapshotMergeResult(
-        snapshot: current,
-        runIndex: MarkdownSyntaxHighlightRunIndex(runs: current.runs)
-      )
-    }
-
-    let previousLength = (previousText as NSString).length
-    let currentLength = (currentText as NSString).length
-    guard contains(replacedRange, in: NSRange(location: 0, length: previousLength)) else {
-      return MarkdownSyntaxSnapshotMergeResult(
-        snapshot: current,
-        runIndex: MarkdownSyntaxHighlightRunIndex(runs: current.runs)
-      )
-    }
-    let insertedLength = currentLength - (previousLength - replacedRange.length)
-    guard insertedLength >= 0 else {
-      return MarkdownSyntaxSnapshotMergeResult(
-        snapshot: current,
-        runIndex: MarkdownSyntaxHighlightRunIndex(runs: current.runs)
-      )
-    }
-    let delta = insertedLength - replacedRange.length
-    let oldEditEnd = NSMaxRange(replacedRange)
-
-    let retainedRuns = previous.runs.compactMap { run -> MarkdownSyntaxHighlightRun? in
-      let transformedRange: NSRange
-      if NSMaxRange(run.range) <= replacedRange.location {
-        transformedRange = run.range
-      } else if run.range.location >= oldEditEnd {
-        transformedRange = NSRange(
-          location: run.range.location + delta,
-          length: run.range.length
-        )
-      } else {
-        return nil
-      }
-      guard transformedRange.location >= 0,
-        NSMaxRange(transformedRange) <= currentLength,
-        NSIntersectionRange(transformedRange, current.range).length == 0
-      else {
-        return nil
-      }
-      return MarkdownSyntaxHighlightRun(style: run.style, range: transformedRange)
-    }
-
-    let transformedPreviousRange = NSRange(
-      location: min(previous.range.location, currentLength),
-      length: min(
-        currentLength - min(previous.range.location, currentLength),
-        max(0, previous.range.length + delta)
-      )
-    )
-    let mergedRange = NSUnionRange(transformedPreviousRange, current.range)
-    let mergedRuns = (retainedRuns + current.runs).sorted { lhs, rhs in
-      if lhs.range.location == rhs.range.location {
-        return lhs.range.length < rhs.range.length
-      }
-      return lhs.range.location < rhs.range.location
-    }
-    return MarkdownSyntaxSnapshotMergeResult(
-      snapshot: MarkdownSyntaxHighlightSnapshot(range: mergedRange, runs: mergedRuns),
-      runIndex: MarkdownSyntaxHighlightRunIndex(locationSortedRuns: mergedRuns)
-    )
-  }
-
-  private static func contains(_ inner: NSRange, in outer: NSRange) -> Bool {
-    inner.location != NSNotFound
-      && outer.location != NSNotFound
-      && inner.location >= outer.location
-      && NSMaxRange(inner) <= NSMaxRange(outer)
-  }
-}
-
 enum MarkdownSyntaxSelectionInvalidationPlan {
   static func ranges(
     in text: String,
@@ -207,6 +116,7 @@ extension MacMarkdownTextView.Coordinator {
     if let textView {
       removePaintedSyntaxAttributes(in: textView)
     }
+    syntaxPreviewBase = nil
     syntaxParsedSnapshotCache = nil
     syntaxParsedRunIndex = nil
     syntaxParsedDocumentRevision = nil
@@ -285,8 +195,8 @@ extension MacMarkdownTextView.Coordinator {
   ) -> Bool {
     guard let edit,
       syntaxPaintedDocumentRevision == previousRevision,
-      let parsedSnapshot = syntaxParsedSnapshotCache,
-      let parsedRevision = syntaxParsedDocumentRevision
+      let parsedSnapshot = syntaxPreviewBase ?? syntaxParsedSnapshotCache,
+      let parsedRevision = syntaxMergeBaseRevision
     else {
       discardPaintedSyntaxStateAfterEdit(currentText: currentText, in: textView)
       return false
@@ -381,7 +291,7 @@ extension MacMarkdownTextView.Coordinator {
     pendingSyntaxHighlightPlan = requestedPlan
     syntaxCodeBlockRanges = requestedPlan.codeBlockRanges
 
-    if syntaxParsedDocumentRevision == requestedRevision,
+    if syntaxPreviewBase == nil, syntaxParsedDocumentRevision == requestedRevision,
       let cachedSnapshot = syntaxParsedSnapshotCache,
       Self.contains(requestedPlan.range, in: cachedSnapshot.range)
     {
@@ -394,117 +304,86 @@ extension MacMarkdownTextView.Coordinator {
       return
     }
 
-    let syntaxHighlightParser = self.syntaxHighlightParser
-    let bodyUTF16Offset = self.bodyUTF16Offset
-    let accumulatedEdit = pendingSyntaxParserEdit
-    let canMergePreviousSnapshot =
-      accumulatedEdit?.baseRevision
-      == syntaxParsedDocumentRevision
-    let previousSnapshot = canMergePreviousSnapshot ? syntaxParsedSnapshotCache : nil
-    let previousText = previousSnapshot == nil ? nil : accumulatedEdit?.baseText
-    let replacedRange = previousSnapshot == nil ? nil : accumulatedEdit?.replacedRange
-    let parserEdit = accumulatedEdit?.parserEdit
+    let edit = pendingSyntaxParserEdit?.parserEdit
+    let request = MarkdownSyntaxHighlightRequest(
+      parser: syntaxHighlightParser, text: text, revision: requestedRevision,
+      bodyUTF16Offset: bodyUTF16Offset, plan: requestedPlan, edit: edit,
+      previousSnapshot: edit?.previousRevision == syntaxMergeBaseRevision
+        ? syntaxPreviewBase ?? syntaxParsedSnapshotCache : nil
+    )
+    let isPreview = request.canPreview(beforeUpdatingTreeAt: syntaxTreeDocumentRevision)
     let synchronizesTree =
-      parserEdit != nil
-      || syntaxTreeDocumentRevision == nil
-      || requestedPlan.codeBlockRanges == nil
-      || requestedPlan.requiresCodeBlockResynchronization
+      edit != nil || syntaxTreeDocumentRevision == nil || syntaxPreviewBase != nil
+      || requestedPlan.codeBlockRanges == nil || requestedPlan.requiresCodeBlockResynchronization
     if synchronizesTree {
       syntaxTreeSynchronizationDebouncer.cancel()
     } else if syntaxTreeDocumentRevision != requestedRevision {
       scheduleMarkdownSyntaxTreeSynchronization(
-        text: text,
-        revision: requestedRevision,
-        edit: parserEdit
-      )
+        text: text, revision: requestedRevision, edit: edit)
     }
-    let delay = MarkdownSyntaxHighlightSchedulingPolicy.delay(
-      for: requestedPlan,
-      documentUTF16Length: (text as NSString).length
-    )
     syntaxHighlightDebouncer.schedule(
-      delay: delay,
-      operation: { [text] () async -> MarkdownSyntaxHighlightComputation? in
-        let resolvedPlan = MarkdownSyntaxHighlightRangeService.resolvingCodeBlockRanges(
-          in: text,
-          plan: requestedPlan
-        )
-        guard !Task.isCancelled else { return nil }
-        guard
-          let parsedSnapshot = await syntaxHighlightParser.snapshot(
-            in: text,
-            range: resolvedPlan.range,
-            revision: requestedRevision,
-            edit: synchronizesTree ? parserEdit : nil,
-            mode: synchronizesTree ? .synchronized : .lightweight,
-            knownCodeBlockRanges: resolvedPlan.codeBlockRanges
-          )
-        else {
-          return nil
-        }
-        let snapshot = MarkdownSyntaxHighlightSnapshot(
-          range: parsedSnapshot.range,
-          runs: parsedSnapshot.runs.filter { run in
-            run.style != .html || run.range.location >= bodyUTF16Offset
-          }
-        )
-        guard !Task.isCancelled else { return nil }
-        let mergedResult = MarkdownSyntaxSnapshotMerger.merge(
-          current: snapshot,
-          previous: previousSnapshot,
-          previousText: previousText,
-          replacedRange: replacedRange,
-          currentText: text
-        )
-        guard !Task.isCancelled else { return nil }
-        let parserMetrics = await syntaxHighlightParser.metrics()
-        return MarkdownSyntaxHighlightComputation(
-          text: text,
-          revision: requestedRevision,
-          plan: resolvedPlan,
-          snapshot: mergedResult.snapshot,
-          runIndex: mergedResult.runIndex,
-          synchronizedTree: synchronizesTree,
-          parserMetrics: parserMetrics
-        )
-      },
+      delay: request.delay,
+      operation: { await request.compute(synchronizesTree: synchronizesTree && !isPreview) },
       onValue: { [weak self] computation in
-        guard let self, let textView = self.textView else { return }
-        guard self.syntaxDocumentRevision == computation.revision else { return }
-        self.syntaxParsedSnapshotCache = computation.snapshot
-        self.syntaxParsedRunIndex = computation.runIndex
-        self.syntaxParsedDocumentRevision = computation.revision
-        if computation.synchronizedTree {
-          self.syntaxTreeDocumentRevision = computation.revision
-          self.pendingSyntaxParserEdit = nil
-        }
-        if computation.parserMetrics.fallbackParseCount > self.loggedSyntaxFallbackCount {
-          let fallbackReason = computation.parserMetrics.lastFallbackReason ?? "unknown"
-          let fallbackRange =
-            computation.parserMetrics.lastFallbackRange ?? NSRange(location: NSNotFound, length: 0)
-          self.syntaxHighlightLogger.error(
-            "Tree-sitter fallback: reason=\(fallbackReason, privacy: .public), rangeLocation=\(fallbackRange.location, privacy: .public), rangeLength=\(fallbackRange.length, privacy: .public), count=\(computation.parserMetrics.fallbackParseCount, privacy: .public)"
+        guard let self, self.syntaxDocumentRevision == requestedRevision else { return }
+        if isPreview {
+          self.syntaxPreviewBase = request.previousSnapshot
+          self.syntaxTreeSynchronizationDebouncer.schedule(
+            delay: MarkdownSyntaxHighlightSchedulingPolicy.idleTreeSynchronizationDelay,
+            operation: { await request.compute(synchronizesTree: true) },
+            onValue: { [weak self] result in
+              self?.deliverHighlight(result, repaintReason: repaintReason)
+            }
           )
-          for fallbackCount
-            in (self.loggedSyntaxFallbackCount + 1)...computation.parserMetrics.fallbackParseCount
-          {
-            self.syntaxHighlightSignposter.emitEvent(
-              "TreeSitterFallback",
-              "reason: \(fallbackReason, privacy: .public), rangeLocation: \(fallbackRange.location, privacy: .public), rangeLength: \(fallbackRange.length, privacy: .public), count: \(fallbackCount, privacy: .public)"
-            )
-          }
-          self.loggedSyntaxFallbackCount = computation.parserMetrics.fallbackParseCount
         }
-        self.syntaxCodeBlockRanges = computation.plan.codeBlockRanges
-        self.pendingSyntaxHighlightPlan = nil
-        self.repaintVisibleSyntaxViewport(
-          in: textView,
-          snapshot: computation.snapshot,
-          text: computation.text,
-          reason: repaintReason,
-          contentInvalidatedRange: computation.plan.range
+        self.deliverHighlight(computation, isPreview: isPreview, repaintReason: repaintReason)
+      }
+    )
+  }
+
+  private var syntaxMergeBaseRevision: UInt64? {
+    syntaxPreviewBase == nil ? syntaxParsedDocumentRevision : syntaxTreeDocumentRevision
+  }
+
+  private func deliverHighlight(
+    _ computation: MarkdownSyntaxHighlightComputation,
+    isPreview: Bool = false,
+    repaintReason: MarkdownSyntaxViewportRepaintReason
+  ) {
+    guard syntaxDocumentRevision == computation.revision, let textView else { return }
+    syntaxParsedSnapshotCache = computation.snapshot
+    syntaxParsedRunIndex = computation.runIndex
+    syntaxParsedDocumentRevision = computation.revision
+    if computation.synchronizedTree {
+      syntaxTreeDocumentRevision = computation.revision
+      pendingSyntaxParserEdit = nil
+      syntaxPreviewBase = nil
+    }
+    if computation.parserMetrics.fallbackParseCount > loggedSyntaxFallbackCount {
+      let fallbackReason = computation.parserMetrics.lastFallbackReason ?? "unknown"
+      let fallbackRange =
+        computation.parserMetrics.lastFallbackRange ?? NSRange(location: NSNotFound, length: 0)
+      syntaxHighlightLogger.error(
+        "Tree-sitter fallback: reason=\(fallbackReason, privacy: .public), rangeLocation=\(fallbackRange.location, privacy: .public), rangeLength=\(fallbackRange.length, privacy: .public), count=\(computation.parserMetrics.fallbackParseCount, privacy: .public)"
+      )
+      for fallbackCount
+        in (loggedSyntaxFallbackCount + 1)...computation.parserMetrics.fallbackParseCount
+      {
+        syntaxHighlightSignposter.emitEvent(
+          "TreeSitterFallback",
+          "reason: \(fallbackReason, privacy: .public), rangeLocation: \(fallbackRange.location, privacy: .public), rangeLength: \(fallbackRange.length, privacy: .public), count: \(fallbackCount, privacy: .public)"
         )
       }
+      loggedSyntaxFallbackCount = computation.parserMetrics.fallbackParseCount
+    }
+    syntaxCodeBlockRanges = computation.plan.codeBlockRanges
+    if !isPreview { pendingSyntaxHighlightPlan = nil }
+    repaintVisibleSyntaxViewport(
+      in: textView,
+      snapshot: computation.snapshot,
+      text: computation.text,
+      reason: repaintReason,
+      contentInvalidatedRange: computation.plan.range
     )
   }
 
@@ -1109,11 +988,11 @@ extension MacMarkdownTextView.Coordinator {
     invalidatedRanges: [NSRange] = []
   ) -> Bool {
     guard textView.textLayoutManager != nil, !textView.hasMarkedText() else { return false }
-    let paragraphRange = MarkdownEditorOverlayService.currentParagraphRange(
-      in: textView.string,
-      selectedRange: textView.selectedRange(),
-      isEnabled: comfortConfiguration.currentParagraphHighlightEnabled
-    )
+    let paragraphRange =
+      comfortConfiguration.currentParagraphHighlightEnabled
+      ? MarkdownEditorOverlayService.currentParagraphRange(
+        in: textView.string, selectedRange: textView.selectedRange(), isEnabled: true)
+      : nil
     let geometryRange = paragraphRange.flatMap {
       MarkdownTextKit2RangeAdapter.visibleGeometryRange(for: $0, in: textView)
     }
@@ -1150,12 +1029,9 @@ extension MacMarkdownTextView.Coordinator {
     invalidatedRanges: [NSRange] = []
   ) -> MarkdownDiagnosticOverlayUpdateMetrics {
     guard textView.textLayoutManager != nil, !textView.hasMarkedText() else { return .unchanged }
-    let length = (textView.string as NSString).length
-    let viewportRange =
-      applicationRange
-      ?? diagnosticOverlayViewportRange(
-        in: textView
-      )
+    guard !diagnostics.isEmpty || !appliedDiagnosticOverlays.isEmpty else { return .unchanged }
+    let length = MarkdownTextKit2RangeAdapter.documentLength(in: textView)
+    let viewportRange = applicationRange ?? diagnosticOverlayViewportRange(in: textView)
     let overlays = visibleDiagnosticOverlays(
       in: textView,
       applicationRange: viewportRange
@@ -1249,7 +1125,7 @@ extension MacMarkdownTextView.Coordinator {
   private func cachedDiagnosticOverlays(
     in textView: NSTextView
   ) -> [MarkdownEditorDiagnosticOverlay] {
-    let documentLength = (textView.string as NSString).length
+    let documentLength = MarkdownTextKit2RangeAdapter.documentLength(in: textView)
     if cachedDiagnosticOverlayRevision == syntaxDocumentRevision,
       cachedDiagnosticOverlayBodyUTF16Offset == bodyUTF16Offset,
       cachedDiagnosticOverlayDocumentLength == documentLength

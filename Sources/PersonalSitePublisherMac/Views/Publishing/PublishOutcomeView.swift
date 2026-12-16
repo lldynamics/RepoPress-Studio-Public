@@ -48,6 +48,7 @@ struct PublishOutcomeView: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(outcome.message)
             .accessibilityIdentifier("publish-outcome-message")
+          PublishFailureAdvice(diagnosis: outcome.diagnosis)
         }
       }
       .padding(WorkbenchSpacing.spacious)

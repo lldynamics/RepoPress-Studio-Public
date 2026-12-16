@@ -1,3 +1,4 @@
+import { extractMarkdownImages, rewriteMarkdownImagePaths } from './editor-helpers.mjs';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -11,6 +12,16 @@ import { promisify } from 'node:util';
 import { WorkbenchError } from './errors.mjs';
 
 const execFileAsync = promisify(execFile);
+
+const SAFE_MEDIA_TOOL_ENV_KEYS = ['PATH', 'LANG', 'LC_ALL', 'TMPDIR', 'TEMP', 'TMP'];
+
+function buildSafeMediaToolEnv() {
+  const env = {};
+  for (const key of SAFE_MEDIA_TOOL_ENV_KEYS) {
+    if (process.env[key] !== undefined) env[key] = process.env[key];
+  }
+  return env;
+}
 
 export const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
 const MAX_SVG_BYTES = 2 * 1024 * 1024;
@@ -251,6 +262,8 @@ export function validateStaticSVG(bytes) {
   let nodeCount = 0;
   let useCount = 0;
   const useGraph = new Map();
+  const idsContainingUse = new Set();
+  const allUseTargets = new Set();
   let rootSeen = false;
   let lastIndex = 0;
 
@@ -347,9 +360,16 @@ export function validateStaticSVG(bytes) {
       throw new WorkbenchError(422, 'Invalid or unquoted attribute in SVG.');
     }
 
+    if (lowerName === 'use') {
+      for (const owner of [...ancestorIDs.filter(Boolean), ...(elementID ? [elementID] : [])]) {
+        idsContainingUse.add(owner);
+      }
+    }
+
     if (useTargets.length) {
       const owners = [...ancestorIDs.filter(Boolean), ...(elementID ? [elementID] : [])];
       for (const target of useTargets) {
+        allUseTargets.add(target);
         if (owners.includes(target)) {
           throw new WorkbenchError(422, 'SVG <use> cannot form a self-referential cycle.');
         }
@@ -381,6 +401,11 @@ export function validateStaticSVG(bytes) {
     visited.add(node);
   }
   for (const node of useGraph.keys()) checkCycle(node);
+  for (const target of allUseTargets) {
+    if (idsContainingUse.has(target)) {
+      throw new WorkbenchError(422, 'SVG <use> cannot reference an element that contains another <use>.');
+    }
+  }
 
   const trailing = stripped.slice(lastIndex);
   if (trailing.includes('<') || trailing.includes('>') || trailing.trim() || !rootSeen || stack.length !== 0) {
@@ -463,47 +488,6 @@ function writeAtomicNewOrReplace(targetPath, bytes, { replace = false } = {}) {
   } finally {
     try { unlinkSync(tmp); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   }
-}
-
-function extractMarkdownImages(body) {
-  const refs = [];
-  const lines = String(body || '').split('\n');
-  let fence = null;
-  for (let idx = 0; idx < lines.length; idx++) {
-    const line = lines[idx];
-    const fm = /^[ \t]{0,3}(`{3,}|~{3,})/u.exec(line);
-    if (fm) {
-      if (!fence) fence = fm[1][0];
-      else if (fm[1][0] === fence && fm[1].length >= 3) fence = null;
-      continue;
-    }
-    if (fence) continue;
-    const standalone = /^!\[([^\]]*)\]\(([^\s)]+)(?:\s+"([^"]*)")?\)\s*$/u.exec(line.trim());
-    if (standalone) {
-      refs.push({
-        line: idx + 1,
-        standalone: true,
-        alt: standalone[1],
-        rawPath: standalone[2],
-        caption: standalone[3] || '',
-        fullMatch: standalone[0]
-      });
-      continue;
-    }
-    const inlineRe = /!\[([^\]]*)\]\(([^\s)]+)(?:\s+"([^"]*)")?\)/gu;
-    let m;
-    while ((m = inlineRe.exec(line)) !== null) {
-      refs.push({
-        line: idx + 1,
-        standalone: false,
-        alt: m[1],
-        rawPath: m[2],
-        caption: m[3] || '',
-        fullMatch: m[0]
-      });
-    }
-  }
-  return refs;
 }
 
 function extractInternalLinks(body) {
@@ -782,7 +766,7 @@ export class MediaStore {
         : [['magick', ['-version']], ['ffmpeg', ['-version']]];
     for (const [bin, args] of candidates) {
       try {
-        await execFileAsync(bin, args, { shell: false, timeout: 3000 });
+        await execFileAsync(bin, args, { shell: false, timeout: 3000, env: buildSafeMediaToolEnv() });
         this._detectedProcessor = bin;
         return bin;
       } catch {}
@@ -806,9 +790,9 @@ export class MediaStore {
       const outputPath = join(workDir, 'output.jpg');
       writeFileSync(inputPath, bytes, { mode: 0o600 });
       const args = proc === 'magick'
-        ? ['-limit', 'memory', '128MiB', '-limit', 'map', '256MiB', '-limit', 'area', '64MP', inputPath, '-quality', '88', outputPath]
+        ? ['-limit', 'memory', '128MiB', '-limit', 'map', '256MiB', '-limit', 'area', '64MP', '-limit', 'time', '30', inputPath, '-quality', '88', outputPath]
         : ['-y', '-i', inputPath, '-frames:v', '1', '-q:v', '3', outputPath];
-      await execFileAsync(proc, args, { shell: false, timeout: 25_000 });
+      await execFileAsync(proc, args, { shell: false, timeout: 25_000, env: buildSafeMediaToolEnv() });
       const out = readFileSync(outputPath);
       const magic = detectImageMagic(out);
       if (!magic || magic.mimeType !== 'image/jpeg' || out.length > MAX_IMAGE_BYTES) {
@@ -827,6 +811,11 @@ export class MediaStore {
     }
     const proc = await this.detectImageProcessor();
     if (!proc) return { bytes, mimeType };
+    try {
+      assertBoundedRasterDimensions(bytes, mimeType);
+    } catch {
+      return { bytes, mimeType };
+    }
     const workDir = mkdtempSync(join(tmpdir(), 'repopress-thumb-'));
     try {
       const ext = mimeType === 'image/png' ? '.png' : (mimeType === 'image/webp' ? '.webp' : '.jpg');
@@ -834,9 +823,9 @@ export class MediaStore {
       const outputPath = join(workDir, 'thumb.jpg');
       writeFileSync(inputPath, bytes, { mode: 0o600 });
       const args = proc === 'magick'
-        ? ['-limit', 'memory', '128MiB', '-limit', 'map', '256MiB', '-limit', 'area', '64MP', inputPath, '-auto-orient', '-thumbnail', '360x360>', '-quality', '80', outputPath]
+        ? ['-limit', 'memory', '128MiB', '-limit', 'map', '256MiB', '-limit', 'area', '64MP', '-limit', 'time', '15', inputPath, '-auto-orient', '-thumbnail', '360x360>', '-quality', '80', outputPath]
         : ['-y', '-i', inputPath, '-vf', "scale='min(360,iw)':'min(360,ih)':force_original_aspect_ratio=decrease", '-frames:v', '1', '-q:v', '5', outputPath];
-      await execFileAsync(proc, args, { shell: false, timeout: 15_000 });
+      await execFileAsync(proc, args, { shell: false, timeout: 15_000, env: buildSafeMediaToolEnv() });
       const out = readFileSync(outputPath);
       if (detectImageMagic(out)?.mimeType === 'image/jpeg') {
         return { bytes: out, mimeType: 'image/jpeg' };
@@ -858,15 +847,16 @@ export class MediaStore {
     if (detectImageMagic(bytes)?.mimeType !== 'image/jpeg') {
       throw new WorkbenchError(422, 'Selected file is not a valid JPEG image.');
     }
+    assertBoundedRasterDimensions(bytes, 'image/jpeg');
     const workDir = mkdtempSync(join(tmpdir(), 'repopress-opt-'));
     try {
       const inputPath = join(workDir, 'in.jpg');
       const outputPath = join(workDir, 'out.jpg');
       writeFileSync(inputPath, bytes, { mode: 0o600 });
       const args = proc === 'magick'
-        ? ['-limit', 'memory', '128MiB', '-limit', 'map', '256MiB', '-limit', 'area', '64MP', inputPath, '-strip', '-interlace', 'Plane', '-quality', '82', outputPath]
+        ? ['-limit', 'memory', '128MiB', '-limit', 'map', '256MiB', '-limit', 'area', '64MP', '-limit', 'time', '30', inputPath, '-strip', '-interlace', 'Plane', '-quality', '82', outputPath]
         : ['-y', '-i', inputPath, '-frames:v', '1', '-q:v', '4', outputPath];
-      await execFileAsync(proc, args, { shell: false, timeout: 25_000 });
+      await execFileAsync(proc, args, { shell: false, timeout: 25_000, env: buildSafeMediaToolEnv() });
       const out = readFileSync(outputPath);
       if (detectImageMagic(out)?.mimeType !== 'image/jpeg') {
         throw new WorkbenchError(422, 'Optimized output was not a valid JPEG.');
@@ -881,15 +871,48 @@ export class MediaStore {
     }
   }
 
-  async validateAndPrepareUpload({ name, data, allowSVG = false }) {
+  async transcodeToWebPBuffer(bytes, sourceExt) {
+    const proc = await this.detectImageProcessor();
+    if (!proc) return null;
+    const workDir = mkdtempSync(join(tmpdir(), 'repopress-autowebp-'));
+    try {
+      const inputPath = join(workDir, `input${sourceExt || '.jpg'}`);
+      const outputPath = join(workDir, 'output.webp');
+      writeFileSync(inputPath, bytes, { mode: 0o600 });
+      const args = proc === 'magick'
+        ? ['-limit', 'memory', '128MiB', '-limit', 'map', '256MiB', '-limit', 'area', '64MP', '-limit', 'time', '30', inputPath, '-quality', '84', outputPath]
+        : ['-y', '-i', inputPath, '-frames:v', '1', '-quality', '84', outputPath];
+      await execFileAsync(proc, args, { shell: false, timeout: 25_000, env: buildSafeMediaToolEnv() });
+      const out = readFileSync(outputPath);
+      const magic = detectImageMagic(out);
+      if (!magic || magic.mimeType !== 'image/webp' || out.length > MAX_IMAGE_BYTES || out.length >= bytes.length) {
+        return null;
+      }
+      assertBoundedRasterDimensions(out, magic.mimeType);
+      return { bytes: out, mimeType: 'image/webp', ext: '.webp' };
+    } catch {
+      return null;
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  }
+
+  async validateAndPrepareUpload({ name, data, allowSVG = false, autoWebP = false }) {
     const rawBytes = decodeBase64Payload(data);
     const magic = detectImageMagic(rawBytes);
     if (magic) {
+      let prepared;
       if (magic.mimeType === 'image/heic') {
-        return this.transcodeHEICToJPEG(rawBytes);
+        prepared = await this.transcodeHEICToJPEG(rawBytes);
+      } else {
+        assertBoundedRasterDimensions(rawBytes, magic.mimeType);
+        prepared = { bytes: rawBytes, mimeType: magic.mimeType, ext: magic.ext };
       }
-      assertBoundedRasterDimensions(rawBytes, magic.mimeType);
-      return { bytes: rawBytes, mimeType: magic.mimeType, ext: magic.ext };
+      if (autoWebP && prepared.mimeType !== 'image/webp') {
+        const webp = await this.transcodeToWebPBuffer(prepared.bytes, prepared.ext);
+        if (webp) return { ...webp, convertedToWebP: true };
+      }
+      return prepared;
     }
     if (allowSVG && extname(String(name || '')).toLowerCase() === '.svg') {
       const svg = validateStaticSVG(rawBytes);
@@ -1012,12 +1035,19 @@ export class MediaStore {
     const usageByAsset = new Map();
     const brokenRefs = [];
     const articles = [];
-
-    for (const relative of this.markdownStore.paths()) {
-      const id = Buffer.from(relative).toString('base64url');
+    let incomplete = false;
+    const sources = this.markdownStore.paths().map(relative => ({
+      relative, id: Buffer.from(relative).toString('base64url')
+    }));
+    if (this.markdownStore.database) {
+      const drafts = this.markdownStore.database.db.prepare('SELECT id FROM local_drafts WHERE site_id = ?')
+        .all(this.markdownStore.siteID);
+      for (const { id } of drafts) sources.push({ id, relative: 'draft.md' });
+    }
+    for (const { id, relative } of sources) {
       let doc;
-      try { doc = this.markdownStore.open(id); } catch { continue; }
-      articles.push({ id, relative, doc });
+      try { doc = this.markdownStore.open(id); } catch { incomplete = true; continue; }
+      if (!doc.isLocalDraft) articles.push({ id, relative, doc });
 
       const refs = extractMarkdownImages(doc.body);
       for (const ref of refs) {
@@ -1069,7 +1099,7 @@ export class MediaStore {
       }
     }
 
-    return { usageByAsset, brokenRefs, articles };
+    return { usageByAsset, brokenRefs, articles, incomplete };
   }
 
   listMedia() {
@@ -1133,7 +1163,7 @@ export class MediaStore {
     return { bytes, mimeType };
   }
 
-  async importMedia({ directory, scope, name, data, autoRename = true, allowSVG = false }) {
+  async importMedia({ directory, scope, name, data, autoRename = true, allowSVG = false, autoWebP = false }) {
     if (scope && scope !== this.scope) {
       throw new WorkbenchError(412, 'The media catalog scope changed. Refresh and try again.');
     }
@@ -1143,7 +1173,7 @@ export class MediaStore {
     if (!withinAllowed) {
       throw new WorkbenchError(403, 'Target directory is outside configured image folders.');
     }
-    const prepared = await this.validateAndPrepareUpload({ name, data, allowSVG: Boolean(allowSVG) });
+    const prepared = await this.validateAndPrepareUpload({ name, data, allowSVG: Boolean(allowSVG), autoWebP: Boolean(autoWebP) });
     const safeName = sanitizeImageBaseName(name, prepared.ext);
     const allocated = this.allocateTargetFile(targetDir, safeName, Boolean(autoRename));
     writeAtomicNewOrReplace(allocated.full, prepared.bytes, { replace: false });
@@ -1151,16 +1181,17 @@ export class MediaStore {
       path: allocated.rel,
       name: allocated.name,
       bytes: prepared.bytes.length,
-      mimeType: prepared.mimeType
+      mimeType: prepared.mimeType,
+      convertedToWebP: Boolean(prepared.convertedToWebP)
     };
   }
 
-  async uploadInlineImage({ id, version, name, data, cursorOffset, bodyMarkdown, autoRename = true, localDraft = false }) {
+  async uploadInlineImage({ id, version, name, data, cursorOffset, bodyMarkdown, autoRename = true, localDraft = false, autoWebP = false }) {
     const doc = this.markdownStore.open(id, { localDraft: Boolean(localDraft) });
     if (version && doc.version !== version) {
       throw new WorkbenchError(409, 'The article changed before uploading the image. Reopen and compare.');
     }
-    const prepared = await this.validateAndPrepareUpload({ name, data, allowSVG: false });
+    const prepared = await this.validateAndPrepareUpload({ name, data, allowSVG: false, autoWebP: Boolean(autoWebP) });
     const safeName = sanitizeImageBaseName(name, prepared.ext);
 
     let targetDir = this.defaultAssetRootRel();
@@ -1458,7 +1489,7 @@ export class MediaStore {
       throw new WorkbenchError(412, 'The media catalog scope changed. Refresh and try again.');
     }
     const scan = this.scanAssets();
-    const { usageByAsset, brokenRefs } = this.buildUsageIndex();
+    const { usageByAsset, brokenRefs, incomplete } = this.buildUsageIndex();
     let totalBytes = 0;
     const orphanedPaths = [];
     const oversizedPaths = [];
@@ -1466,7 +1497,7 @@ export class MediaStore {
     const hashMap = new Map();
     for (const img of scan.images) {
       totalBytes += img.bytes;
-      if (!usageByAsset.has(img.path)) orphanedPaths.push(img.path);
+      if (!incomplete && !usageByAsset.has(img.path)) orphanedPaths.push(img.path);
       if (img.bytes > 1024 * 1024) oversizedPaths.push({ path: img.path, bytes: img.bytes, width: img.width || null, height: img.height || null });
       if (img.bytes <= MAX_IMAGE_BYTES) {
         try {
@@ -1558,20 +1589,7 @@ export class MediaStore {
           if (path !== oldRel && this.resolveImageReference(path, relative) !== oldRel) return ref;
           return path.replace(/\.[^./]+$/u, extname(newRel)) + ref.slice(path.length);
         };
-        let fence = '';
-        const body = doc.body.split('\n').map(line => {
-          const marker = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
-          if (marker) {
-            if (!fence) fence = marker[1];
-            else if (marker[1].startsWith(fence) && !marker[2].trim()) fence = '';
-            return line;
-          }
-          if (fence) return line;
-          const definition = /^( {0,3}\[[^\]]+\]:\s*)(<?)([^\s>]+)(>?)(.*)$/u.exec(line);
-          if (definition) return definition[1] + definition[2] + rewritePath(definition[3]) + definition[4] + definition[5];
-          return line.replace(/(`+)[^`]*?\1|(\]\(<?)([^\s)>]+)(>?)(?=[\s)])/gu, (original, ticks, prefix, path, close) =>
-            ticks ? original : prefix + rewritePath(path) + close);
-        }).join('\n');
+        const body = rewriteMarkdownImagePaths(doc.body, rewritePath);
         const coverAttachmentID = rewritePath(doc.coverAttachmentID);
         if (body === doc.body && coverAttachmentID === doc.coverAttachmentID) continue;
         if (this.database) {
@@ -1627,9 +1645,9 @@ export class MediaStore {
       if (op === 'webp') {
         const outFile = join(workDir, 'output.webp');
         const args = proc === 'magick'
-          ? ['-limit', 'memory', '128MiB', '-limit', 'map', '256MiB', '-limit', 'area', '64MP', inFile, '-auto-orient', '-strip', '-quality', String(safeQuality), outFile]
+          ? ['-limit', 'memory', '128MiB', '-limit', 'map', '256MiB', '-limit', 'area', '64MP', '-limit', 'time', '30', inFile, '-auto-orient', '-strip', '-quality', String(safeQuality), outFile]
           : ['-y', '-i', inFile, '-map_metadata', '-1', '-c:v', 'libwebp', '-quality', String(safeQuality), '-frames:v', '1', outFile];
-        await execFileAsync(proc, args, { shell: false, timeout: 30_000 });
+        await execFileAsync(proc, args, { shell: false, timeout: 30_000, env: buildSafeMediaToolEnv() });
         const outBytes = readFileSync(outFile);
         if (detectImageMagic(outBytes)?.mimeType !== 'image/webp' || outBytes.length > MAX_IMAGE_BYTES) {
           throw new WorkbenchError(422, 'WebP conversion did not produce a valid WebP image.');
@@ -1654,9 +1672,11 @@ export class MediaStore {
             if (safeReadFile(targetFull).bytes.equals(outBytes)) unlinkSync(targetFull);
             throw error;
           }
-          if (!keepOriginal) {
+          // A local draft or another editor may still need the source file.
+          const usage = keepOriginal ? null : this.buildUsageIndex();
+          if (usage && !usage.incomplete && !usage.usageByAsset.has(assetRel)) {
             if (this.database?.persistent && this.database.trashDir) {
-              this.recycleMedia({ scope: this.scope, paths: [assetRel], confirmed: true, force: true });
+              this.recycleMedia({ scope: this.scope, paths: [assetRel], confirmed: true });
             } else {
               try { unlinkSync(full); } catch {}
             }
@@ -1679,7 +1699,7 @@ export class MediaStore {
         const outFile = join(workDir, `output${magic.ext}`);
         let args;
         if (proc === 'magick') {
-          const baseArgs = ['-limit', 'memory', '128MiB', '-limit', 'map', '256MiB', '-limit', 'area', '64MP', inFile, '-auto-orient', '-strip'];
+          const baseArgs = ['-limit', 'memory', '128MiB', '-limit', 'map', '256MiB', '-limit', 'area', '64MP', '-limit', 'time', '30', inFile, '-auto-orient', '-strip'];
           if (op === 'resize') {
             args = [...baseArgs, '-resize', `${safeMaxDim}x${safeMaxDim}>`, '-quality', String(safeQuality), outFile];
           } else if (op === 'crop16x9') {
@@ -1696,7 +1716,7 @@ export class MediaStore {
             args = ['-y', '-i', inFile, '-map_metadata', '-1', '-frames:v', '1', outFile];
           }
         }
-        await execFileAsync(proc, args, { shell: false, timeout: 30_000 });
+        await execFileAsync(proc, args, { shell: false, timeout: 30_000, env: buildSafeMediaToolEnv() });
         const outBytes = readFileSync(outFile);
         const outMagic = detectImageMagic(outBytes);
         if (!outMagic || outBytes.length > MAX_IMAGE_BYTES) {
@@ -1726,7 +1746,7 @@ export class MediaStore {
     }
   }
 
-  recycleMedia({ scope, paths = [], confirmed = false, force = false } = {}) {
+  recycleMedia({ scope, paths = [], confirmed = false } = {}) {
     if (!confirmed) throw new WorkbenchError(400, 'Confirm moving image files to the recycle bin.');
     if (scope && scope !== this.scope) {
       throw new WorkbenchError(412, 'The media catalog scope changed. Refresh and try again.');
@@ -1736,11 +1756,12 @@ export class MediaStore {
     }
     const list = Array.isArray(paths) ? [...new Set(paths.filter(p => typeof p === 'string' && p.trim()))] : [];
     if (!list.length || list.length > 200) throw new WorkbenchError(400, 'Select between 1 and 200 images.');
-    const usage = force ? new Map() : this.buildUsageIndex().usageByAsset;
+    const { usageByAsset: usage, incomplete } = this.buildUsageIndex();
+    if (incomplete) throw new WorkbenchError(409, 'Some articles could not be scanned. Resolve read errors before recycling images.');
     const recycled = [];
     const skipped = [];
     for (const rel of list) {
-      if (!force && usage.has(rel)) {
+      if (usage.has(rel)) {
         skipped.push({ path: rel, reason: '图片仍被文章引用' });
         continue;
       }

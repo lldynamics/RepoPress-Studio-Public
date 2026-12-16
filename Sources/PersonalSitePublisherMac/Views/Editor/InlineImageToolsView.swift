@@ -13,6 +13,7 @@ struct InlineImageToolsView: View {
   @State private var altText: String
   @State private var showsAlt = false
   @State private var showsLayout = false
+  @State private var showsJPEGPreview = false
   @State private var alignment: MarkdownImageSource.Alignment
   @State private var width: Int
   @State private var message = ""
@@ -80,6 +81,11 @@ struct InlineImageToolsView: View {
       .disabled(isGenerating || images.isProcessingBatch)
       .controlSize(.small)
 
+      if showsJPEGPreview, let attachment = target.attachment {
+        JPEGComparisonView(
+          sourcePath: attachment.sourceFilePath, name: attachment.originalFilename,
+          height: 150, isCurrent: current, close: { showsJPEGPreview = false })
+      }
       if showsLayout { layoutControls }
       if showsAlt { altControls }
       if isGenerating || (ownsBatch && images.isProcessingBatch) {
@@ -110,6 +116,7 @@ struct InlineImageToolsView: View {
     .onExitCommand { commandTarget.closeInlineImageTools() }
     .onDisappear { generation?.cancel() }
     .onChange(of: images.isProcessingBatch) { _, running in
+      if running { showsJPEGPreview = false }
       if ownsBatch && !running {
         message = images.actionMessage ?? ""
         ownsBatch = false
@@ -125,6 +132,13 @@ struct InlineImageToolsView: View {
     tool("AI 描述", icon: "sparkles", action: generateAlt).disabled(target.attachment == nil)
       .help("AI 生成 Alt 描述")
     Menu {
+      Button("预览 JPEG 压缩效果") {
+        guard current() else { return }
+        showsLayout = false
+        showsAlt = false
+        showsJPEGPreview = true
+      }
+      .accessibilityIdentifier("inline-image-preview-jpeg")
       Button("压缩 JPEG") { process(.optimizeJPEG) }
       Button("转换 WebP") { process(.convertWebP) }
       Button("优化 SVG") { process(.optimizeSVG) }

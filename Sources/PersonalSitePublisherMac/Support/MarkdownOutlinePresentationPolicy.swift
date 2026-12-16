@@ -75,19 +75,27 @@ enum MarkdownOutlinePresentationPolicy {
     newItems: [MarkdownOutlineItem],
     collapsedItemIDs: Set<String>
   ) -> Set<String> {
-    let oldPaths = ancestorTitlePaths(for: oldItems)
-    let newPaths = ancestorTitlePaths(for: newItems)
+    guard !collapsedItemIDs.isEmpty, !oldItems.isEmpty, !newItems.isEmpty else { return [] }
+
+    // Count every heading, including expanded siblings that can make a
+    // collapsed heading ambiguous. Index each outline once per refresh.
+    func matches(in items: [MarkdownOutlineItem]) -> [OutlineMatchKey: (id: String, count: Int)] {
+      let paths = ancestorTitlePaths(for: items)
+      var index: [OutlineMatchKey: (id: String, count: Int)] = [:]
+      index.reserveCapacity(items.count)
+      for item in items {
+        let id = item.id
+        let key = OutlineMatchKey(level: item.level, title: item.title, path: paths[id] ?? [])
+        index[key, default: (id, 0)].count += 1
+      }
+      return index
+    }
+
+    let oldMatches = matches(in: oldItems)
+    let newMatches = matches(in: newItems)
     var result = Set<String>()
-    for oldItem in oldItems where collapsedItemIDs.contains(oldItem.id) {
-      let key = OutlineMatchKey(
-        level: oldItem.level, title: oldItem.title, path: oldPaths[oldItem.id] ?? [])
-      let oldMatches = oldItems.filter {
-        OutlineMatchKey(level: $0.level, title: $0.title, path: oldPaths[$0.id] ?? []) == key
-      }
-      let matches = newItems.filter {
-        OutlineMatchKey(level: $0.level, title: $0.title, path: newPaths[$0.id] ?? []) == key
-      }
-      if oldMatches.count == 1, matches.count == 1 { result.insert(matches[0].id) }
+    for (key, old) in oldMatches where old.count == 1 && collapsedItemIDs.contains(old.id) {
+      if let updated = newMatches[key], updated.count == 1 { result.insert(updated.id) }
     }
     return result
   }

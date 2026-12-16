@@ -17,6 +17,7 @@ public enum MetadataBatchMaintenanceField: String, CaseIterable, Hashable, Senda
 
 public enum MetadataBatchMaintenanceOperation: Equatable, Sendable {
   case add(String)
+  case fillEmpty(String)
   case remove(String)
   case rename(source: String, destination: String)
 }
@@ -55,6 +56,18 @@ public struct MetadataBatchMaintenancePlan: Identifiable, Equatable, Sendable {
 
   public var applicablePreviews: [MetadataBatchMaintenancePreview] {
     previews.filter(\.hasChange)
+  }
+
+  /// Refreshing the same operation must not reselect excluded articles or
+  /// silently opt in an article that only just became eligible.
+  package func selection(
+    refreshing previous: Self?, selectedDraftIDs: Set<UUID>
+  ) -> Set<UUID> {
+    let applicable = Set(applicablePreviews.map(\.documentID))
+    guard let previous, previous.field == field, previous.operation == operation else {
+      return applicable
+    }
+    return applicable.intersection(selectedDraftIDs)
   }
 }
 
@@ -117,40 +130,44 @@ public struct MetadataBatchMaintenanceService: Sendable {
   ) -> [String] {
     switch operation {
     case .add(let rawValue):
-      return deduplicating(original + normalizedInputValues(rawValue))
+      var seen = Set(original.map(key))
+      let additions = normalizedInputValues(rawValue).filter { seen.insert(key($0)).inserted }
+      return original + additions
+    case .fillEmpty(let rawValue):
+      guard original.allSatisfy({ $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+      else { return original }
+      let additions = applying(.add(rawValue), to: [])
+      return additions.isEmpty ? original : additions
     case .remove(let rawValue):
-      let removed = normalizedInputValues(rawValue)
-      return original.filter { !contains(removed, value: $0) }
+      let removed = Set(normalizedInputValues(rawValue).map(key))
+      return original.filter { !removed.contains(key($0)) }
     case .rename(let source, let destination):
-      let sources = normalizedInputValues(source)
+      let sources = Set(normalizedInputValues(source).map(key))
       let destinations = normalizedInputValues(destination)
-      guard !sources.isEmpty, !destinations.isEmpty else { return original }
-      return deduplicating(
-        original.flatMap { value in
-          contains(sources, value: value) ? destinations : [value]
-        })
+      guard !destinations.isEmpty, original.contains(where: { sources.contains(key($0)) }) else {
+        return original
+      }
+      // Only merge the requested destination. Existing variants of an unrelated
+      // value belong to the author and must not change as a side effect.
+      let merged = Set(destinations.map(key))
+      var seen = Set<String>()
+      return original.flatMap { sources.contains(key($0)) ? destinations : [$0] }
+        .filter { value in
+          let normalized = key(value)
+          return !merged.contains(normalized) || seen.insert(normalized).inserted
+        }
     }
   }
 
-  private func normalizedInputValues(_ rawValue: String) -> [String] {
+  package func normalizedInputValues(_ rawValue: String) -> [String] {
     rawValue
       .components(separatedBy: CharacterSet(charactersIn: ",，\n"))
       .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
       .filter { !$0.isEmpty }
   }
 
-  private func deduplicating(_ values: [String]) -> [String] {
-    var seen = Set<String>()
-    return values.filter { value in
-      let key = value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-      return seen.insert(key).inserted
-    }
-  }
-
-  private func contains(_ values: [String], value: String) -> Bool {
-    let key = value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-    return values.contains {
-      $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current) == key
-    }
+  private func key(_ value: String) -> String {
+    value.trimmingCharacters(in: .whitespacesAndNewlines)
+      .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
   }
 }

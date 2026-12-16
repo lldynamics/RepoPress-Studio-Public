@@ -219,6 +219,7 @@ struct ArticleInspectorTabs: View {
 
   private var informationGroups: some View {
     ForEach(availableTabs) { tab in
+      if tab != availableTabs.first { Divider() }
       InspectorDisclosureSection(
         tab.informationTitle,
         detail: isExpanded(tab) ? nil : informationSummary(tab),
@@ -234,11 +235,6 @@ struct ArticleInspectorTabs: View {
           }
         }
       }
-      .padding(WorkbenchSpacing.card)
-      .background(
-        WorkbenchSurface.groupedCard,
-        in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
-      )
       .id(tab.informationAnchor)
       .accessibilityIdentifier(tab.informationAnchor)
       .help(informationSummary(tab))

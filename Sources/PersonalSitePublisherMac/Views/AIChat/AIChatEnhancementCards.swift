@@ -101,6 +101,9 @@ struct AIChatStructuredEditReviewCard: View {
             before: proposal.originalText,
             after: proposal.replacementText
           )
+          .reviewingAIRewrite(
+            AIRewriteReview(before: proposal.originalText, after: proposal.replacementText)
+          )
           Text(proposal.reason)
             .font(.workbenchMetadata)
             .foregroundStyle(.workbenchSecondary)

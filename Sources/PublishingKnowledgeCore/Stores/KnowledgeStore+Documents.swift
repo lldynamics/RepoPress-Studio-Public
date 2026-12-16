@@ -473,16 +473,6 @@ extension KnowledgeStore {
     }
   }
 
-  @available(*, deprecated, message: "请使用 setAllowsRemoteAIUse")
-  public func setAllowsAIUse(_ allowsAIUse: Bool, documentID: UUID) async {
-    await setAllowsRemoteAIUse(allowsAIUse, documentID: documentID)
-  }
-
-  @available(*, deprecated, message: "请使用 setAllowsRemoteAIUse")
-  public func setAllowsAIUse(_ allowsAIUse: Bool, documentIDs: Set<UUID>) async {
-    await setAllowsRemoteAIUse(allowsAIUse, documentIDs: documentIDs)
-  }
-
   public func makeSourceRefreshPreview(
     documentID: UUID, replacement: KnowledgeImportPreview? = nil
   ) async throws -> KnowledgeSourceRefreshPreview {

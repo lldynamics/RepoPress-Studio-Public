@@ -28,7 +28,7 @@ struct DraftPopOutWindowView: View {
         MacMarkdownComposerView(
           draft: Binding(
             get: { store.draft(for: draftID) ?? draft },
-            set: { store.updateDraftFromEditor($0) }
+            set: { store.updateDraftMetadataFromEditor($0) }
           ),
           store: store
         )

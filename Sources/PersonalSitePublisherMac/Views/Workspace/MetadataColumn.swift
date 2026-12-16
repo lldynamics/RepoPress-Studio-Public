@@ -82,9 +82,10 @@ struct MetadataColumn: View {
               }
             ),
             options: visibleTabs.map { tab in
+              let count = tab == .publish ? pendingCount : 0
               let label =
-                (tab == .publish && pendingCount > 0)
-                ? String(localized: "发布检查 · \(pendingCount)")
+                count > 0
+                ? String(localized: "发布检查 · \(count)")
                 : tabTitle(for: tab)
               return .init(value: tab.rawValue, title: label)
             },
@@ -93,8 +94,9 @@ struct MetadataColumn: View {
         } else {
           Picker("详情栏", selection: $selectedTab) {
             ForEach(visibleTabs) { tab in
-              if tab == .publish, pendingCount > 0 {
-                Text("发布检查 · \(pendingCount)").tag(tab)
+              let count = tab == .publish ? pendingCount : 0
+              if count > 0 {
+                Text("发布检查 · \(count)").tag(tab)
               } else {
                 Text(tabTitle(for: tab)).tag(tab)
               }
@@ -290,7 +292,7 @@ extension MetadataColumn {
     if let selectedDraftID, let fallbackDraft = store.draft(for: selectedDraftID) {
       let draft = Binding<ArticleDraft>(
         get: { store.draft(for: selectedDraftID) ?? fallbackDraft },
-        set: { store.updateDraftFromEditor($0) }
+        set: { store.updateDraftMetadataFromEditor($0) }
       )
       WorkspaceTaskInspector(
         section: selectedSection,

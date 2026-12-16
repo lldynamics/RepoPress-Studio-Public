@@ -6,6 +6,97 @@ import os
 
 @MainActor
 final class WorkbenchPersistenceTests: XCTestCase {
+  func testLargePreloadedSiteKeepsUnchangedStorageAndDoesNotScheduleLegacyCounts() async throws {
+    let url = temporaryPersistenceURL()
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    var snapshot = makeSnapshot()
+    let profileID = snapshot.activeProfileID
+    snapshot.softwareGuideSeedVersion = ArticleDraft.currentSoftwareGuideSeedVersion
+    snapshot.drafts = (0..<5_000).map {
+      ArticleDraft(siteProfileID: profileID, title: "Article \($0)", bodyMarkdown: "Text \($0)")
+    }
+    let last = try XCTUnwrap(snapshot.drafts.last)
+    let persistence = WorkbenchPersistence(fileURL: url)
+    let journal = DraftRecoveryJournal(fileURL: persistence.draftRecoveryJournalURL)
+    let missing = ArticleDraft(siteProfileID: profileID, title: "Missing")
+    try journal.save([
+      DraftRecoveryRecord(draft: last, recoveredBodyMarkdown: last.bodyMarkdown),
+      DraftRecoveryRecord(draft: missing, recoveredBodyMarkdown: "Keep this edit"),
+    ])
+    let store = WorkbenchStore(
+      persistence: persistence,
+      initialSnapshotSource: .preloaded(WorkbenchSnapshotLoadResult(snapshot: snapshot)),
+      freshWorkspaceSeedPolicy: .softwareGuides, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
+    XCTAssertNil(store.draftWordCountBackfillTask)
+    XCTAssertEqual(store.pendingDraftRecoveries.map(\.draftID), [missing.id])
+    XCTAssertEqual(store.draft(for: last.id)?.bodyMarkdown, last.bodyMarkdown)
+    XCTAssertTrue(store.drafts.allSatisfy(\.wordCountNeedsRefresh))
+    // Both array lifetimes overlap. No scope or binding migration needed a copy.
+    snapshot.drafts.withUnsafeBufferPointer { original in
+      store.drafts.withUnsafeBufferPointer { loaded in
+        XCTAssertEqual(original.baseAddress, loaded.baseAddress)
+      }
+    }
+    await store.waitForPendingSave()
+  }
+
+  func testStartupBackfillsOnlyNewOrUpdatedGuideBodiesDuringMigration() async throws {
+    let url = temporaryPersistenceURL()
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    let profile = SiteProfile.defaultProfile
+    var guides = ArticleDraft.samples(profile: profile)
+    guides[0].softwareGuideTemplateVersion = 1
+    guides[0].bodyMarkdown = "Old guide"
+    let untouched = guides[1]
+    let ordinary = ArticleDraft(siteProfileID: profile.id, title: "Article", bodyMarkdown: "Old")
+    let snapshot = WorkbenchSnapshot(
+      profiles: [profile], activeProfileID: profile.id, drafts: [ordinary, guides[0], untouched],
+      softwareGuideSeedVersion: 0, releaseRecords: [])
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url),
+      initialSnapshotSource: .preloaded(WorkbenchSnapshotLoadResult(snapshot: snapshot)),
+      freshWorkspaceSeedPolicy: .softwareGuides, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
+    await store.waitForPendingSave()
+    let dirty = store.drafts.filter(\.wordCountNeedsRefresh)
+    XCTAssertEqual(Set(dirty.map(\.id)), [ordinary.id, untouched.id])
+    let refreshed = try XCTUnwrap(store.draft(for: guides[0].id))
+    XCTAssertNotEqual(refreshed.bodyMarkdown, "Old guide")
+    XCTAssertGreaterThan(refreshed.wordCount, 0)
+    XCTAssertGreaterThan(store.drafts.count, snapshot.drafts.count)
+  }
+
+  func testStartupMigratesMissingScopeWithoutChangingGeneralOrRepositoryOwnership() throws {
+    let url = temporaryPersistenceURL()
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    let profile = SiteProfile.defaultProfile
+    var original = ArticleDraft.empty(profile: profile)
+    original.repositoryPath = "content/legacy.md"
+    original.repositorySHA = "saved-revision"
+    var fields = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: JSONEncoder().encode(original)) as? [String: Any])
+    fields.removeValue(forKey: "scopeStorage")
+    let legacy = try JSONDecoder().decode(
+      ArticleDraft.self, from: JSONSerialization.data(withJSONObject: fields))
+    var general = ArticleDraft.emptyGeneralDraft(editingProfile: profile)
+    general.repositorySHA = "orphan"
+    let snapshot = WorkbenchSnapshot(
+      profiles: [profile], activeProfileID: profile.id, drafts: [legacy, general],
+      releaseRecords: [])
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url),
+      initialSnapshotSource: .preloaded(WorkbenchSnapshotLoadResult(snapshot: snapshot)),
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
+    original.normalizeRepositoryBinding(for: profile)
+    XCTAssertEqual(store.draft(for: original.id), original)
+    let local = try XCTUnwrap(store.draft(for: general.id))
+    XCTAssertTrue(local.isGeneralDraft)
+    XCTAssertNil(local.repositorySHA)
+    XCTAssertEqual(snapshot.drafts[1].repositorySHA, "orphan")
+  }
+
   func testLegacyStarterProgressDoesNotDiscardExistingSiteOrDrafts() throws {
     let url = temporaryPersistenceURL()
     defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
@@ -1308,6 +1399,56 @@ final class WorkbenchPersistenceTests: XCTestCase {
     XCTAssertNil(store.lastSaveError)
     XCTAssertEqual(
       try persistence.loadPrimarySnapshot().drafts.first?.title, "final exit checkpoint")
+  }
+
+  func testContinuousEditsPreserveTheFirstDeadlineAndRunOnlyTheLatestSave() async {
+    let timer = WorkbenchSaveDebouncer(idle: .milliseconds(250), maximumWait: .seconds(1))
+    let first = ContinuousClock.Instant.now.advanced(by: .seconds(-2))
+    var writes: [Int] = []
+    for step in 0...12 {
+      timer.schedule(at: first.advanced(by: .milliseconds(step * 100))) {
+        writes.append(step)
+      }
+      XCTAssertEqual(
+        timer.deadline, first.advanced(by: .milliseconds(min(1_000, step * 100 + 250))))
+    }
+    await timer.wait()
+    XCTAssertEqual(writes, [12])
+    XCTAssertNil(timer.deadline)
+  }
+
+  func testSaveTimerCoalescesDuringIOAndCancellationResetsTheDeadline() async {
+    let timer = WorkbenchSaveDebouncer(idle: .milliseconds(750), maximumWait: .seconds(5))
+    let start = ContinuousClock.Instant.now.advanced(by: .seconds(-10))
+    var writes: [String] = []
+    timer.schedule { writes.append("cancelled") }
+    timer.cancel()
+    XCTAssertNil(timer.deadline)
+    timer.schedule(at: start) {
+      writes.append("first")
+      timer.schedule(at: start) { writes.append("replaced") }
+      await Task.yield()
+      timer.schedule(at: start.advanced(by: .seconds(1))) { writes.append("latest") }
+      XCTAssertEqual(timer.deadline, start.advanced(by: .milliseconds(1_750)))
+    }
+    await timer.wait()
+    XCTAssertEqual(writes, ["first", "latest"])
+  }
+
+  func testExplicitSaveCancelsDebouncedSnapshotWithoutRebuildingIt() async throws {
+    let url = temporaryPersistenceURL()
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    let persistence = WorkbenchPersistence(fileURL: url)
+    let store = WorkbenchPersistenceStore(persistence: persistence)
+    var snapshot = makeSnapshot()
+    snapshot.drafts[0].title = "Explicit save"
+    store.scheduleAutosave(snapshot: {
+      XCTFail("Cancelled autosave should not create a snapshot")
+      return nil
+    })
+    XCTAssertTrue(store.flush(snapshot: snapshot))
+    await store.waitForPendingSave()
+    XCTAssertEqual(try persistence.loadPrimarySnapshot().drafts.first?.title, "Explicit save")
   }
 
   func testAutosaveNormalizesFrozenInputOffMainActor() async throws {

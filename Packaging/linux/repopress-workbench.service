@@ -1,6 +1,6 @@
 [Unit]
 Description=RepoPress Studio Linux Standalone Workbench
-Documentation=https://github.com/repopress/studio
+Documentation=https://github.com/lldynamics/RepoPress-Studio-Public
 After=network-online.target
 Wants=network-online.target
 

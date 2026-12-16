@@ -142,10 +142,12 @@ extension PublishingStore {
             record.plan.batchItems.isEmpty
             ? .remotePublishFailure(
               package: record.plan.package, profile: profile, mode: result.mode,
-              errorMessage: message, changedPaths: result.changedPaths, commitSHA: result.commitSHA)
+              errorMessage: message, diagnosis: .verifyRemoteChanges,
+              changedPaths: result.changedPaths, commitSHA: result.commitSHA)
             : .batchRemotePublishFailure(
               package: record.plan.package, profile: profile, items: record.plan.batchItems,
-              mode: result.mode, errorMessage: message, changedPaths: result.changedPaths,
+              mode: result.mode, errorMessage: message, diagnosis: .verifyRemoteChanges,
+              changedPaths: result.changedPaths,
               commitSHA: result.commitSHA)
         } else {
           release =
@@ -158,13 +160,15 @@ extension PublishingStore {
           id, state: .remoteAccepted, message: message, releaseRecordID: release.id)
         // The editor may have newer content. Verification records evidence;
         // it does not rewrite the live document or mark it published.
-        setPublishingActionMessage(message, status: pendingReview ? .warning : .success)
+        setPublishingActionMessage(
+          message, status: pendingReview ? .warning : .success, diagnosis: release.failureDiagnosis)
       }
       persistPublishVerification(id, store: store)
     } catch {
       guard remoteRepositoryMutationIsCurrent(operation, store: store) else { return }
       updatePublishExecution(id, state: .needsVerification, message: error.localizedDescription)
-      setPublishingActionMessage(error.localizedDescription, status: .warning)
+      setPublishingActionMessage(
+        error.localizedDescription, status: .warning, diagnosis: .classify(error))
       persistPublishVerification(id, store: store)
     }
   }
@@ -176,7 +180,7 @@ extension PublishingStore {
       persistence: .requiresLocalRecovery, remoteFeedback: remoteFeedback,
       remoteProgressMessage: remoteFeedback.message)
     updatePublishExecution(id, state: .needsVerification, message: outcome.feedback.message)
-    setPublishingActionMessage(outcome.feedback.message, status: outcome.feedback.status)
+    publishActionFeedback = outcome.feedback
     store.save()
   }
 }

@@ -185,11 +185,12 @@ package struct KnowledgeContentExtractionService {
     )
   }
 
-  private func extractPDF(
+  func extractPDF(
     data: Data,
     sourceName: String,
     options: KnowledgeImportOptions,
-    execution: KnowledgeImportExecution?
+    execution: KnowledgeImportExecution?,
+    pageNumbers: Set<Int>? = nil
   ) throws -> KnowledgeContentExtraction {
     guard let document = PDFDocument(data: data) else {
       throw KnowledgeLibraryError.unreadableSource(sourceName)
@@ -207,6 +208,7 @@ package struct KnowledgeContentExtractionService {
     var ocrLimitSkippedCount = 0
     var pdfOCRSession = pdfOCRService.makeSession()
     for index in 0..<document.pageCount {
+      if let pageNumbers, !pageNumbers.contains(index + 1) { continue }
       try Task.checkCancellation()
       try execution?.checkCancellation()
       guard let page = document.page(at: index) else {
@@ -244,7 +246,7 @@ package struct KnowledgeContentExtractionService {
         let recognizedText = try autoreleasepool {
           if let pdfTextRecognizer { return try pdfTextRecognizer(page).trimmedForPublishing }
           return try pdfOCRService.recognizeText(
-            in: page, session: &pdfOCRSession, execution: execution,
+            in: page, pageNumber: index + 1, session: &pdfOCRSession, execution: execution,
             onRetry: {
               execution?.report(
                 .recognizingPDFPage(

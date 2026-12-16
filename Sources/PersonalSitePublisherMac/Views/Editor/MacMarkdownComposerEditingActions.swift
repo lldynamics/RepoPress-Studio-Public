@@ -54,6 +54,7 @@ extension MacMarkdownComposerView {
     // `includeOutline: true` below so it always gets a complete current
     // snapshot rather than relying on a diagnostics-only result.
     let shouldIncludeOutline = includeOutline ?? (activeWritingContextPanel == .outline)
+    let prioritizeOutline = isAutomatic && shouldIncludeOutline
     let diagnosticContext = MarkdownInlineDiagnosticContext(
       knownArticleTitles: store.knownArticleTitlesForMarkdownDiagnostics,
       attachmentPaths: Set(
@@ -72,27 +73,45 @@ extension MacMarkdownComposerView {
           markdownAnalysisTaskIsAutomatic = false
         }
       }
+      @MainActor func requestIsCurrent() async -> Bool {
+        if prioritizeOutline {
+          // A second keystroke can arrive before SwiftUI sees a new body.
+          // Wait for the existing flush, including replacements. Undo may
+          // restore the requested text without another onChange callback.
+          while !Task.isCancelled, let coordinator = editorSessionState.commandTarget.coordinator,
+            coordinator.pendingTextBindingValue != nil, let flush = coordinator.bindingFlushTask
+          {
+            await flush.value
+          }
+          guard editorSessionState.liveBodyMarkdown == requestedMarkdown else { return false }
+        }
+        return !Task.isCancelled && markdownAnalysisGeneration == generation
+          && draft.id == requestedDraftID && editorBody == requestedMarkdown
+      }
+      var analyzeOutline = shouldIncludeOutline
       if !immediate {
         do {
-          try await Task.sleep(
-            for: MarkdownEditorAutomationPolicy.automaticWorkIdleDelay
-          )
+          let clock = editorSessionState.analysisClock
+          let regular = MarkdownEditorAutomationPolicy.automaticWorkIdleDelay
+          let delay =
+            prioritizeOutline ? MarkdownEditorAutomationPolicy.visibleOutlineIdleDelay : regular
+          try await clock.sleep(for: delay)
+          if prioritizeOutline, activeWritingContextPanel != .outline {
+            analyzeOutline = false
+            try await clock.sleep(for: regular - delay)
+          }
         } catch {
           return
         }
       }
-      guard !Task.isCancelled else { return }
+      guard await requestIsCurrent() else { return }
       let snapshot = await markdownAnalysisService.analyzeInBackground(
         requestedMarkdown,
         diagnosticContext: diagnosticContext,
-        includeOutline: shouldIncludeOutline,
+        includeOutline: analyzeOutline,
         includeOutlineNavigation: true
       )
-      guard !Task.isCancelled,
-        markdownAnalysisGeneration == generation,
-        draft.id == requestedDraftID,
-        editorBody == requestedMarkdown
-      else { return }
+      guard await requestIsCurrent() else { return }
       let oldOutlineItems = markdownAnalysis.outlineItems
       collapsedOutlineItemIDs = MarkdownOutlinePresentationPolicy.remappedCollapsedItemIDs(
         oldItems: oldOutlineItems,
@@ -206,19 +225,6 @@ extension MacMarkdownComposerView {
       requestID: request.id, draftID: draft.id, bodyRevision: editorBodyRevision,
       successMessage: message)
     editorEditRequest = request
-  }
-
-  func canPromoteOutlineSubtree(_ item: MarkdownOutlineItem) -> Bool {
-    outlineService.canAdjustSubtreeLevel(item, direction: .promote, in: editorBody)
-  }
-
-  func canDemoteOutlineSubtree(_ item: MarkdownOutlineItem) -> Bool {
-    outlineService.canAdjustSubtreeLevel(item, direction: .demote, in: editorBody)
-  }
-
-  func canFoldOutlineBody(_ item: MarkdownOutlineItem) -> Bool {
-    MarkdownBodySectionFoldingService.foldableSections(in: editorBody)
-      .contains { $0.headingLocation == item.headingLocation }
   }
 
   func toggleOutlineSectionBodyFold(_ item: MarkdownOutlineItem) {

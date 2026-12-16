@@ -11,14 +11,13 @@
     "en": " · saves: ",
     "zh-Hans": " · 保存 "
   },
-  " · 已收藏": {
-    "en": " · starred",
-    "zh-Hans": " · 已收藏"
-  },
+  " · 冲突 ": " · conflicts: ",
+  " · 差异 ": " · modified: ",
   " · 无法预览 ": {
     "en": " · preview unavailable: ",
     "zh-Hans": " · 无法预览 "
   },
+  " · 相同 ": " · identical: ",
   " · 草稿": {
     "en": " · draft",
     "zh-Hans": " · 草稿"
@@ -27,6 +26,8 @@
     "en": " · behind remote ",
     "zh-Hans": " · 落后远端 "
   },
+  " 个其他设备会话。": " other device session(s).",
+  " 个图片附件": " image attachment(s)",
   " 个文件": {
     "en": " files",
     "zh-Hans": " 个文件"
@@ -35,11 +36,14 @@
     "en": " unresolved conflict(s))",
     "zh-Hans": " 个未解决冲突）"
   },
+  " 个附件": " attachment(s)",
+  " 份。": " backup(s).",
   " 分钟": " min read",
   " 分钟检查部署": {
     "en": " minutes between deployment checks",
     "zh-Hans": " 分钟检查部署"
   },
+  " 列": " col(s)",
   " 原文件已保留在：%@": {
     "en": " Original files are retained at: %@",
     "zh-Hans": " 原文件已保留在：%@"
@@ -53,16 +57,20 @@
     "en": " matches?",
     "zh-Hans": " 处匹配？"
   },
+  " 处引用": " reference(s)",
   " 处敏感凭据后发往云端模型。": {
     "en": " sensitive credential(s) before sending to cloud AI.",
     "zh-Hans": " 处敏感凭据后发往云端模型。"
   },
+  " 天": " day(s)",
+  " 天（保存 ": " day(s) (",
   " 字": {
     "en": " characters",
     "zh-Hans": " 字"
   },
   " 字 · ": " chars · ",
   " 字 · AI 将优先处理选段": " chars selected · AI will focus on selection",
+  " 小时自动快照，最多保留 ": " hour(s), keeping up to ",
   " 张": {
     "en": " selected",
     "zh-Hans": " 张"
@@ -87,15 +95,24 @@
     "en": " images)?",
     "zh-Hans": " 张）？"
   },
+  " 待同步阅读状态：": " Pending reading updates: ",
   " 条 Markdown 图片引用。": " Markdown image references.",
   " 条。": {
     "en": " items.",
     "zh-Hans": " 条。"
   },
+  " 条外部链接，已探测 ": " external link(s), probed ",
+  " 条外链为文末参考链接）": " external link(s) to footnotes)",
+  " 条离线阅读状态。": " offline reading update(s).",
+  " 条资料。": {
+    "en": " captured item(s).",
+    "zh-Hans": " 条资料。"
+  },
   " 条高亮并复制到剪贴板。": {
     "en": " highlight(s) and copied to clipboard.",
     "zh-Hans": " 条高亮并复制到剪贴板。"
   },
+  " 条，异常 ": ", broken: ",
   " 条，待处理 ": {
     "en": " added, pending ",
     "zh-Hans": " 条，待处理 "
@@ -124,6 +141,9 @@
     "en": " request(s) · input ",
     "zh-Hans": " 次 · 输入 "
   },
+  " 次（+": " save(s) (+",
+  " 次）": " saves)",
+  " 等": " and more",
   " 篇": {
     "en": " articles",
     "zh-Hans": " 篇"
@@ -132,6 +152,8 @@
     "en": " articles.",
     "zh-Hans": " 篇。"
   },
+  " 篇内容。": " cached item(s).",
+  " 篇内容，断网亦可直接阅读。": " item(s) for offline reading.",
   " 篇文章。": {
     "en": " article(s).",
     "zh-Hans": " 篇文章。"
@@ -140,14 +162,20 @@
     "en": " article reference(s)",
     "zh-Hans": " 篇文章引用"
   },
+  " 篇文章引用了旧路径（勾选自动更新）：": " article(s) reference the old path (check to rewrite automatically):",
+  " 篇文章引用了本文（": " article(s) link to this post (",
   " 篇文章的标签/分类。": {
     "en": " article(s).",
     "zh-Hans": " 篇文章的标签/分类。"
   },
+  " 篇文章链接到了本文（": " article(s) link to this post (",
   " 篇文章，原文可在版本历史中查看。": {
     "en": " articles. The original text is in version history.",
     "zh-Hans": " 篇文章，原文可在版本历史中查看。"
   },
+  " 篇草稿": " draft(s)",
+  " 篇（最多保留 80 篇，退出配对自动清空）。": " item(s) cached offline (up to 80, cleared on sign-out).",
+  " 篇）": " article(s))",
   " 篇，修改 ": {
     "en": " articles, edited ",
     "zh-Hans": " 篇，修改 "
@@ -156,6 +184,7 @@
     "en": " articles, updated ",
     "zh-Hans": " 篇，更新 "
   },
+  " 篇：新增 ": " total: new ",
   " 行": {
     "en": " lines",
     "zh-Hans": " 行"
@@ -620,6 +649,10 @@
   "%@：%@。点击发布这篇文章。": {
     "en": "%@: %@. Click to publish this article.",
     "zh-Hans": "%@：%@。点击发布这篇文章。"
+  },
+  "%@：仅压缩单帧 JPEG，已保留原图。": {
+    "en": "%@: Only single-frame JPEGs can be compressed. The original was kept.",
+    "zh-Hans": "%@：仅压缩单帧 JPEG，已保留原图。"
   },
   "%d 个已有提交将推送到 origin/%@；这次没有新的文件提交。": {
     "en": {
@@ -1294,6 +1327,7 @@
     "zh-Hans": "AI 扩写章节"
   },
   "AI 批量维护": "AI Batch Maintenance",
+  "AI 批量维护完成：已更新 ": "AI batch maintenance complete: updated ",
   "AI 接口地址无效。": "The AI endpoint is invalid.",
   "AI 描述": {
     "en": "AI description",
@@ -1385,11 +1419,13 @@
   },
   "AI 连接方式": "AI connection method",
   "AI 连接未更改，请检查凭据和地址后重试。": "The AI connection was not changed. Check the credentials and endpoint, then try again.",
+  "AI 连接正常：": "AI connection OK: ",
   "AI 连接测试失败（%@%@）：%@": {
     "en": "AI connection test failed (%@%@): %@",
     "zh-Hans": "AI 连接测试失败（%@%@）：%@"
   },
   "AI 连接测试失败，请检查地址、授权、凭据和网络后重试。": "The AI connection test failed. Check the endpoint, authorization, credentials, and network, then try again.",
+  "AI 连接测试失败：": "AI connection test failed: ",
   "AI 选区改写建议（需确认后应用）": "Suggested revision to the selection. Review before applying.",
   "AI 配置、授权或 Key 已变化，之前的连接测试结果已失效。": "The AI configuration, consent, or key changed, so the previous connection test result is no longer valid.",
   "AI 需要 API Key": "AI Requires an API Key",
@@ -2009,6 +2045,7 @@
   },
   "SEO 建议": "SEO Suggestions",
   "SEO 摘要": "SEO Summary",
+  "SEO 摘要与标签": "SEO Summary & Tags",
   "SEO 检查": {
     "en": "SEO Check",
     "zh-Hans": "SEO 检查"
@@ -4039,6 +4076,10 @@
   "• \"精确短语\"：按完整短语匹配（如 \"Apple Silicon\"）": "• \"Exact phrase\": matches an exact phrase (e.g. \"Apple Silicon\")",
   "• -排除词：排除特定词（如 AI -广告）": "• -exclude: excludes a term (e.g. AI -ads)",
   "• OR：匹配任意一个词（如 Swift OR Rust）": "• OR: matches either term (e.g. Swift OR Rust)",
+  "• 列表": {
+    "en": "• List",
+    "zh-Hans": "• 列表"
+  },
   "• 空格 / AND：同时匹配多个词（如 SwiftUI macOS）": "• Space / AND: matches all terms (e.g. SwiftUI macOS)",
   "…以及另外 %lld 个未列出的资源文件。": {
     "en": {
@@ -4055,7 +4096,19 @@
     "en": "↑↓ · ↵ / Tab",
     "zh-Hans": "↑↓ · ↵ / Tab"
   },
+  "↑行": {
+    "en": "↑Line",
+    "zh-Hans": "↑行"
+  },
+  "↓行": {
+    "en": "↓Line",
+    "zh-Hans": "↓行"
+  },
   "⇧⌘K": "⇧⌘K",
+  "− 对照文章　+ 当前正文": {
+    "en": "− Reference   + Current text",
+    "zh-Hans": "− 对照文章　+ 当前正文"
+  },
   "−%@": "−%@",
   "−%@ 行": "−%@ lines",
   "−%lld": {
@@ -4121,6 +4174,7 @@
     "en": "” URL?",
     "zh-Hans": "」的地址？"
   },
+  "」的访问授权？": "'?",
   "」？": {
     "en": "\"?",
     "zh-Hans": "」？"
@@ -4195,6 +4249,10 @@
     "en": "Previous",
     "zh-Hans": "上一步"
   },
+  "上一篇": {
+    "en": "Previous",
+    "zh-Hans": "上一篇"
+  },
   "上一篇文章": "Previous Article",
   "上一页": {
     "en": "Previous page",
@@ -4228,6 +4286,7 @@
     "zh-Hans": "上个月"
   },
   "上传图片": "Upload Image",
+  "上传图片自动转为 WebP（需宿主机支持）": "Auto-convert uploaded images to WebP (requires host support)",
   "上传本地文件（支持 PDF / Markdown / 网页 / Word / EPUB / 图片，最多 6 MiB）": {
     "en": "Upload a local file (PDF, Markdown, HTML, Word, EPUB, or image, up to 6 MiB)",
     "zh-Hans": "上传本地文件（支持 PDF / Markdown / 网页 / Word / EPUB / 图片，最多 6 MiB）"
@@ -4236,6 +4295,7 @@
     "en": "Upload Local Audio to Transcribe (WAV/MP3/M4A, max 6 MiB)",
     "zh-Hans": "上传本地音频转写（WAV/MP3/M4A，最多 6 MiB）"
   },
+  "上传自动转 WebP": "Auto-convert to WebP",
   "上传附件（最多 6 MiB）": {
     "en": "Upload Attachment (max 6 MiB)",
     "zh-Hans": "上传附件（最多 6 MiB）"
@@ -4284,6 +4344,10 @@
     "zh-Hans": "上移行"
   },
   "上级文件夹": "Parent Folder",
+  "上限 512 MiB。站点文章、图片、回收文件和配置需要另做完整冷备。": {
+    "en": "Limit 512 MiB. Back up articles, images, recycled files and configuration separately in a full offline backup.",
+    "zh-Hans": "上限 512 MiB。站点文章、图片、回收文件和配置需要另做完整冷备。"
+  },
   "下一个": {
     "en": "Next",
     "zh-Hans": "下一个"
@@ -4306,6 +4370,10 @@
   "下一步": {
     "en": "Next Step",
     "zh-Hans": "下一步"
+  },
+  "下一篇": {
+    "en": "Next",
+    "zh-Hans": "下一篇"
   },
   "下一篇文章": "Next Article",
   "下一页": {
@@ -4406,6 +4474,7 @@
   "与最近记录的仓库版本一致；不代表网站已部署": "Matches the last recorded repository version; this does not confirm website deployment",
   "专业严谨": "Professional and rigorous",
   "专业动作": "Advanced Actions",
+  "专注": "Focus",
   "专注模式": "Focus Mode",
   "丢弃": {
     "en": "Discard",
@@ -4429,6 +4498,10 @@
   },
   "两端对齐": "Justified",
   "两端对齐，并优化中文标点避头尾；RSS 正文同时启用悬挂标点": "Justify paragraphs and optimize CJK line-start and line-end punctuation; RSS articles also enable hanging punctuation",
+  "两篇正文相同": {
+    "en": "The two articles have identical text.",
+    "zh-Hans": "两篇正文相同"
+  },
   "严重程度": {
     "en": "Severity",
     "zh-Hans": "严重程度"
@@ -4455,6 +4528,7 @@
     "en": "Optimize CJK/Latin Typography",
     "zh-Hans": "中英文排版优化"
   },
+  "临时会话": "Temporary session",
   "为 RSS 高亮添加批注": {
     "en": "Add Note to RSS Highlight",
     "zh-Hans": "为 RSS 高亮添加批注"
@@ -4482,6 +4556,10 @@
   },
   "为编辑器使用自适应的暖白或暖黑背景。": "Use an adaptive warm light or warm dark background in the editor.",
   "为防止旧 API Key 发送到新地址，本次 AI 连接修改已取消。": "To prevent sending the old API key to a new address, this AI connection change was canceled.",
+  "主屏幕模式与 Safari 存储相互独立，请直接粘贴完整配对链接或配对码完成本次配对，随后点击“记住此设备”。": {
+    "en": "Home Screen mode uses storage separate from Safari. Paste the full pairing link or code here, then tap “Remember this device”.",
+    "zh-Hans": "主屏幕模式与 Safari 存储相互独立，请直接粘贴完整配对链接或配对码完成本次配对，随后点击“记住此设备”。"
+  },
   "主工作台数据文件已缺失。已停止保存，原始数据未被覆盖。": {
     "en": "The primary workspace file is missing. Saving was stopped; existing data was not overwritten.",
     "zh-Hans": "主工作台数据文件已缺失。已停止保存，原始数据未被覆盖。"
@@ -4578,6 +4656,11 @@
     "en": "Heading 5 · H5",
     "zh-Hans": "五级标题 · H5"
   },
+  "交换": {
+    "en": "Swap",
+    "zh-Hans": "交换"
+  },
+  "交换包不能超过 8 MiB。": "Workspace exchange file cannot exceed 8 MiB.",
   "交换左右并排文档": {
     "en": "Swap Left and Right Documents",
     "zh-Hans": "交换左右并排文档"
@@ -4589,6 +4672,10 @@
   "交换文件无效或超过 80 MiB 上限。": {
     "en": "The exchange file is invalid or exceeds the 80 MiB limit.",
     "zh-Hans": "交换文件无效或超过 80 MiB 上限。"
+  },
+  "交换编辑与对照文章": {
+    "en": "Swap editor and reference articles",
+    "zh-Hans": "交换编辑与对照文章"
   },
   "亲切随笔": "Warm and personal",
   "仅 Markdown 文件支持逐块协调，已使用完整源码。": "Only Markdown files support hunk-by-hunk resolution. Full Source is used.",
@@ -4635,6 +4722,10 @@
     "en": "Allows only loopback endpoints (127.0.0.1 / localhost) or local .mlmodelc models; library content is never sent remotely.",
     "zh-Hans": "仅允许本机回环接口（127.0.0.1 / localhost）或本地 .mlmodelc 模型，绝不向远端发送资料库内容。"
   },
+  "仅列出与上一段完全相同的副本。请保留有意重复的段落。": {
+    "en": "Each paragraph shown is identical to the one above it. Leave intentional repeats unchecked.",
+    "zh-Hans": "仅列出与上一段完全相同的副本。请保留有意重复的段落。"
+  },
   "仅列出体积或尺寸较大的 JPEG、PNG、HEIC、TIFF；瘦身前会再次校验文件。": {
     "en": "Only large JPEG, PNG, HEIC, and TIFF files are listed; files are verified again before optimization.",
     "zh-Hans": "仅列出体积或尺寸较大的 JPEG、PNG、HEIC、TIFF；瘦身前会再次校验文件。"
@@ -4656,6 +4747,14 @@
   "仅在临时目录生成公开版本，结束后清理。": {
     "en": "The public build uses a temporary directory that is removed when the check finishes.",
     "zh-Hans": "仅在临时目录生成公开版本，结束后清理。"
+  },
+  "仅在本机比对文字变化，未核实内容是否准确。": {
+    "en": "Text changes are compared on this Mac. Check the details for accuracy.",
+    "zh-Hans": "仅在本机比对文字变化，未核实内容是否准确。"
+  },
+  "仅在本机识别所选页。空白页也可能出现在列表中。": {
+    "en": "Only the selected pages will be recognized on this Mac. Blank pages may also appear in this list.",
+    "zh-Hans": "仅在本机识别所选页。空白页也可能出现在列表中。"
   },
   "仅在本机阅读和搜索，不发送给远程 AI。": {
     "en": "Read and search locally only; never sent to remote AI.",
@@ -4682,6 +4781,8 @@
   },
   "仅快进更新当前分支。": "Update the current branch by fast-forward only.",
   "仅忽略当前问题": "Ignore only this occurrence",
+  "仅恢复所选的字段与正文段落？当前版本将先保存为快照。": "Restore only the selected fields and body hunks? The current version will be saved as a snapshot first.",
+  "仅恢复所选项": "Restore Selected Only",
   "仅按路径初筛；导入时仍会校验内容和 slug": {
     "en": "Paths are prefiltered only; content and slug are still validated during import",
     "zh-Hans": "仅按路径初筛；导入时仍会校验内容和 slug"
@@ -4710,7 +4811,16 @@
     "en": "Only safe static SVG images are supported.",
     "zh-Hans": "仅支持静态安全的 SVG 图片。"
   },
+  "仅支持预览单帧 JPEG 图片。": {
+    "en": "Only single-frame JPEGs can be previewed.",
+    "zh-Hans": "仅支持预览单帧 JPEG 图片。"
+  },
+  "仅收藏": "Starred only",
   "仅文件状态变化，没有文本差异。": "Only file status changed; no text differences.",
+  "仅显示前 600 行差异。": {
+    "en": "Showing the first 600 changed lines.",
+    "zh-Hans": "仅显示前 600 行差异。"
+  },
   "仅显示当前站点的非私密文章 · 已选 %@ / 最多 300 篇": "Non-private articles from this site only · %@ selected / maximum 300",
   "仅显示当前站点的非私密文章 · 已选 %lld / 最多 300 篇": {
     "en": {
@@ -4721,8 +4831,13 @@
   },
   "仅显示最近 30 条 RSS 稍后阅读文章与高亮。": "Shows only the 30 most recent RSS articles saved for later and highlights.",
   "仅显示本次会话的编辑记录。": "Shows edit records from this article session only.",
+  "仅更新勾选文章的已登记附件和可确认的正文图片。先保存恢复版本，保留全部原文件。": {
+    "en": "Only registered attachments and verified image references in selected articles will change. Recovery versions are saved first. All original files are kept.",
+    "zh-Hans": "仅更新勾选文章的已登记附件和可确认的正文图片。先保存恢复版本，保留全部原文件。"
+  },
   "仅替换以下链接目标，保留链接文字、查询参数和锚点；更新前会创建恢复版本。": "Only the link targets below will change. Link labels, query parameters, and fragments are preserved. Recovery versions will be created first.",
   "仅有本机语义或泛词检索信号，未发现可展示的具体主题词": "Only local semantic or broad search signals were found, with no specific topic terms to show.",
+  "仅未读": "Unread only",
   "仅未读文章": "Unread Only",
   "仅本地": {
     "en": "Local Only",
@@ -4741,6 +4856,10 @@
   "仅本地草稿导出失败：%@": "Failed to export local-only draft: %@",
   "仅本地草稿已不存在，未执行导出。": "Local-only draft no longer exists; export not performed.",
   "仅本地草稿已导出：%@": "Local-only draft exported: %@",
+  "仅本地草稿（不写入站点）": {
+    "en": "Local draft only (keep out of the site)",
+    "zh-Hans": "仅本地草稿（不写入站点）"
+  },
   "仅本地草稿，不绑定站点": "Local-only draft, not assigned to a site",
   "仅本地草稿，未绑定站点": "Local-only draft, no site assigned",
   "仅本机可用": "This Mac Only",
@@ -4749,6 +4868,11 @@
     "zh-Hans": "仅本机可见"
   },
   "仅本次会话": "This Session Only",
+  "仅查找当前列表中文件内容完全相同的图片。副本大小按每组保留一份计算，实际可释放空间可能不同。": {
+    "en": "Only identical files in the current list are grouped. Duplicate size excludes one copy per group. Actual space savings may vary.",
+    "zh-Hans": "仅查找当前列表中文件内容完全相同的图片。副本大小按每组保留一份计算，实际可释放空间可能不同。"
+  },
+  "仅查看已缓存内容": "Browse Cached Only",
   "仅核对本地资料；远程来源：未检查。": {
     "en": "Checking local sources only. Remote source: Not checked.",
     "zh-Hans": "仅核对本地资料；远程来源：未检查。"
@@ -4778,11 +4902,16 @@
     "zh-Hans": "仅看错误"
   },
   "仅移到回收站…": "Move to Trash Only…",
+  "仅站点文章支持网址别名改名联动。": "Slug rename with link updates is only available for site articles.",
   "仅筛选标题、Slug、摘要、标签、分类和路径；正文请使用全文搜索。": {
     "en": "Filters titles, slugs, summaries, tags, categories, and paths. Use full-text search for article bodies.",
     "zh-Hans": "仅筛选标题、Slug、摘要、标签、分类和路径；正文请使用全文搜索。"
   },
   "仅自己看": "Personal Only",
+  "仅补空白": {
+    "en": "Fill Empty Fields",
+    "zh-Hans": "仅补空白"
+  },
   "仅选区": "Selection Only",
   "仅选空缺": {
     "en": "Select Empty Only",
@@ -4791,6 +4920,10 @@
   "仅选空缺项": {
     "en": "Select Missing Only",
     "zh-Hans": "仅选空缺项"
+  },
+  "仅预览当前文件，未修改文章或原图。": {
+    "en": "This preview leaves the article and original file unchanged.",
+    "zh-Hans": "仅预览当前文件，未修改文章或原图。"
   },
   "今天": "Today",
   "今年": {
@@ -4806,6 +4939,10 @@
   "仍有待处理步骤。": {
     "en": "Additional steps remain.",
     "zh-Hans": "仍有待处理步骤。"
+  },
+  "仍未识别的页码": {
+    "en": "Pages still without text",
+    "zh-Hans": "仍未识别的页码"
   },
   "仍然下线": {
     "en": "Unpublish anyway",
@@ -5185,6 +5322,7 @@
   "使用所选模型更新当前 AI 连接档案": "Update the current AI connection profile with the selected model",
   "使用扫描到的 origin %@ 写入当前站点配置，然后诊断仓库连接。": "Use the detected origin %@ for this site, then diagnose the repository connection.",
   "使用本机保存的原始网页归档预览新版清洗结果": "Preview cleaned content using the original webpage archive saved on this Mac",
+  "使用模型：": "Model: ",
   "使用此目录": "Use This Folder",
   "使用站点默认分享图": {
     "en": "Use the site default social image",
@@ -5206,9 +5344,14 @@
     "en": "For example, my-article",
     "zh-Hans": "例如 my-article"
   },
+  "例如：AI 深度长文": "e.g. Deep AI Essays",
   "例如：OpenAI 写作、工作账号": {
     "en": "For example: OpenAI writing or work account",
     "zh-Hans": "例如：OpenAI 写作、工作账号"
+  },
+  "例如：灵感, 摘录": {
+    "en": "e.g., ideas, notes",
+    "zh-Hans": "例如：灵感, 摘录"
   },
   "例如：静音推广文章": {
     "en": "e.g., Mute sponsored posts",
@@ -5222,6 +5365,7 @@
   "侧栏已显示": "Sidebar shown",
   "侧栏已隐藏": "Sidebar hidden",
   "保存": "Save",
+  "保存 ": "Saves: ",
   "保存 AI API Key": "Save AI API Key",
   "保存 API Key": {
     "en": "Save API Key",
@@ -5238,6 +5382,10 @@
   "保存、发布、切换分支或回到前台时按需检查；仅自动导入可确认没有本地编辑的文章。": "Check on demand after saves, publishes, branch switches, or returning to the foreground; import only articles confirmed to have no local edits.",
   "保存、发布、切换分支或回到前台时按需检查；文章导入需要手动确认。": "Check on demand after saves, publishes, branch switches, or returning to the foreground; article imports require manual confirmation.",
   "保存为新版本": "Save as New Version",
+  "保存为纯笔记": {
+    "en": "Save as note",
+    "zh-Hans": "保存为纯笔记"
+  },
   "保存为通用草稿（暂不绑定具体站点）": "Save as general draft (unattached to any site)",
   "保存仓库访问令牌": "Save Repository Access Token",
   "保存令牌": "Save Token",
@@ -5353,6 +5501,10 @@
   "保存文章": "Save Article",
   "保存文章、摘录笔记、插入写作引用或新建灵感草稿": "Save the article, capture a note, insert a writing citation, or create an idea draft",
   "保存文章摘要": "Save Article Summary",
+  "保存方式": {
+    "en": "Save as",
+    "zh-Hans": "保存方式"
+  },
   "保存时会将所选文件复制进本机资料库。": "The selected files will be copied into this Mac's library when you save.",
   "保存查询": {
     "en": "Save search",
@@ -5435,6 +5587,10 @@
     "en": "Retention and Database Maintenance",
     "zh-Hans": "保留周期和数据库整理"
   },
+  "保留对方的修改": {
+    "en": "Keep Their Changes",
+    "zh-Hans": "保留对方的修改"
+  },
   "保留并稍后处理": "Keep and Handle Later",
   "保留当前对话并新建": "Keep Current Conversation and Start New",
   "保留恢复副本并采用项目版本": "Keep recovery copy and use project version",
@@ -5458,13 +5614,10 @@
   },
   "保留草稿并退出": "Keep drafts and quit",
   "保留软件草稿和项目版本，不会改写项目文件": "Keep the app draft and project version without changing the project file.",
-  "保留，不再提示": {
-    "en": "Keep and Stop Warning",
-    "zh-Hans": "保留，不再提示"
-  },
   "信任并启用 hooks": "Trust and enable hooks",
   "信任此仓库 hooks…": "Trust hooks for this repository…",
   "信息": "Information",
+  "信笺": "Letter",
   "修复 %lld 条资料": {
     "en": {
       "one": "Repair %lld item",
@@ -5504,6 +5657,10 @@
     "en": "Modified",
     "zh-Hans": "修改时间"
   },
+  "修改范围": {
+    "en": "Articles to edit",
+    "zh-Hans": "修改范围"
+  },
   "修改订阅地址": "Edit Subscription Address",
   "修改重复文章的 slug 或日期后，再重新选择目标站点。": "Change the slug or date of conflicting articles, then choose the target site again.",
   "候选模型的文本接口能力未验证；请选择后主动测试。": {
@@ -5516,6 +5673,14 @@
   "停止并收起迷你播客播放器": {
     "en": "Stop and dismiss mini podcast player",
     "zh-Hans": "停止并收起迷你播客播放器"
+  },
+  "停止并转写": {
+    "en": "Stop & transcribe",
+    "zh-Hans": "停止并转写"
+  },
+  "停止录音": {
+    "en": "Stop recording",
+    "zh-Hans": "停止录音"
   },
   "停止播放": "Stop Playback",
   "停止朗读": "Stop Reading Aloud",
@@ -5611,6 +5776,7 @@
     "zh-Hans": "元数据干净"
   },
   "元数据没有变化": "No metadata changes",
+  "元数据：": "Metadata: ",
   "先保存 API Key，再获取可用模型。": "Save the API key before fetching available models.",
   "先保存到本机；开启 iCloud 同步后会上传笔记与附件。": "Saved on this Mac first. Notes and attachments upload to iCloud when sync is enabled.",
   "先保留软件草稿恢复副本，再采用当前项目版本": "Keep a recovery copy of the app draft before using the current project version.",
@@ -5631,6 +5797,14 @@
   "先启用此服务的数据发送授权，再获取模型列表。": {
     "en": "Enable data sharing for this service before fetching models.",
     "zh-Hans": "先启用此服务的数据发送授权，再获取模型列表。"
+  },
+  "先在 Git 中检查已暂存的文件，单独处理这些改动后再审阅发布清单。": {
+    "en": "Inspect staged files in Git and handle those changes separately before reviewing the publish list again.",
+    "zh-Hans": "先在 Git 中检查已暂存的文件，单独处理这些改动后再审阅发布清单。"
+  },
+  "先在 Git 中解决合并冲突，确认文件内容后再重新审阅。": {
+    "en": "Resolve the merge conflicts in Git and check the files before reviewing again.",
+    "zh-Hans": "先在 Git 中解决合并冲突，确认文件内容后再重新审阅。"
   },
   "先在正文中选择文字，再打开选区工具。": "Select text in the body first, then open selection tools.",
   "先处理文章检查结果，再发布。": {
@@ -5656,6 +5830,10 @@
     "zh-Hans": "先检查备份…"
   },
   "先比较本地、远程和最终结果；只有点击底部应用按钮后，才会写入工作区并执行 git add 或 git rm。": "Compare the local, remote, and final result first. The worktree changes and git add or git rm runs only after you click the apply button below.",
+  "先比较本地和远端版本，保留需要的修改并完成同步后再审阅。": {
+    "en": "Compare local and remote versions, keep the changes you need and sync before reviewing again.",
+    "zh-Hans": "先比较本地和远端版本，保留需要的修改并完成同步后再审阅。"
+  },
   "先生成替换预览": {
     "en": "Generate Replacement Preview First",
     "zh-Hans": "先生成替换预览"
@@ -5677,6 +5855,10 @@
   "全局共享，适用于所有站点": "Shared globally across all sites",
   "全局搜索": "Global Search",
   "全屏最终合并版编辑区": "Full-Screen Final Merged Editor",
+  "全屏详情": {
+    "en": "Full inspector",
+    "zh-Hans": "全屏详情"
+  },
   "全文": {
     "en": "Entire Article",
     "zh-Hans": "全文"
@@ -5783,6 +5965,10 @@
     "zh-Hans": "全部目录"
   },
   "全部站点": "All Sites",
+  "全部站点文章": {
+    "en": "All site articles",
+    "zh-Hans": "全部站点文章"
+  },
   "全部类别": "All Categories",
   "全部类型": "All Types",
   "全部级别": {
@@ -5803,6 +5989,7 @@
     "en": "All Highlight Colors",
     "zh-Hans": "全部高亮色彩"
   },
+  "公众号富文本": "WeChat Rich Text",
   "公开": "Public",
   "公开 %@ 天，私密 %@ 天，同日交叠 %@ 天": {
     "en": "Public %@ days, private %@ days, overlap %@ days",
@@ -5938,6 +6125,7 @@
     "en": "The shared item does not match its saved import record.",
     "zh-Hans": "共享暂存项与已保存的导入记录不匹配。"
   },
+  "共发现 ": "Found ",
   "共同基线": {
     "en": "Common base",
     "zh-Hans": "共同基线"
@@ -5946,6 +6134,10 @@
   "共同基线查看窗口": "Common Base Viewer Window",
   "共同基线（stage 1）- %@": "Common Base (Stage 1) - %@",
   "共同基线（stage 1）内容：": "Common Base (Stage 1) Content:",
+  "共同标签或分类「%@」": {
+    "en": "Shares tags or categories “%@”",
+    "zh-Hans": "共同标签或分类「%@」"
+  },
   "共同编辑": "Coediting",
   "共同编辑已开启，等待正文输入稳定。": "Coediting is on. Waiting for typing to settle.",
   "共同编辑已暂停。": "Coediting is paused.",
@@ -5971,6 +6163,7 @@
   },
   "关联翻译草稿未创建：%@": "Linked translation draft was not created: %@",
   "关联译文": "Linked translation",
+  "关键词筛选": "Keyword filter",
   "关闭": "Close",
   "关闭 AI 助手": "Close AI Assistant",
   "关闭 AI 快捷切换": {
@@ -6018,6 +6211,10 @@
   "关闭大纲": {
     "en": "Close Outline",
     "zh-Hans": "关闭大纲"
+  },
+  "关闭对照": {
+    "en": "Close Comparison",
+    "zh-Hans": "关闭对照"
   },
   "关闭并排对照": {
     "en": "Close Split Comparison",
@@ -6105,6 +6302,10 @@
   },
   "其他站点正在处理": "Another site is processing",
   "其他订阅": "Other subscription",
+  "其他设备": {
+    "en": "Another device",
+    "zh-Hans": "其他设备"
+  },
   "其他问题": {
     "en": "Other Issues",
     "zh-Hans": "其他问题"
@@ -6149,6 +6350,7 @@
   "内容目录": "Content directory",
   "内容目录和文章路径必须是仓库内的相对路径，且文章路径必须位于内容目录内并包含 {slug}。": "The content directory and article path must be repository-relative, and the article path must stay inside the content directory and include {slug}.",
   "内容目录：%@": "Content directory: %@",
+  "内容相同": "Identical",
   "内容相同的同路径文件": "Same-Path Files with Identical Content",
   "内容维护": "Content Maintenance",
   "内容范围": "Content Scope",
@@ -6164,6 +6366,7 @@
     "en": "Content Masking",
     "zh-Hans": "内容遮挡"
   },
+  "内嵌可读取的图片附件": "Embed readable image attachments",
   "内部链接无法解析": "Unresolvable Internal Link",
   "再次同步以继续处理剩余条目。": {
     "en": "Sync again to process the remaining entries.",
@@ -6204,12 +6407,14 @@
     "en": "Writing Calendar",
     "zh-Hans": "写作日历"
   },
+  "写作活跃热力图": "Writing Activity Heatmap",
   "写作生成": "Writing Generation",
   "写作目标": {
     "en": "Writing goal",
     "zh-Hans": "写作目标"
   },
   "写作纸张": "Writing Paper",
+  "写作统计与热力图": "Writing Stats & Heatmap",
   "写作编辑器": "Writing Editor",
   "写作联动": {
     "en": "Writing Loop",
@@ -6307,6 +6512,10 @@
   "准备就绪，可以发送一次最小请求验证当前服务。": "Ready to send one minimal request to verify the current service.",
   "减小 JPEG 文件体积": "Reduce JPEG file size",
   "减少列表层级": "Decrease List Level",
+  "减少缩进": {
+    "en": "Outdent",
+    "zh-Hans": "减少缩进"
+  },
   "凭据暂不可访问": {
     "en": "Credentials temporarily inaccessible",
     "zh-Hans": "凭据暂不可访问"
@@ -6376,6 +6585,10 @@
   },
   "分组卡片": "Grouped Card",
   "分组名称（例如：技术博客、播客）": "Folder name (e.g. Tech Blogs, Podcasts)",
+  "分组操作": {
+    "en": "Folder actions",
+    "zh-Hans": "分组操作"
+  },
   "分组方式": {
     "en": "Group by",
     "zh-Hans": "分组方式"
@@ -6498,6 +6711,7 @@
     "en": "Column Alignment",
     "zh-Hans": "列对齐"
   },
+  "列数": "Columns",
   "列表": {
     "en": "Lists",
     "zh-Hans": "列表"
@@ -6641,6 +6855,10 @@
     "en": "Delete Current Site Configuration?",
     "zh-Hans": "删除当前站点配置？"
   },
+  "删除当前第 %lld 行": {
+    "en": "Remove line %lld from the current article",
+    "zh-Hans": "删除当前第 %lld 行"
+  },
   "删除当前行": "Delete Current Row",
   "删除或移动 _index 会影响栏目导航，请确认这是本次预期的结构调整。": {
     "en": "Deleting or moving _index affects section navigation. Confirm that this structural change is intended.",
@@ -6661,6 +6879,7 @@
     "zh-Hans": "删除文章"
   },
   "删除智能视图": "Delete Smart View",
+  "删除智能视图「": "Delete smart view '",
   "删除服务器副本": {
     "en": "Delete server copy",
     "zh-Hans": "删除服务器副本"
@@ -6669,6 +6888,10 @@
   "删除正文标题": {
     "en": "Remove body title",
     "zh-Hans": "删除正文标题"
+  },
+  "删除此段": {
+    "en": "Delete this passage",
+    "zh-Hans": "删除此段"
   },
   "删除此连接…": {
     "en": "Delete this connection…",
@@ -6726,6 +6949,7 @@
   },
   "刷新全部 RSS 订阅": "Refresh All RSS Feeds",
   "刷新全部订阅": "Refresh All Feeds",
+  "刷新列表": "Refresh List",
   "刷新后会列出首页、独立页面、栏目页和年份页。": {
     "en": "Refresh to list the home page, standalone pages, sections and year archives.",
     "zh-Hans": "刷新后会列出首页、独立页面、栏目页和年份页。"
@@ -6733,6 +6957,10 @@
   "刷新图片目录": {
     "en": "Refresh image folders",
     "zh-Hans": "刷新图片目录"
+  },
+  "刷新对照": {
+    "en": "Refresh reference",
+    "zh-Hans": "刷新对照"
   },
   "刷新文章列表": {
     "en": "Refresh article list",
@@ -6806,9 +7034,17 @@
     "zh-Hans": "前移照片"
   },
   "剪藏网页": "Clip Web Page",
+  "剪藏网页正文": {
+    "en": "Clip webpage",
+    "zh-Hans": "剪藏网页正文"
+  },
   "副本 ": {
     "en": "Copies: ",
     "zh-Hans": "副本 "
+  },
+  "副本大小": {
+    "en": "Duplicate size",
+    "zh-Hans": "副本大小"
   },
   "副本状态尚未确认，请打开备份设置检查": "Copy status has not been confirmed. Open Backup Settings to check.",
   "功能模块": "Feature Modules",
@@ -6910,6 +7146,10 @@
     "en": "Compile highlights across multiple articles into a draft",
     "zh-Hans": "勾选多篇文章高亮批注汇总成稿"
   },
+  "勾选文章": {
+    "en": "Selected articles",
+    "zh-Hans": "勾选文章"
+  },
   "勾选文章（已选 %@ 篇 / %@ 条高亮）": {
     "en": "Select Articles (%1$@ selected / %2$@ highlights)",
     "zh-Hans": "勾选文章（已选 %1$@ 篇 / %2$@ 条高亮）"
@@ -6951,9 +7191,14 @@
     "en": "Includes Draft Field",
     "zh-Hans": "包含 draft 字段"
   },
+  "包含仅本地草稿": "Include local-only drafts",
   "包含仓库里所有未提交的改动：文章、图片、配置和主题，以及删除和重命名。": {
     "en": "Includes every uncommitted change in the repository: articles, images, configuration and themes, plus deletions and renames.",
     "zh-Hans": "包含仓库里所有未提交的改动：文章、图片、配置和主题，以及删除和重命名。"
+  },
+  "包含内容": {
+    "en": "Contains",
+    "zh-Hans": "包含内容"
   },
   "包含删除或重命名：%@": "Includes deletion or rename: %@",
   "包含子文件夹": {
@@ -6964,6 +7209,7 @@
     "en": "Includes Cover Image Field",
     "zh-Hans": "包含封面图字段"
   },
+  "包含站点文章": "Include site articles",
   "包含草稿": {
     "en": "Include drafts",
     "zh-Hans": "包含草稿"
@@ -6996,10 +7242,15 @@
   "匹配字段": "Match Field",
   "匹配方式": "Match Mode",
   "区分大小写": "Match Case",
+  "半屏对照": {
+    "en": "Half-sheet",
+    "zh-Hans": "半屏对照"
+  },
   "单张图片最多 6 MiB。": {
     "en": "Images may be up to 6 MiB each.",
     "zh-Hans": "单张图片最多 6 MiB。"
   },
+  "单次最多处理 20 篇文章，请减少勾选数量。": "At most 20 articles can be processed at once. Select fewer articles.",
   "单行横向微滚动": {
     "en": "Single-line horizontal scrolling",
     "zh-Hans": "单行横向微滚动"
@@ -7063,6 +7314,10 @@
     "zh-Hans": "压缩 JPEG"
   },
   "压缩冗长表达，保持核心信息密度": "Remove repetition while keeping the main points",
+  "压缩对比": {
+    "en": "Compare Compression",
+    "zh-Hans": "压缩对比"
+  },
   "压缩所选 JPEG": {
     "en": "Compress selected JPEGs",
     "zh-Hans": "压缩所选 JPEG"
@@ -7075,6 +7330,10 @@
   },
   "原分支：%@": "Original branch: %@",
   "原因：%@": "Reason: %@",
+  "原图": {
+    "en": "Original",
+    "zh-Hans": "原图"
+  },
   "原头存在多个封面字段": {
     "en": "The source header contains multiple cover fields",
     "zh-Hans": "原头存在多个封面字段"
@@ -7159,6 +7418,10 @@
   "原笔记已在其他设备更新；你的输入已保存为本机冲突副本。可以继续编辑副本，或关闭窗口。": "The original note changed on another device. Your input is saved as a local conflict copy. You can keep editing the copy or close this window.",
   "原笔记已更新；你的输入尚未写入副本。请重试保存副本后再关闭。": "The original note changed. Your draft is not saved as a copy yet. Retry saving a copy before closing.",
   "原记录、站点或文章已变化，请关闭后重新核对。": "The original record, site, or article has changed. Close this review and check again.",
+  "原路径已有文章": {
+    "en": "An article already exists at the original path",
+    "zh-Hans": "原路径已有文章"
+  },
   "去配置": {
     "en": "Configure",
     "zh-Hans": "去配置"
@@ -7345,6 +7608,10 @@
   "发布流程已中断；如果远端请求已经发出，请刷新仓库状态确认结果。": "The publishing workflow was stopped. If a remote request had already been sent, refresh the repository status to confirm the result.",
   "发布演练完成": "Publish Rehearsal Complete",
   "发布状态": "Publishing Status",
+  "发布状态与预览": {
+    "en": "Publishing Status and Preview",
+    "zh-Hans": "发布状态与预览"
+  },
   "发布状态轮询": {
     "en": "Deployment Status Polling",
     "zh-Hans": "发布状态轮询"
@@ -7453,6 +7720,18 @@
     },
     "zh-Hans": "发现 %lld 个自动备份校验失败，请重新备份或检查保存位置。"
   },
+  "发现 %lld 处未清理的冲突段，首处在第 %lld 行。请核对两侧内容，保留所需版本并删除冲突标记。": {
+    "en": "Found %lld unresolved conflicts, starting on line %lld. Compare both sides, keep the intended text and remove the conflict markers.",
+    "zh-Hans": "发现 %lld 处未清理的冲突段，首处在第 %lld 行。请核对两侧内容，保留所需版本并删除冲突标记。"
+  },
+  "发现 %lld 处编辑标记，首处在第 %lld 行。请核对是否仍需补充内容。": {
+    "en": "Found %lld in total, starting on line %lld. Check whether any content is missing.",
+    "zh-Hans": "发现 %lld 处编辑标记，首处在第 %lld 行。请核对是否仍需补充内容。"
+  },
+  "发现 %lld 处重复，第 %lld 行起的段落与上一段相同。请核对是否重复粘贴。": {
+    "en": "Found %lld in total. The paragraph starting on line %lld matches the previous one. Check for an accidental paste.",
+    "zh-Hans": "发现 %lld 处重复，第 %lld 行起的段落与上一段相同。请核对是否重复粘贴。"
+  },
   "发现 %lld 项冲突，当前操作不会执行": {
     "en": {
       "one": "Found %lld Conflict; This Action Will Not Run",
@@ -7475,6 +7754,7 @@
     "zh-Hans": "发现来源变化"
   },
   "发现结果": "Discovery Results",
+  "发表 ": "Published: ",
   "发表的文章": {
     "en": "Published articles",
     "zh-Hans": "发表的文章"
@@ -7626,6 +7906,10 @@
     },
     "zh-Hans": "另外 %lld 个片段"
   },
+  "另存为新文件，保留原文": {
+    "en": "Save as a new file and keep the existing article",
+    "zh-Hans": "另存为新文件，保留原文"
+  },
   "另存为新笔记": {
     "en": "Save as new note",
     "zh-Hans": "另存为新笔记"
@@ -7684,6 +7968,14 @@
   "只可选择当前站点的公开文章。仅发送所选范例，提炼结果经你确认后保存。": "Only public articles from the current site can be selected. Only the selected examples are sent, and the extracted result is saved after your confirmation.",
   "只在本机使用 Vision OCR；不会上传原图。": "Uses Vision OCR only on this Mac; the original image is never uploaded.",
   "只导出本次选中的笔记和附件；笔记包可由另一台设备导入。": "Exports only the selected notes and attachments; another device can import the package.",
+  "只建议补回前后文一致、当前文章中未出现的旧版正文。保留已有勾选，请在预览时核对这些行是否曾被有意删除。": {
+    "en": "Suggestions include missing lines with unchanged surrounding text. Your selections stay checked. Review the preview for lines you meant to delete.",
+    "zh-Hans": "只建议补回前后文一致、当前文章中未出现的旧版正文。保留已有勾选，请在预览时核对这些行是否曾被有意删除。"
+  },
+  "只恢复下列内容，其他改动将保留。恢复前会保存当前版本。": {
+    "en": "Only the changes below will be applied. Other edits will be kept. The current version will be saved first.",
+    "zh-Hans": "只恢复下列内容，其他改动将保留。恢复前会保存当前版本。"
+  },
   "只把当前分支快进到已审阅的远端提交；确认前不会改变 HEAD 或工作区。": {
     "en": "Only fast-forward the current branch to reviewed remote commits; confirmation does not change HEAD or the working tree.",
     "zh-Hans": "只把当前分支快进到已审阅的远端提交；确认前不会改变 HEAD 或工作区。"
@@ -7717,6 +8009,14 @@
     "zh-Hans": "只生成脱敏副本，并清除定位、设备、作者等嵌入元数据；不会覆盖原图。"
   },
   "只看改动": "Changes only",
+  "只补入识别成功的页面，原始 PDF 和旧版本都会保留。": {
+    "en": "Only newly recognized pages will be added. The original PDF and previous versions will be kept.",
+    "zh-Hans": "只补入识别成功的页面，原始 PDF 和旧版本都会保留。"
+  },
+  "只补全未填写的字段。已有标签或分类会保留，多个值用逗号分隔。": {
+    "en": "Only empty fields will be filled. Existing tags and categories are preserved. Separate multiple values with commas.",
+    "zh-Hans": "只补全未填写的字段。已有标签或分类会保留，多个值用逗号分隔。"
+  },
   "只读报告": "Read-Only Report",
   "只读比较本机保存的版本；不会修改文章。远程来源：未检查。": {
     "en": "Read-only comparison of locally saved versions. The article will not change. Remote source: Not checked.",
@@ -7807,13 +8107,23 @@
     "zh-Hans": "可管理页面"
   },
   "可继续编辑；绑定站点后才会检查发布条件。": "Keep writing. Publishing checks begin after you assign a site.",
+  "可编辑的文章已变化": {
+    "en": "The list of editable articles has changed",
+    "zh-Hans": "可编辑的文章已变化"
+  },
   "可缩放图片": "Resizable Images",
   "可能匹配": {
     "en": "Possible match",
     "zh-Hans": "可能匹配"
   },
   "可能相关（%lld）": "Possibly related (%lld)",
+  "可节省 %@（%@）": {
+    "en": "Save %@ (%@)",
+    "zh-Hans": "可节省 %@（%@）"
+  },
   "可见性": "Visibility",
+  "可视化插入 Markdown 块": "Insert Markdown Block",
+  "可视化插入表格/代码块/提示框/脚注": "Insert table, code block, callout, or footnote",
   "可访问": "Reachable",
   "可转 WebP": "WebP-convertible Images",
   "可选优化 · %d": {
@@ -7836,7 +8146,13 @@
     "en": "Choose a local, external disk, or cloud folder.",
     "zh-Hans": "可选择本机、外置磁盘或云盘文件夹。"
   },
+  "可选标题": "Optional title",
+  "可选标题（留空按时间自动命名）": {
+    "en": "Optional title (defaults to timestamp)",
+    "zh-Hans": "可选标题（留空按时间自动命名）"
+  },
   "可选能力探测": "Optional Capability Probes",
+  "可选自定义表头（逗号分隔，如：功能, NAS 版, 桌面版）": "Optional custom headers (comma-separated)",
   "可选，例如：技术博客": {
     "en": "Optional, e.g. Tech Blogs",
     "zh-Hans": "可选，例如：技术博客"
@@ -7876,11 +8192,21 @@
   "合并后的完整 Markdown 已保存。": "The merged complete Markdown was saved.",
   "合并尚未完成": "Merge Not Finished",
   "合并方式": "Merge Mode",
+  "合并结果": {
+    "en": "Merged Version",
+    "zh-Hans": "合并结果"
+  },
+  "合并结果已载入，请核对后手动保存。": {
+    "en": "Merged edits loaded. Review them and save manually.",
+    "zh-Hans": "合并结果已载入，请核对后手动保存。"
+  },
   "合成结构化草稿": {
     "en": "Compile Structured Draft",
     "zh-Hans": "合成结构化草稿"
   },
   "合计字词": "Combined Count",
+  "吊销": "Revoke",
+  "吊销设备「": "Revoke access for device '",
   "同一字段的问题已合并，可逐篇处理。": {
     "en": "Issues for the same field are grouped; address them article by article.",
     "zh-Hans": "同一字段的问题已合并，可逐篇处理。"
@@ -8009,6 +8335,7 @@
     "en": "Duplicate Line Below",
     "zh-Hans": "向下复制当前行"
   },
+  "向文章中的外部 HTTPS/HTTP 链接发送探测请求检查死链（最多检查前 40 条外链）？": "Probe external HTTPS/HTTP links in articles for dead links (up to the first 40 external links)?",
   "向量模型名称（例如 bge-m3 / nomic-embed-text）": {
     "en": "Embedding model name (e.g. bge-m3 / nomic-embed-text)",
     "zh-Hans": "向量模型名称（例如 bge-m3 / nomic-embed-text）"
@@ -8025,6 +8352,10 @@
   "含音频播客": {
     "en": "Podcast Episodes with Audio",
     "zh-Hans": "含音频播客"
+  },
+  "含风险/阻断": {
+    "en": "Risks / Blocks",
+    "zh-Hans": "含风险/阻断"
   },
   "听文章": "Listen",
   "启动 %@": "Start %@",
@@ -8111,6 +8442,10 @@
     "en": "Recycle Bin Storage",
     "zh-Hans": "回收站暂存"
   },
+  "回收站版本": {
+    "en": "Recycled version",
+    "zh-Hans": "回收站版本"
+  },
   "回收站资料不会参与全文搜索或语义检索": {
     "en": "Items in Trash are excluded from full-text and semantic search",
     "zh-Hans": "回收站资料不会参与全文搜索或语义检索"
@@ -8191,6 +8526,10 @@
     "en": "Image must be 4 MiB or smaller.",
     "zh-Hans": "图片不能超过 4 MiB。"
   },
+  "图片不能超过 4 MiB，或浏览器暂不支持转换此 HEIC 图片。": {
+    "en": "Images must be 4 MiB or smaller, or this browser cannot convert this HEIC image.",
+    "zh-Hans": "图片不能超过 4 MiB，或浏览器暂不支持转换此 HEIC 图片。"
+  },
   "图片与媒体": {
     "en": "Images & Media",
     "zh-Hans": "图片与媒体"
@@ -8259,6 +8598,10 @@
   },
   "图片已是 WebP，无需转换": "The image is already WebP; no conversion is needed",
   "图片建议比例：%@。%@": "Suggested image ratio: %@. %@",
+  "图片引用已修改，但保存未完成。请重试保存或从版本历史恢复。": {
+    "en": "Image references changed, but saving did not finish. Retry saving or restore from version history.",
+    "zh-Hans": "图片引用已修改，但保存未完成。请重试保存或从版本历史恢复。"
+  },
   "图片或文章在预览后已变化，请重新预览处理范围。": {
     "en": "Images or articles changed after this preview. Review the affected items again.",
     "zh-Hans": "图片或文章在预览后已变化，请重新预览处理范围。"
@@ -8318,6 +8661,10 @@
   "图片来源：%@": {
     "en": "Image source: %@",
     "zh-Hans": "图片来源：%@"
+  },
+  "图片查重": {
+    "en": "Find Duplicates",
+    "zh-Hans": "图片查重"
   },
   "图片格式不支持": {
     "en": "Unsupported image format.",
@@ -8417,6 +8764,7 @@
     "zh-Hans": "在 %@ 找到 %lld 个 RSS / Atom 订阅。"
   },
   "在 Finder 中显示": "Show in Finder",
+  "在 Front Matter 自动写入旧路径 aliases 重定向": "Automatically add old route to front matter aliases",
   "在 Mac 上选择含内容目录的站点项目后，这里会显示站点页面。": {
     "en": "Select a site project with a content directory on your Mac to see its pages here.",
     "zh-Hans": "在 Mac 上选择含内容目录的站点项目后，这里会显示站点页面。"
@@ -8430,6 +8778,7 @@
   "在 RepoPress 中订阅 ${url}": "Subscribe to ${url} in RepoPress",
   "在 macOS 屏幕右上角显示浏览器工作台与快捷速记入口。": "Show Browser Workspace and quick note entry in the top-right macOS menu bar.",
   "在 macOS 顶部菜单栏显示最新未读文章数量与快速标记已读入口。": "Show latest unread count and quick mark-as-read actions in the macOS menu bar.",
+  "在 workbench.json 启用 allowWorkspaceBackup 后可在浏览器手动创建或下载快照。": "Enable allowWorkspaceBackup in workbench.json to create or download snapshots from the browser.",
   "在“%@”下新建子文件夹": {
     "en": "New Subfolder in “%@”",
     "zh-Hans": "在“%@”下新建子文件夹"
@@ -8466,6 +8815,10 @@
     "zh-Hans": "在列表右键菜单或右侧详情栏即可调整资料的 AI 语料角色。"
   },
   "在发布检查中查看": "View in Publish Checks",
+  "在另一栏对照": {
+    "en": "Compare in Other Pane",
+    "zh-Hans": "在另一栏对照"
+  },
   "在右侧并排对照": {
     "en": "Compare in Right Split",
     "zh-Hans": "在右侧并排对照"
@@ -8488,6 +8841,10 @@
   "在各设备上登录同一 iCloud 账号，并开启笔记同步。": "Sign in to the same iCloud account and enable note sync on each device.",
   "在命令面板中搜索文章正文": "Search article content in the command palette",
   "在命令面板的文章范围搜索标题、正文和元数据": "Search titles, content, and metadata in the Articles scope of the command palette",
+  "在图库中定位": {
+    "en": "Show in Gallery",
+    "zh-Hans": "在图库中定位"
+  },
   "在图库中选择图片，查看文件信息和文章中的用法。": "Select an image in the gallery to view its file details and where it is used in articles.",
   "在图片工作台检查此文": {
     "en": "Inspect This Article in Image Workbench",
@@ -8595,6 +8952,7 @@
   "在系统浏览器中打开原文": "Open Original in System Browser",
   "在系统浏览器中打开当前文章；按住可打开菜单": "Open the current article in the system browser; press and hold for a menu",
   "在系统默认应用中打开完整源文件": "Open Full Source File in Default App",
+  "在线": "Online",
   "在线数据库备份": {
     "en": "Online Database Backup",
     "zh-Hans": "在线数据库备份"
@@ -8709,6 +9067,10 @@
     "zh-Hans": "增加与减少未知"
   },
   "增加列表层级": "Increase List Level",
+  "增加缩进": {
+    "en": "Indent",
+    "zh-Hans": "增加缩进"
+  },
   "增加：未知；减少：未知。": {
     "en": "Added: unknown; removed: unknown.",
     "zh-Hans": "增加：未知；减少：未知。"
@@ -8804,6 +9166,10 @@
     "en": "Copy Markdown Citation",
     "zh-Hans": "复制 Markdown 引用"
   },
+  "复制 Markdown 链接": {
+    "en": "Copy Markdown Link",
+    "zh-Hans": "复制 Markdown 链接"
+  },
   "复制 PR/MR": {
     "en": "Copy PR/MR",
     "zh-Hans": "复制 PR/MR"
@@ -8849,6 +9215,8 @@
     "en": "Copy full text",
     "zh-Hans": "复制全文"
   },
+  "复制全部审查报告": "Copy All Review Reports",
+  "复制公众号格式": "Copy for WeChat",
   "复制冲突摘要": {
     "en": "Copy Conflict Summary",
     "zh-Hans": "复制冲突摘要"
@@ -8942,6 +9310,7 @@
   },
   "复制恢复原文": "Copy Recovery Source",
   "复制所选 Markdown": "Copy Selected Markdown",
+  "复制报告": "Copy Report",
   "复制推送信息": {
     "en": "Copy Push Info",
     "zh-Hans": "复制推送信息"
@@ -9000,6 +9369,7 @@
     "en": "Copy Relative Path",
     "zh-Hans": "复制相对路径"
   },
+  "复制知乎格式": "Copy for Zhihu",
   "复制章节": "Duplicate Section",
   "复制结果": {
     "en": "Copy Result",
@@ -9099,6 +9469,8 @@
     "zh-Hans": "外部链接"
   },
   "外部链接无法访问": "External link unavailable",
+  "外链死链巡检": "Audit External Links",
+  "外链死链巡检结果": "External Link Audit Results",
   "多个标签用逗号分隔（可选）": {
     "en": "Comma-separated tags (optional)",
     "zh-Hans": "多个标签用逗号分隔（可选）"
@@ -9215,6 +9587,10 @@
   "字段、模板与预览": {
     "en": "Fields, Templates, and Preview",
     "zh-Hans": "字段、模板与预览"
+  },
+  "字段已变化，请刷新预览或取消勾选此文。": {
+    "en": "This field has changed. Refresh the preview or deselect this article.",
+    "zh-Hans": "字段已变化，请刷新预览或取消勾选此文。"
   },
   "字符": "characters",
   "存储与清理": "Storage and Cleanup",
@@ -9337,6 +9713,7 @@
     "en": "Locate issue: %@",
     "zh-Hans": "定位问题：%@"
   },
+  "定时自动备份与本地快照": "Scheduled Auto Backups & Local Snapshots",
   "宝石蓝": {
     "en": "Sapphire",
     "zh-Hans": "宝石蓝"
@@ -9367,7 +9744,6 @@
     "zh-Hans": "审阅 %lld 处引用更新…"
   },
   "审阅 Git 改动": "Review Git Changes",
-  "审阅 Slug 引用更新": "Review Slug Reference Updates",
   "审阅发布": {
     "en": "Review publishing",
     "zh-Hans": "审阅发布"
@@ -9380,9 +9756,17 @@
   "审阅并变基同步…": "Review and Rebase Sync…",
   "审阅并安全同步远端…": "Review and Safe Sync Remote…",
   "审阅文件内容": "Review file contents",
+  "审阅文章地址变更": {
+    "en": "Review Article URL Changes",
+    "zh-Hans": "审阅文章地址变更"
+  },
   "审阅范围": {
     "en": "Review scope",
     "zh-Hans": "审阅范围"
+  },
+  "审阅重复段落": {
+    "en": "Review Repeated Paragraphs",
+    "zh-Hans": "审阅重复段落"
   },
   "宽屏": "Wide",
   "宽度": {
@@ -9398,6 +9782,10 @@
     "en": "Sign provenance.txt from a clean public build snapshot with OpenPGP and optional OpenTimestamps proof",
     "zh-Hans": "对公开构建快照的 provenance.txt 签发 OpenPGP 分离式签名与可选 OpenTimestamps 时间戳"
   },
+  "对方已保存的版本": {
+    "en": "Latest Saved Version",
+    "zh-Hans": "对方已保存的版本"
+  },
   "对方版本": {
     "en": "Incoming version",
     "zh-Hans": "对方版本"
@@ -9406,6 +9794,14 @@
   "对比离线修改": {
     "en": "Compare offline edits",
     "zh-Hans": "对比离线修改"
+  },
+  "对照文章": {
+    "en": "Compare Articles",
+    "zh-Hans": "对照文章"
+  },
+  "对照文章有新版本": {
+    "en": "New reference version available",
+    "zh-Hans": "对照文章有新版本"
   },
   "对现有文章运行": "Run on Existing Articles",
   "对话": {
@@ -9422,6 +9818,7 @@
     "en": "Align / width",
     "zh-Hans": "对齐/宽度"
   },
+  "对齐方式": "Alignment",
   "对齐表格": "Format Table",
   "导入": "Import",
   "导入 OPML": "Import OPML",
@@ -9435,10 +9832,12 @@
     "en": "Importing…",
     "zh-Hans": "导入中…"
   },
+  "导入为仅本地草稿（推荐，不改动站点文件）": "Import as local-only drafts (recommended, leaves site files untouched)",
   "导入为新草稿": {
     "en": "Import as a new draft",
     "zh-Hans": "导入为新草稿"
   },
+  "导入为站点未发布草稿（含图片附件）": "Import as unpublished site drafts (with image attachments)",
   "导入候选文章": {
     "en": "Import Candidate Articles",
     "zh-Hans": "导入候选文章"
@@ -9465,6 +9864,7 @@
   "导入外部内容，或在设备之间交换站点配置、草稿和附件。": "Import external content, or exchange site settings, drafts, and attachments between devices.",
   "导入外部站点内容，或交换 iPhone、iPad 与 Mac 的站点配置、草稿和附件。": "Import external site content, or exchange site settings, drafts, and attachments between iPhone, iPad, and Mac.",
   "导入外部阅读器的 OPML 订阅列表或导出本机所有订阅源备份。": "Import OPML subscription feeds from external readers or export local subscription backups.",
+  "导入完成：已追加 ": "Import complete: added ",
   "导入完成：新增 ": {
     "en": "Import complete: added ",
     "zh-Hans": "导入完成：新增 "
@@ -9475,6 +9875,7 @@
     "en": "Import complete: %lld added, %lld updated.",
     "zh-Hans": "导入完成：新增 %lld 篇，更新 %lld 篇。"
   },
+  "导入并对比 .rpworkspaceexchange": "Import & Compare .rpworkspaceexchange",
   "导入所选文章": {
     "en": "Import selected articles",
     "zh-Hans": "导入所选文章"
@@ -9490,6 +9891,7 @@
     "en": "Incoming version",
     "zh-Hans": "导入版本"
   },
+  "导入目标": "Import destination",
   "导入站点与草稿…": "Import Sites and Drafts…",
   "导入笔记": "Import Notes",
   "导入笔记文件…": "Import Notes File…",
@@ -9518,6 +9920,7 @@
     "zh-Hans": "导入预览已失效，请重新选择来源。"
   },
   "导出": "Export",
+  "导出 .rpworkspaceexchange（兼容 Mac / iOS）": "Export .rpworkspaceexchange (Mac / iOS compatible)",
   "导出 CSV": "Export CSV",
   "导出 HTML": {
     "en": "Export HTML",
@@ -9588,6 +9991,7 @@
     "zh-Hans": "导出完整文章"
   },
   "导出工作台故障文件": "Export Workbench Recovery Files",
+  "导出当前站点的文章、本地草稿与内嵌图片为标准 v2 交换包（含 SHA-256 完整性摘要，不含密码与凭据）。": "Export site articles, local drafts, and embedded images as a standard v2 exchange package (with SHA-256 checksums, no passwords or credentials).",
   "导出所选的 %@ 条笔记": "Export the selected %@ notes",
   "导出所选的 %lld 条笔记": {
     "en": {
@@ -9625,6 +10029,7 @@
     "en": "Export Cross-Device Exchange",
     "zh-Hans": "导出跨端交换文件"
   },
+  "导出跨设备交换包": "Export Exchange Package",
   "导出重定向表": "Export Redirect Table",
   "导出高亮汇总": {
     "en": "Export Highlights Digest",
@@ -9644,6 +10049,10 @@
   "封面与图片": {
     "en": "Cover & Images",
     "zh-Hans": "封面与图片"
+  },
+  "封面图片不存在": {
+    "en": "Cover image not found",
+    "zh-Hans": "封面图片不存在"
   },
   "封面图片缺失": "Cover image missing",
   "封面字段需要在源码中添加": {
@@ -9692,6 +10101,10 @@
   "将保留的本地改动": {
     "en": "Local changes to preserve",
     "zh-Hans": "将保留的本地改动"
+  },
+  "将先保存每篇文章的恢复版本，再移除所选段落。不会发布文章。": {
+    "en": "A recovery version of each article will be saved before removing the selected paragraphs. No articles will be published.",
+    "zh-Hans": "将先保存每篇文章的恢复版本，再移除所选段落。不会发布文章。"
   },
   "将先生成预览，确认后保存到“%@”。": "A preview will be generated first. After confirmation, items will be saved to “%@”.",
   "将先生成预览，确认后保存到“未分类”。": "A preview will be generated first. After confirmation, items will be saved to Unfiled.",
@@ -9772,6 +10185,7 @@
     "en": "Convert image to WebP and update article references? The original will be moved to the image recycle bin.",
     "zh-Hans": "将图片转换为 WebP 并自动更新文章引用？原图将移入图片回收站。"
   },
+  "将在光标处插入引用 ": "Inserts reference ",
   "将在当前光标位置插入。": "Will be inserted at the current cursor position.",
   "将复用远端分支 %@ 与已写入的 commit，不会重新上传文件或自动合并。": {
     "en": "Reuse remote branch %@ and its existing commit. No files will be uploaded again or merged automatically.",
@@ -9816,6 +10230,10 @@
     "zh-Hans": "将当前播放时间戳与节目引用插入正在编辑的草稿"
   },
   "将当前文章保存到资料库，或联动到写作": "Save the current article to the knowledge library or connect it to writing",
+  "将当前筛选范围内的全部文章标为已读？": {
+    "en": "Mark all articles matching the current filters as read?",
+    "zh-Hans": "将当前筛选范围内的全部文章标为已读？"
+  },
   "将当前资料作为脚注参考插入正在编辑的文章": {
     "en": "Insert this item as a footnote reference in the active article",
     "zh-Hans": "将当前资料作为脚注参考插入正在编辑的文章"
@@ -9830,6 +10248,10 @@
     "zh-Hans": "将当前选中片段作为引用块插入正在编辑的文章"
   },
   "将当前速览列表中的未读文章标为已读": "Mark unread articles in the current peek list as read",
+  "将恢复本批文章的原引用和待处理旧地址，保留目标文章的新地址。若有后续编辑，整批撤销将停止。": {
+    "en": "This will restore the original links and return the old URLs to review. The target article keeps its new URL. If any affected article has changed, the entire undo will stop.",
+    "zh-Hans": "将恢复本批文章的原引用和待处理旧地址，保留目标文章的新地址。若有后续编辑，整批撤销将停止。"
+  },
   "将所选结果写入并暂存 ": {
     "en": "Write and stage the selected result for ",
     "zh-Hans": "将所选结果写入并暂存 "
@@ -10034,6 +10456,7 @@
     "zh-Hans": "尝试调整搜索词或切换任务状态筛选。"
   },
   "尝试调整搜索词或筛选条件。": "Try adjusting the search terms or filters.",
+  "尝试重新联机": "Retry Online",
   "就绪状态": {
     "en": "Readiness Status",
     "zh-Hans": "就绪状态"
@@ -10059,6 +10482,11 @@
     "en": "LAN address must use a dedicated port (1024–65535).",
     "zh-Hans": "局域网地址须使用独立端口（1024–65535）。"
   },
+  "局部恢复": {
+    "en": "Partial Restore",
+    "zh-Hans": "局部恢复"
+  },
+  "局部恢复（按字段或正文段落选择）": "Partial Restore (select fields or body hunks)",
   "局部渲染预览": {
     "en": "Live block previews",
     "zh-Hans": "局部渲染预览"
@@ -10070,6 +10498,10 @@
   "居中对齐": {
     "en": "Align Center",
     "zh-Hans": "居中对齐"
+  },
+  "展开": {
+    "en": "Expand",
+    "zh-Hans": "展开"
   },
   "展开 ": {
     "en": "Expand ",
@@ -10104,6 +10536,10 @@
     },
     "zh-Hans": "展开更多分支并搜索（共 %lld 个）"
   },
+  "展开标题区": {
+    "en": "Expand Header",
+    "zh-Hans": "展开标题区"
+  },
   "展开正文链接": {
     "en": "Show All Article Links",
     "zh-Hans": "展开正文链接"
@@ -10136,6 +10572,10 @@
   "工作区导航": {
     "en": "Workspace navigation",
     "zh-Hans": "工作区导航"
+  },
+  "工作区已保存，项目文件待写入": {
+    "en": "Workspace saved, project file pending",
+    "zh-Hans": "工作区已保存，项目文件待写入"
   },
   "工作区已关闭，请重新连接。": "The workspace has been closed. Please reconnect.",
   "工作区已切换。": {
@@ -10173,6 +10613,10 @@
   "工作台保存失败，文章信息未撤销。": {
     "en": "The workspace could not be saved. Article information was not undone.",
     "zh-Hans": "工作台保存失败，文章信息未撤销。"
+  },
+  "工作台保存失败，未恢复所选内容。": {
+    "en": "The workspace could not be saved. The selection was not restored.",
+    "zh-Hans": "工作台保存失败，未恢复所选内容。"
   },
   "工作台保存失败，译文未创建，原稿保持原样。": "The workspace could not be saved. No translation was created and the source is unchanged.",
   "工作台处于恢复保护中，文章信息未更新。": {
@@ -10230,6 +10674,11 @@
     "en": "Move Column Left",
     "zh-Hans": "左移当前列"
   },
+  "差异": {
+    "en": "Changes",
+    "zh-Hans": "差异"
+  },
+  "差异字段：": "Changed fields: ",
   "差异详情 (Diff)": {
     "en": "Diff Details",
     "zh-Hans": "差异详情 (Diff)"
@@ -10250,6 +10699,26 @@
   "已交给 RepoPress，等待导入": {
     "en": "Sent to RepoPress, awaiting import",
     "zh-Hans": "已交给 RepoPress，等待导入"
+  },
+  "已从 %lld 篇文章移除 %lld 个重复段落。可从版本历史恢复。": {
+    "en": {
+      "format": "Removed %#@paragraphs@ from %#@articles@. You can restore the text from version history.",
+      "substitutions": {
+        "articles": {
+          "argNum": 1,
+          "formatSpecifier": "lld",
+          "one": "%arg article",
+          "other": "%arg articles"
+        },
+        "paragraphs": {
+          "argNum": 2,
+          "formatSpecifier": "lld",
+          "one": "%arg repeated paragraph",
+          "other": "%arg repeated paragraphs"
+        }
+      }
+    },
+    "zh-Hans": "已从 %lld 篇文章移除 %lld 个重复段落。可从版本历史恢复。"
   },
   "已从开头继续查找。": "Search continued from the beginning.",
   "已从末尾继续查找。": "Search continued from the end.",
@@ -10283,6 +10752,10 @@
     "en": "Saved to the local workspace. Not committed or published.",
     "zh-Hans": "已保存到本地工作台，未提交或发布。"
   },
+  "已保存到本地草稿。": {
+    "en": "Saved to local drafts.",
+    "zh-Hans": "已保存到本地草稿。"
+  },
   "已保存到项目": "Saved to the project",
   "已保存在系统钥匙串中（留空保持不变）": {
     "en": "Saved in Keychain (leave blank to keep current)",
@@ -10293,6 +10766,7 @@
     "en": "Conversation copy saved.",
     "zh-Hans": "已保存对话副本。"
   },
+  "已保存智能视图：": "Saved smart view: ",
   "已保存替代文字和图注。": {
     "en": "Alt text and caption saved.",
     "zh-Hans": "已保存替代文字和图注。"
@@ -10302,6 +10776,10 @@
     "zh-Hans": "已保存正文文件"
   },
   "已保存版本": "Saved version",
+  "已保存版本 · 只读": {
+    "en": "Saved copy · Read-only",
+    "zh-Hans": "已保存版本 · 只读"
+  },
   "已保存版本快照。": {
     "en": "Version snapshot saved.",
     "zh-Hans": "已保存版本快照。"
@@ -10363,6 +10841,10 @@
     "en": "Closed",
     "zh-Hans": "已关闭"
   },
+  "已写入站点文件。": {
+    "en": "Saved to the site file.",
+    "zh-Hans": "已写入站点文件。"
+  },
   "已准备无 Git 标记的合并草稿；请审阅后再应用。": "A merge draft without Git markers is ready; review it before applying.",
   "已切回订阅摘要。": {
     "en": "Reverted to original feed summary.",
@@ -10376,12 +10858,17 @@
     "en": "Switched to the new site.",
     "zh-Hans": "已切换到新站点。"
   },
+  "已创建仅本地草稿，尚未加入站点。": {
+    "en": "Local draft created. It has not been added to the site.",
+    "zh-Hans": "已创建仅本地草稿，尚未加入站点。"
+  },
   "已创建关联笔记": "Linked note created",
   "已创建关联翻译草稿；原稿文字保持不变。": "Created a linked translation draft. The source text is unchanged.",
   "已创建并切换到分支 ": {
     "en": "Created and switched to branch ",
     "zh-Hans": "已创建并切换到分支 "
   },
+  "已创建本地快照：": "Created local snapshot: ",
   "已创建草稿页面；可编辑源文件并保存预览。": {
     "en": "Draft page created. Edit the source, then save and preview.",
     "zh-Hans": "已创建草稿页面；可编辑源文件并保存预览。"
@@ -10393,6 +10880,7 @@
     "zh-Hans": "已删除对话副本。"
   },
   "已删除并暂存 %@，正在刷新冲突列表。": "Deleted and staged %@. Refreshing conflicts.",
+  "已删除智能视图。": "Deleted smart view.",
   "已删除正文开头的重复标题，可撤销恢复。": {
     "en": "Removed the repeated title at the start of the body. You can undo this.",
     "zh-Hans": "已删除正文开头的重复标题，可撤销恢复。"
@@ -10440,6 +10928,10 @@
   },
   "已取消导出。": "Export cancelled.",
   "已取消插入图片。": "Image insertion was canceled.",
+  "已取消收藏。": {
+    "en": "Removed from starred.",
+    "zh-Hans": "已取消收藏。"
+  },
   "已取消草稿标记，尚未发布；可改回草稿。": "The draft flag is cleared but the article is not published yet. You can change it back to a draft.",
   "已取消选择音频。": {
     "en": "Audio selection was cancelled.",
@@ -10448,6 +10940,15 @@
   "已取消；成功保存的结果保留，可以继续。": {
     "en": "Cancelled. Successfully saved results are preserved, and you can continue.",
     "zh-Hans": "已取消；成功保存的结果保留，可以继续。"
+  },
+  "已合并不同位置的修改。请核对差异，载入后仍需手动保存。": {
+    "en": "Changes in separate places have been combined. Review the differences, then load the result and save it manually.",
+    "zh-Hans": "已合并不同位置的修改。请核对差异，载入后仍需手动保存。"
+  },
+  "已吊销该设备授权。": "Device access revoked.",
+  "已同步离线收集的 ": {
+    "en": "Synced ",
+    "zh-Hans": "已同步离线收集的 "
   },
   "已启用": {
     "en": "Enabled",
@@ -10462,7 +10963,12 @@
     },
     "zh-Hans": "已启用 %lld 项来源、作者或标签筛选"
   },
+  "已启用定时备份：每 ": "Scheduled backup enabled: every ",
   "已启用远程访问": "Remote Access Enabled",
+  "已回到上次保存的位置": {
+    "en": "Resumed at the last saved position",
+    "zh-Hans": "已回到上次保存的位置"
+  },
   "已回滚 ": {
     "en": "Rolled back ",
     "zh-Hans": "已回滚 "
@@ -10569,6 +11075,7 @@
     "en": "Full Text Copied",
     "zh-Hans": "已复制全文"
   },
+  "已复制全部审查报告。": "Copied all review reports.",
   "已复制冲突": {
     "en": "Copied Conflicts",
     "zh-Hans": "已复制冲突"
@@ -10628,6 +11135,7 @@
     "en": "Copied full diff.",
     "zh-Hans": "已复制完整差异。"
   },
+  "已复制审查报告。": "Copied review report.",
   "已复制工作台地址": "Copied Workspace URL",
   "已复制差异": {
     "en": "Diff Copied",
@@ -10775,6 +11283,10 @@
   "已复制远端路径。": "Remote path copied.",
   "已复制部署诊断。": "Deployment diagnostics copied.",
   "已复制重定向 CSV。": "Redirect CSV copied.",
+  "已复制链接": {
+    "en": "Link Copied",
+    "zh-Hans": "已复制链接"
+  },
   "已复制锚点链接：%@": "Anchor link copied: %@",
   "已复制预计网址。": {
     "en": "Copied expected URL.",
@@ -10816,6 +11328,7 @@
     "zh-Hans": "已完成中英文排版优化。"
   },
   "已完成中英文排版规范化（盘古间距）。": "Chinese and English text spacing has been normalized (Pangu spacing).",
+  "已完成改名": "Renamed slug",
   "已完成离线缓存，共提取并持久化 %@ 篇截断文章全文。": {
     "en": "Offline caching completed. Extracted and persisted full text for %@ truncated articles.",
     "zh-Hans": "已完成离线缓存，共提取并持久化 %@ 篇截断文章全文。"
@@ -10824,11 +11337,19 @@
     "en": "Site cryptographic provenance signed",
     "zh-Hans": "已完成站点密码学存证签发"
   },
+  "已完成选择。请核对合并结果，载入后仍需手动保存。": {
+    "en": "All choices made. Review the result, then load it and save manually.",
+    "zh-Hans": "已完成选择。请核对合并结果，载入后仍需手动保存。"
+  },
   "已定位到任务目标。": "Task target located.",
   "已定位到匹配的代码围栏标记。": "Located the matching code fence.",
   "已定位到指定发布记录": "Located specified release record",
   "已定位到正文。": "Moved to the article body.",
   "已定位到正文匹配内容。": "Located the matching passage in the body.",
+  "已定位到浏览器上次保存的位置。": {
+    "en": "Resumed at the last position saved in the browser.",
+    "zh-Hans": "已定位到浏览器上次保存的位置。"
+  },
   "已定位到第 %lld 行的%@。": "Located line %lld: %@.",
   "已对 %@ 篇文章应用自动化规则。": "Applied automation rules to %@ articles.",
   "已对 %lld 篇文章应用自动化规则。": {
@@ -10877,6 +11398,7 @@
     },
     "zh-Hans": "已导出 %lld 条笔记。"
   },
+  "已导出交换包：": "Exported exchange package: ",
   "已导出备份：": {
     "en": "Backup exported: ",
     "zh-Hans": "已导出备份："
@@ -10996,6 +11518,7 @@
     "en": "Note archived.",
     "zh-Hans": "已归档笔记。"
   },
+  "已忽略的体检项": "Ignored Health Issues",
   "已忽略的检查": "Ignored checks",
   "已忽略设置（%lld）": {
     "en": {
@@ -11004,8 +11527,10 @@
     },
     "zh-Hans": "已忽略设置（%lld）"
   },
+  "已忽略该体检项（正文修改后将自动重新检查）。": "Health issue ignored (will recheck automatically if content changes).",
   "已恢复 %@ 篇文章为新建仅本地草稿。": "Restored as new Local-only Drafts: %@.",
   "已恢复上次未保存的 Front Matter 原文，请修正后再切换文章。": "Restored the previously unsaved Front Matter source. Fix it before switching articles.",
+  "已恢复全部已忽略的体检项。": "Restored all ignored health issues.",
   "已恢复图片 ": {
     "en": "Restored image ",
     "zh-Hans": "已恢复图片 "
@@ -11022,6 +11547,7 @@
     "en": "Restored note to main list.",
     "zh-Hans": "已恢复笔记到主列表。"
   },
+  "已恢复联网并同步 ": "Back online and synced ",
   "已截断": {
     "en": "Clipped",
     "zh-Hans": "已截断"
@@ -11088,6 +11614,7 @@
     "en": "Re-cleaned webpage content with the current extractor.",
     "zh-Hans": "已按当前提取器重新清洗正文。"
   },
+  "已按所选项完成局部恢复。": "Completed partial restore of selected items.",
   "已按站点检查设置忽略 %d 项可选提醒": {
     "en": {
       "one": "%d optional finding ignored per Site Checks settings",
@@ -11095,6 +11622,7 @@
     },
     "zh-Hans": "已按站点检查设置忽略 %d 项可选提醒"
   },
+  "已探测的外链均可正常访问。": "All probed external links are reachable.",
   "已接受 AI 修改并追加到文章末尾。": "Accepted the AI edit and appended it to the article.",
   "已接受 AI 修改并追加到文章末尾；可按 ⌘Z 撤销。": "Accepted the AI edit and appended it to the article. Press ⌘Z to undo.",
   "已接受所选 AI 修改。": {
@@ -11121,6 +11649,7 @@
   },
   "已插入 %@ 个视频。": "Inserted %@ Videos.",
   "已插入 %@ 张图片，请完善图片信息。": "Inserted %@ images. Complete their image details.",
+  "已插入 Markdown 块。": "Inserted Markdown block.",
   "已插入 RSS 引用块。": "The RSS blockquote was inserted.",
   "已插入 RSS 脚注。": "The RSS footnote was inserted.",
   "已插入%@。": "Inserted %@.",
@@ -11148,9 +11677,14 @@
     "en": "Starred",
     "zh-Hans": "已收藏"
   },
+  "已收藏文章。": {
+    "en": "Starred article.",
+    "zh-Hans": "已收藏文章。"
+  },
   "已收起": "Collapsed",
   "已放入 RepoPress 待导入收件箱。": "Added to the RepoPress import inbox.",
   "已放弃无效 Front Matter 修改并还原已保存版本。": "Discarded invalid Front Matter changes and restored the saved version.",
+  "已断开 ": "Disconnected ",
   "已断开此设备的会话。": {
     "en": "This device has been disconnected.",
     "zh-Hans": "已断开此设备的会话。"
@@ -11247,6 +11781,14 @@
     "en": "Existing commit history (%d commits)",
     "zh-Hans": "已有提交历史（%d 个提交）"
   },
+  "已标为已读。": {
+    "en": "Marked as read.",
+    "zh-Hans": "已标为已读。"
+  },
+  "已标为未读。": {
+    "en": "Marked as unread.",
+    "zh-Hans": "已标为未读。"
+  },
   "已校验 upstream %@，未执行 fetch。": {
     "en": "Upstream %@ was verified. No fetch was performed.",
     "zh-Hans": "已校验 upstream %@，未执行 fetch。"
@@ -11258,6 +11800,10 @@
   "已核对上述提醒": {
     "en": "I reviewed these notices",
     "zh-Hans": "已核对上述提醒"
+  },
+  "已核对的图片中没有重复项。": {
+    "en": "No duplicates found among the images checked.",
+    "zh-Hans": "已核对的图片中没有重复项。"
   },
   "已核对远端源文件及完整正文；部署提交一致。": {
     "en": "Verified the remote source and complete article body against the deployed commit.",
@@ -11291,6 +11837,7 @@
     "en": "Emptied recycle bin: ",
     "zh-Hans": "已清空回收站："
   },
+  "已清空离线阅读缓存。": "Cleared offline reading cache.",
   "已清除 ": {
     "en": "Stripped EXIF from ",
     "zh-Hans": "已清除 "
@@ -11326,6 +11873,7 @@
     "en": "Known error identifiers: %@",
     "zh-Hans": "已知错误标识：%@"
   },
+  "已离线缓存 ": "Cached offline: ",
   "已移入回收站 ": {
     "en": "Moved to recycle bin: ",
     "zh-Hans": "已移入回收站 "
@@ -11351,6 +11899,11 @@
     "en": "Finished",
     "zh-Hans": "已结束"
   },
+  "已统一所选文章的图片引用，原文件均已保留。": {
+    "en": "Image references were updated in the selected articles. All original files were kept.",
+    "zh-Hans": "已统一所选文章的图片引用，原文件均已保留。"
+  },
+  "已缓存": "Cached",
   "已翻译": {
     "en": "Translated",
     "zh-Hans": "已翻译"
@@ -11362,6 +11915,14 @@
   "已自动切换动态端口": {
     "en": "Automatically switched to a dynamic port",
     "zh-Hans": "已自动切换动态端口"
+  },
+  "已自动压缩大图，正在上传并插入正文…": {
+    "en": "Compressed large image automatically; uploading and inserting…",
+    "zh-Hans": "已自动压缩大图，正在上传并插入正文…"
+  },
+  "已自动压缩并附带图片。": {
+    "en": "Compressed and attached image automatically.",
+    "zh-Hans": "已自动压缩并附带图片。"
   },
   "已自动合并 %d 个元数据字段和 %d 个正文片段。": {
     "en": {
@@ -11475,6 +12036,17 @@
     "en": "Skipped %1$lld unreadable attachment(s) (first: %2$@)",
     "zh-Hans": "已跳过 %1$lld 个无法读取的附件（首项：%2$@）"
   },
+  "已跳过 %lld 篇文章。请手动检查空白差异、冲突标记、未保存的输入或隐私设置。": {
+    "en": {
+      "one": "Skipped %lld article. Check for differences in spacing, conflict markers, unsaved edits or privacy settings.",
+      "other": "Skipped %lld articles. Check for differences in spacing, conflict markers, unsaved edits or privacy settings."
+    },
+    "zh-Hans": "已跳过 %lld 篇文章。请手动检查空白差异、冲突标记、未保存的输入或隐私设置。"
+  },
+  "已跳过无变化、内容被遮挡或不可用的文章。": {
+    "en": "Unchanged articles, articles with hidden content, and unavailable articles are skipped.",
+    "zh-Hans": "已跳过无变化、内容被遮挡或不可用的文章。"
+  },
   "已跳过无法读取的附件：%@": {
     "en": "Skipped unreadable attachment: %@",
     "zh-Hans": "已跳过无法读取的附件：%@"
@@ -11510,6 +12082,10 @@
     "zh-Hans": "已选 %@ / %@ 个字段"
   },
   "已选 %@ 条": "%@ Selected",
+  "已选 %@ 页，每次最多 %@ 页": {
+    "en": "Selected pages: %@ of %@ allowed per batch",
+    "zh-Hans": "已选 %@ 页，每次最多 %@ 页"
+  },
   "已选 %lld 张图片 · %@": {
     "en": {
       "one": "Selected %1$lld image · %2$@",
@@ -11634,6 +12210,10 @@
     "en": "Images Attached",
     "zh-Hans": "已附图片"
   },
+  "已附带分享文件：": {
+    "en": "Shared files attached: ",
+    "zh-Hans": "已附带分享文件："
+  },
   "已降低章节「%@」及子标题层级。": {
     "en": "Demoted section “%@” and its subheadings.",
     "zh-Hans": "已降低章节「%@」及子标题层级。"
@@ -11671,6 +12251,7 @@
     "en": "Year archive",
     "zh-Hans": "年份归档"
   },
+  "并写入重定向别名": " and added redirect alias",
   "并排对照": {
     "en": "Compare Side by Side",
     "zh-Hans": "并排对照"
@@ -11793,6 +12374,10 @@
   },
   "建议值": "Suggested value",
   "建议创建并校验第一个工作区备份": "Create and validate the first workspace backup",
+  "建议勾选“记住此设备”，避免手机后台清理标签页后需要重新配对。": {
+    "en": "Enable “Remember this device” so mobile browsers keep you paired when tabs reload in the background.",
+    "zh-Hans": "建议勾选“记住此设备”，避免手机后台清理标签页后需要重新配对。"
+  },
   "建议摘要": {
     "en": "Suggested Summary",
     "zh-Hans": "建议摘要"
@@ -11849,6 +12434,10 @@
   "开始写作": "Start writing",
   "开始前会为每篇受影响文章创建“批处理前”版本点。": "A pre-batch version point will be created for every affected article before processing begins.",
   "开始对话": "Start Conversation",
+  "开始录音": {
+    "en": "Start recording",
+    "zh-Hans": "开始录音"
+  },
   "开始日期": {
     "en": "Start Date",
     "zh-Hans": "开始日期"
@@ -12008,6 +12597,7 @@
     "en": "This is a preview summary. You can fetch the full article to read.",
     "zh-Hans": "当前为截断摘要，可提取原站全文阅读"
   },
+  "当前为明文局域网 HTTP 连接，仅可查看设备；吊销其他设备需使用 HTTPS 或本机回环连接。": "Plain LAN HTTP allows viewing devices only. Use HTTPS or loopback to revoke other devices.",
   "当前仅支持 GitHub 或 GitLab 的 HTTPS 地址，暂不支持 SSH 地址。": {
     "en": "Only GitHub or GitLab HTTPS URLs are currently supported; SSH URLs are not supported.",
     "zh-Hans": "当前仅支持 GitHub 或 GitLab 的 HTTPS 地址，暂不支持 SSH 地址。"
@@ -12057,10 +12647,12 @@
     "en": "Current branch: ",
     "zh-Hans": "当前分支："
   },
+  "当前列表没有可缓存的内容。": "No items in the current list to cache.",
   "当前判断：%@ · %@": {
     "en": "Current result: %@ · %@",
     "zh-Hans": "当前判断：%@ · %@"
   },
+  "当前区域暂无已缓存的离线内容。联机时可在侧栏「离线阅读缓存」中批量缓存。": "No cached offline items in this area yet. Use 'Offline Reading Cache' in the sidebar while online.",
   "当前发布状态：Git 操作待处理": "Publish status: Git operation needs attention",
   "当前发布状态：仓库待检查": "Publish status: repository needs checking",
   "当前变基流程不支持站点提交签名或受信 hooks，请在外部 Git 工具完成变基。": "The current rebase workflow does not support site commit signing or trusted hooks. Complete the rebase in an external Git tool.",
@@ -12078,6 +12670,7 @@
     "zh-Hans": "当前地址指向远程服务。发送请求前需要明确授权。"
   },
   "当前处于 detached HEAD，请先切回站点分支。": "The repository is in detached HEAD. Switch back to the site branch first.",
+  "当前处于离线状态，已打开本地缓存版本。": "Offline mode: opened locally cached copy.",
   "当前存储位置": "Current Storage Location",
   "当前对话": "Current Conversation",
   "当前对话已不可用，请关闭后重新选择对话。": {
@@ -12333,6 +12926,12 @@
     "zh-Hans": "当前目录没有图片。"
   },
   "当前磁盘上的外部修改": "Current external changes on disk",
+  "当前离线，已加入本地收集队列，恢复联网后将自动同步。": {
+    "en": "Offline. Queued locally and will sync automatically when back online.",
+    "zh-Hans": "当前离线，已加入本地收集队列，恢复联网后将自动同步。"
+  },
+  "当前离线，已暂存阅读状态，恢复联网后自动同步。": "Offline: saved reading state locally and will sync when back online.",
+  "当前离线，正在显示已缓存的 ": "Offline: showing ",
   "当前窗口无法打开 AI 助手": {
     "en": "Cannot open AI Assistant in this window",
     "zh-Hans": "当前窗口无法打开 AI 助手"
@@ -12352,6 +12951,7 @@
     "zh-Hans": "当前站点文章"
   },
   "当前站点文章搜索结果": "Current Site Article Search Results",
+  "当前站点暂无可维护的文章。": "No site articles available for maintenance.",
   "当前站点未发现健康问题。": {
     "en": "No health issues found in the current site.",
     "zh-Hans": "当前站点未发现健康问题。"
@@ -12398,6 +12998,10 @@
   "当前站点配置": "Current Site Configuration",
   "当前站点，切换站点后可分别配置": "Current site; settings can be configured separately for each site",
   "当前站点：%@": "Current Site: %@",
+  "当前章节": {
+    "en": "Current Section",
+    "zh-Hans": "当前章节"
+  },
   "当前章节没有可折叠的正文内容。": {
     "en": "The current section has no foldable body content.",
     "zh-Hans": "当前章节没有可折叠的正文内容。"
@@ -12450,6 +13054,7 @@
     "en": "Current Feed",
     "zh-Hans": "当前订阅源"
   },
+  "当前设备": "Current device",
   "当前语言未安装端侧离线语音识别模型，已停止以避免上传音频。": {
     "en": "No on-device offline speech model is installed for this locale; stopped to avoid uploading audio.",
     "zh-Hans": "当前语言未安装端侧离线语音识别模型，已停止以避免上传音频。"
@@ -12468,6 +13073,7 @@
     "en": "This connection's key has not been saved. Save it before switching, or stay on this page to keep editing.",
     "zh-Hans": "当前连接的 Key 尚未保存。切换前可先保存，或保留当前页面继续填写。"
   },
+  "当前连续天数": "Current Streak",
   "当前选择的%@文件": "Currently Selected %@ File",
   "当前阻断": "Current Blocker",
   "当前集合": "Current Collection",
@@ -12507,6 +13113,10 @@
   "待准备": "Not Ready",
   "待发": "Pending",
   "待发布": "Ready to publish",
+  "待发布变更": {
+    "en": "Pending Changes",
+    "zh-Hans": "待发布变更"
+  },
   "待发送图片": {
     "en": "Images to Send",
     "zh-Hans": "待发送图片"
@@ -12663,6 +13273,11 @@
   "快速修复": "Quick Fix",
   "忽略": "Ignore",
   "忽略可选检查：%@": "Ignore optional check: %@",
+  "忽略提示": {
+    "en": "Dismiss reminder",
+    "zh-Hans": "忽略提示"
+  },
+  "忽略此项": "Ignore",
   "忽略设置未能保存，请重新检查或确认存储状态后重试。": "The ignore settings could not be saved. Run the checks again or check storage, then retry.",
   "思考深度": {
     "en": "Reasoning Effort",
@@ -12804,6 +13419,11 @@
   },
   "恢复文章会自动取消尚未执行的仓库清理请求。": "Restoring an article automatically cancels any repository cleanup request that has not run.",
   "恢复文章并取消尚未执行的仓库清理请求": "Restore the article and cancel any pending repository cleanup request",
+  "恢复旧版第 %lld 行": {
+    "en": "Restore line %lld from the older version",
+    "zh-Hans": "恢复旧版第 %lld 行"
+  },
+  "恢复显示": "Restore",
   "恢复暂存的本地改动": {
     "en": "Restore stashed local changes",
     "zh-Hans": "恢复暂存的本地改动"
@@ -12946,6 +13566,10 @@
     "en": "All connections are configured.",
     "zh-Hans": "所有连接均已完成配置。"
   },
+  "所有页面都已有可检索文字。": {
+    "en": "All pages already have searchable text.",
+    "zh-Hans": "所有页面都已有可检索文字。"
+  },
   "所选 JSON 必须是由本应用保存的有效工作台快照。成功后应用会退出，重新打开即可载入。": "The selected JSON must be a valid workbench snapshot saved by this app. After recovery, the app will quit; reopen it to load the snapshot.",
   "所选两个版本的元数据与正文内容完全一致": {
     "en": "Metadata and body content are identical across both selected versions",
@@ -12973,7 +13597,6 @@
     "en": "This folder is empty. Choose a new workspace option to use it.",
     "zh-Hans": "所选文件夹是空的。如果要使用它，请选择“新建工作区”。"
   },
-  "所选文章中没有匹配的目标字段。": "No matching values were found in the selected articles.",
   "所选文章无效，请重新选择。": "The selected articles are invalid. Select them again.",
   "所选文章没有需要替换的匹配。": {
     "en": "No matches to replace in the selected articles.",
@@ -13008,6 +13631,10 @@
   "手动处理": "Handle Manually",
   "手动备份": "Manual Backup",
   "手动导出的备份不在此统计。": "Manually exported backups are not counted here.",
+  "手动编辑此段": {
+    "en": "Edit This Passage",
+    "zh-Hans": "手动编辑此段"
+  },
   "手动重试": "Retry Manually",
   "打印 / PDF": {
     "en": "Print / PDF",
@@ -13301,6 +13928,10 @@
   "扩写提纲为初稿": "Expand an outline into a draft",
   "扩大窗口后可使用详情栏": "Widen the window to use the Inspector",
   "扫描 Markdown 和常见站点文件中的静态引用，找出待确认资源、失效路径和可瘦身图片。": "Scan static references in Markdown and common site files to find assets to review, broken paths and images that can be optimized.",
+  "扫描 PDF 补识别": {
+    "en": "Recover text from scanned PDF pages",
+    "zh-Hans": "扫描 PDF 补识别"
+  },
   "扫描仓库": "Scan Repository",
   "扫描全仓库 Markdown 引用，清理孤立资源并安全压缩大图。": {
     "en": "Scan Markdown references across the repository, clean up orphaned resources, and safely compress large images.",
@@ -13352,6 +13983,10 @@
   "批量发布范围已变化，请先在发布面板核对批次。": "The batch publication scope has changed. Review the batch in the publishing panel first.",
   "批量处理": "Batch Actions",
   "批量复制到站点": "Copy Multiple to Site",
+  "批量审阅重复段落…": {
+    "en": "Review Repeated Paragraphs…",
+    "zh-Hans": "批量审阅重复段落…"
+  },
   "批量导入完成：新增 ": {
     "en": "Batch import complete: added ",
     "zh-Hans": "批量导入完成：新增 "
@@ -13361,6 +13996,7 @@
     "ja": "画像を一括書き出し",
     "zh-Hans": "批量导出图片"
   },
+  "批量推荐标签": "Suggest Tags in Batch",
   "批量操作，已选择 %lld 条资料": {
     "en": {
       "one": "Batch actions, %lld item selected",
@@ -13402,6 +14038,7 @@
     "en": "Manage tags in batch",
     "zh-Hans": "批量管理标签"
   },
+  "批量维护": "Batch Maintenance",
   "批量维护标签与分类": "Batch manage tags and categories",
   "批量补全缺失说明": {
     "en": "Fill missing descriptions",
@@ -13439,6 +14076,7 @@
   "找不到这篇文章的本地正文。": "The local body for this article could not be found.",
   "找不到这篇文章的本机正文。": "The body for this article could not be found on this Mac.",
   "找到第 %@ 项，共 %@ 项。": "Match %@ of %@.",
+  "技巧": "Tip",
   "技巧 (Tip)": {
     "en": "Tip",
     "zh-Hans": "技巧 (Tip)"
@@ -13463,6 +14101,7 @@
     "en": "Connect reading, research, and writing.",
     "zh-Hans": "把阅读、资料和写作连接起来。"
   },
+  "折叠 / 链接": "Details / Link",
   "折叠/展开当前章节": {
     "en": "Fold/Unfold Current Section",
     "zh-Hans": "折叠/展开当前章节"
@@ -13471,15 +14110,18 @@
     "en": "Expand or fold section editor",
     "zh-Hans": "折叠与编辑章节"
   },
+  "折叠内部正文…": "Collapsible body text…",
   "折叠子文件夹": {
     "en": "Collapse subfolders",
     "zh-Hans": "折叠子文件夹"
   },
   "折叠子章节": "Collapse Subsections",
+  "折叠摘要标题（如：查看完整配置）": "Collapsible summary title (e.g. Show full config)",
   "折叠章节正文": {
     "en": "Fold Section Body",
     "zh-Hans": "折叠章节正文"
   },
+  "折叠详情 (<details>)": "Collapsible Details (<details>)",
   "拉取完成。": {
     "en": "Pull complete.",
     "zh-Hans": "拉取完成。"
@@ -13525,6 +14167,10 @@
   "按作者查看本次会话的编辑并安全撤销": "Review this session’s edits by author and undo them safely",
   "按保存日统计已记录的增删；缺失记录显示未知，推送不重复计入。": "Recorded additions and removals are grouped by save date. Missing records remain unknown, and pushes are not counted again.",
   "按修改时间": "By Modified Date",
+  "按修改时间检查最近 %@ 份自动快照，只列出通过校验的副本。更早的快照可从备份文件打开。": {
+    "en": "Only verified copies appear here. RepoPress checks the latest %@ automatic snapshots by modification date. Open older snapshots from their backup files.",
+    "zh-Hans": "按修改时间检查最近 %@ 份自动快照，只列出通过校验的副本。更早的快照可从备份文件打开。"
+  },
   "按公开风险、路径冲突和问题数量排序。": "Ranked by public exposure risk, path conflicts, and issue count.",
   "按原格式生成缩小尺寸的图片副本。": "Generate resized image copies in their original formats.",
   "按发布日期": {
@@ -13534,6 +14180,10 @@
   "按发布日期归档；文章字数显示当前保存总数，编辑增删另计。": "Grouped by publication date. Article word counts show current saved totals; editing additions and removals are separate.",
   "按名称": "By Name",
   "按处理方式": "By Resolution",
+  "按字段排除": {
+    "en": "Exclude by Field",
+    "zh-Hans": "按字段排除"
+  },
   "按引用状态": "By Reference Status",
   "按当前大纲展开成结构清晰的段落": "Develop the outline into clearly structured paragraphs",
   "按当前微调指令重新生成建议": {
@@ -13574,6 +14224,10 @@
   "按相关度": "By Relevance",
   "按空格或 Return 选择，再按 Return 继续": "Press Space or Return to select, then Return again to continue",
   "按站点": "By Site",
+  "按章节": {
+    "en": "By heading",
+    "zh-Hans": "按章节"
+  },
   "按节目章节时间戳快速跳转": {
     "en": "Jump quickly by episode chapter timestamps",
     "zh-Hans": "按节目章节时间戳快速跳转"
@@ -13605,6 +14259,10 @@
   "排版阅读": {
     "en": "Formatted Reading",
     "zh-Hans": "排版阅读"
+  },
+  "排除关键词": {
+    "en": "Exclude a Keyword",
+    "zh-Hans": "排除关键词"
   },
   "排除后导入": "Exclude and Import",
   "排除风险订阅": "Exclude Risky Subscriptions",
@@ -13693,6 +14351,7 @@
     "en": "Callout content",
     "zh-Hans": "提示内容"
   },
+  "提示内容…": "Callout content…",
   "提示块": {
     "en": "Callout",
     "zh-Hans": "提示块"
@@ -13705,6 +14364,8 @@
     "en": "Callout: Warning",
     "zh-Hans": "提示块：警告"
   },
+  "提示框": "Callout",
+  "提示框类型": "Callout type",
   "提示正文 H1 与标题重复": "Warn when body H1 repeats title",
   "提示词名称": {
     "en": "Prompt Title",
@@ -13720,6 +14381,7 @@
     "zh-Hans": "提示：批注支持多行输入，按 ⌘Return 直接保存。"
   },
   "提醒时间": "Reminder time",
+  "提醒：站内有 ": "Notice: ",
   "插入": "Insert",
   "插入 [%@]": {
     "en": "Insert [%@]",
@@ -13742,6 +14404,8 @@
   "插入后完善图片": "Complete Image Details After Insertion",
   "插入图片": "Insert Image",
   "插入图片后，可以在这里补充 Alt、Caption 和封面状态。": "After inserting an image, add alt text, caption, and cover settings here.",
+  "插入块": "Insert Block",
+  "插入块类型": "Block type",
   "插入外部链接模板": "Insert External Link Template",
   "插入并保存摘录": {
     "en": "Insert and save excerpt",
@@ -13926,6 +14590,10 @@
     "en": "Search title, path, branch, or commit…",
     "zh-Hans": "搜索标题、路径、分支或提交…"
   },
+  "搜索标题或路径": {
+    "en": "Search by title or path",
+    "zh-Hans": "搜索标题或路径"
+  },
   "搜索模型名称或配置档案…": "Search model name or profile…",
   "搜索模型（如 r1、sonnet、gemini、flash…）": {
     "en": "Search models (e.g. r1, sonnet, gemini, flash…)",
@@ -14035,6 +14703,14 @@
     "en": "Revoke Consent",
     "zh-Hans": "撤销授权"
   },
+  "撤销本次引用更新…": {
+    "en": "Undo Reference Updates…",
+    "zh-Hans": "撤销本次引用更新…"
+  },
+  "撤销本次引用更新？": {
+    "en": "Undo these reference updates?",
+    "zh-Hans": "撤销本次引用更新？"
+  },
   "撤销本次本地修改": "Undo Local Changes",
   "撤销此次发布的修改并在本地创建新提交？": {
     "en": "Revert this publication in a new local commit?",
@@ -14079,6 +14755,10 @@
   "播放倍速": {
     "en": "Playback Speed",
     "zh-Hans": "播放倍速"
+  },
+  "播放或暂停": {
+    "en": "Play or pause",
+    "zh-Hans": "播放或暂停"
   },
   "播放音频播客": "Play Audio Podcast",
   "操作": "Operation",
@@ -14238,6 +14918,10 @@
     "en": "Preview",
     "zh-Hans": "效果预览"
   },
+  "数值与单位": {
+    "en": "Numbers and units",
+    "zh-Hans": "数值与单位"
+  },
   "数学公式": "Math Formula",
   "数学公式块": {
     "en": "Math Block",
@@ -14328,6 +15012,10 @@
   "文件夹只整理仅本地草稿，不会更改站点仓库中的文章路径。": "Folders organize local-only drafts without changing article paths in site repositories.",
   "文件夹名称": "Folder name",
   "文件夹名称不能为空，且最多使用 80 个字符。": "Folder name cannot be empty and may contain at most 80 characters.",
+  "文件夹操作": {
+    "en": "Folder actions",
+    "zh-Hans": "文件夹操作"
+  },
   "文件夹默认语料角色：%@": {
     "en": "Folder default corpus role: %@",
     "zh-Hans": "文件夹默认语料角色：%@"
@@ -14376,11 +15064,13 @@
     "en": "Article, Image, and Date Path Rules",
     "zh-Hans": "文章、图片与日期路径规则"
   },
+  "文章不存在": "Article not found",
   "文章与发布路径": {
     "en": "Article and publishing paths",
     "zh-Hans": "文章与发布路径"
   },
   "文章与图片路径规则": "Article and Image Path Rules",
+  "文章与目标": "Articles & Goals",
   "文章作者": "Article Author",
   "文章信息": "Article Information",
   "文章信息建议": {
@@ -14422,6 +15112,10 @@
   },
   "文章准备未完成。请检查仓库访问权限、内容目录和文件读取问题后重试。": "Article preparation could not finish. Check repository access, the content directory, and file reading issues, then try again.",
   "文章分组方式": "Article Grouping",
+  "文章切换": {
+    "en": "Article navigation",
+    "zh-Hans": "文章切换"
+  },
   "文章列表": "Article List",
   "文章创作来源": {
     "en": "Article Authorship Source",
@@ -14489,6 +15183,10 @@
     "en": "The article changed. The body title was not removed. Review it and try again.",
     "zh-Hans": "文章已变化，正文标题未删除，请检查后重试。"
   },
+  "文章已变化，请返回重新预览。": {
+    "en": "Articles changed. Go back and preview the changes again.",
+    "zh-Hans": "文章已变化，请返回重新预览。"
+  },
   "文章已变化，请重新创建预览": "The article has changed. Create a new preview.",
   "文章已变化，这份 AI 修改预览未应用；请重新预览。": "The article changed, so this AI edit preview was not applied. Preview it again.",
   "文章已更改，请刷新检查。": {
@@ -14499,9 +15197,17 @@
     "en": "A newer article version is available. Keep your text and reopen the article to compare.",
     "zh-Hans": "文章已有新版本。请保留当前文字，重新打开文章并核对修改。"
   },
+  "文章已移入回收站，刚输入的内容仍在编辑器中，请先复制或导出。": {
+    "en": "Article moved to Trash. Copy or export the new text still in the editor.",
+    "zh-Hans": "文章已移入回收站，刚输入的内容仍在编辑器中，请先复制或导出。"
+  },
   "文章归属已变更，未撤销。": {
     "en": "The article ownership has changed. Nothing was undone.",
     "zh-Hans": "文章归属已变更，未撤销。"
+  },
+  "文章或历史版本已变化，请重新选择。": {
+    "en": "The article or its history has changed. Select the changes again.",
+    "zh-Hans": "文章或历史版本已变化，请重新选择。"
   },
   "文章或图片已变化，请重新点击图片。": {
     "en": "The article or image has changed. Click the image again.",
@@ -14516,6 +15222,10 @@
     "zh-Hans": "文章或引用内容已变化，预览已更新；请重新确认。"
   },
   "文章或站点配置在预览准备期间已变更，请重新打开预览。": "The article or site configuration changed while preparing the preview. Open the preview again.",
+  "文章或续写位置已更新，请重新查看。": {
+    "en": "The article or saved position has changed. Check again.",
+    "zh-Hans": "文章或续写位置已更新，请重新查看。"
+  },
   "文章或规则已变化，本次未应用。请重新运行规则。": {
     "en": "Articles or rules changed. Nothing was applied. Run the rules again.",
     "zh-Hans": "文章或规则已变化，本次未应用。请重新运行规则。"
@@ -14534,6 +15244,10 @@
   "文章数": {
     "en": "Articles",
     "zh-Hans": "文章数"
+  },
+  "文章日期：最早": {
+    "en": "Article Date: Oldest",
+    "zh-Hans": "文章日期：最早"
   },
   "文章显示选项": "Article Display Options",
   "文章来源": "Article Source",
@@ -14558,6 +15272,10 @@
     "zh-Hans": "文章正文"
   },
   "文章版本历史": "Article Version History",
+  "文章版本已变化，已打开当前版本。": {
+    "en": "The article has changed. Opened the current version.",
+    "zh-Hans": "文章版本已变化，已打开当前版本。"
+  },
   "文章状态": {
     "en": "Article State",
     "zh-Hans": "文章状态"
@@ -14571,6 +15289,10 @@
     "zh-Hans": "文章的站点预览还未就绪。"
   },
   "文章目录": "Table of Contents",
+  "文章筛选": {
+    "en": "Article Filters",
+    "zh-Hans": "文章筛选"
+  },
   "文章筛选与排序": "Article Filters and Sorting",
   "文章类型": {
     "en": "Article type",
@@ -14619,10 +15341,12 @@
     "zh-Hans": "斜体（⌘I）"
   },
   "斜杠命令菜单": "Slash Command Menu",
+  "断开其他所有设备": "Disconnect All Other Devices",
   "断开此设备": {
     "en": "Disconnect device",
     "zh-Hans": "断开此设备"
   },
+  "断开除当前设备以外的所有会话与已记住设备？": "Disconnect all sessions and remembered devices except this device?",
   "断链与失效引用": "Broken Links & References",
   "新 AI 连接": {
     "en": "New AI connection",
@@ -14771,6 +15495,7 @@
   "新文章已创建，但未应用自定义 Front Matter 预设：%@": "The new article was created, but the custom Front Matter preset was not applied: %@",
   "新文章标题": "New article title",
   "新文章自动导入；本地已修改、远端删除或重命名仍保留手动审阅。": "New articles are imported automatically; local edits, remote deletions, and renames remain for manual review.",
+  "新旧访问路径相同，无需重定向或更新引用。": "Old and new routes are identical; no redirect or link update needed.",
   "新标签会追加到所选资料，已有标签不会被删除。": "New tags are appended to the selected items; existing tags are preserved.",
   "新标签或分类（已有值会合并）": "New tag or category (existing values are merged)",
   "新版第 %@ 行：%@": "New version, line %1$@: %2$@",
@@ -14778,6 +15503,7 @@
   "新版（右侧）": "New version (right)",
   "新的 RSS 或 Atom 订阅地址": "New RSS or Atom subscription address",
   "新目标：%@": "New target: %@",
+  "新网址别名（Slug）": "New URL Slug",
   "新页面将以草稿保存。准备公开时，把源文件中的 draft 改为 false。": {
     "en": "The page will be saved as a draft. To make it public, change draft to false in the source.",
     "zh-Hans": "新页面将以草稿保存。准备公开时，把源文件中的 draft 改为 false。"
@@ -14812,6 +15538,10 @@
     "en": "Untitled document",
     "zh-Hans": "无标题资料"
   },
+  "无法为全部所选文章保存恢复版本，未移除任何段落。": {
+    "en": "Recovery versions could not be saved for all selected articles. No paragraphs were removed.",
+    "zh-Hans": "无法为全部所选文章保存恢复版本，未移除任何段落。"
+  },
   "无法使用所选 TLS 身份。": {
     "en": "Could not use the selected TLS identity.",
     "zh-Hans": "无法使用所选 TLS 身份。"
@@ -14844,6 +15574,10 @@
   "无法启用通知，请稍后重试。": "Could not enable notifications. Try again later.",
   "无法在所选位置创建仓库，请检查文件夹权限。": "Cannot create a repository in the chosen location. Check folder permissions.",
   "无法在默认浏览器中打开本地预览。": "The local preview could not be opened in the default browser.",
+  "无法复制链接，请重试。": {
+    "en": "Couldn’t copy the link. Please try again.",
+    "zh-Hans": "无法复制链接，请重试。"
+  },
   "无法安全保留文章头：%@。原文件和本机文章未被替换。": {
     "en": "The article header cannot be preserved safely: %@. The source file and local article have not been replaced.",
     "zh-Hans": "无法安全保留文章头：%@。原文件和本机文章未被替换。"
@@ -14853,6 +15587,10 @@
     "zh-Hans": "无法安全冻结发布前构建输入，已阻止执行。"
   },
   "无法安全合并此预设，已保留原有文章内容。": "This preset could not be merged safely. The original article content was preserved.",
+  "无法安全合并这两个版本。请返回对照原文，手动整理有分歧的内容。": {
+    "en": "These versions could not be merged safely. Go back and compare them to resolve the differences manually.",
+    "zh-Hans": "无法安全合并这两个版本。请返回对照原文，手动整理有分歧的内容。"
+  },
   "无法安全读取 Git 执行策略：%@": "Could not safely read Git execution policy: %@",
   "无法安全读取网站的访问规则。": {
     "en": "The site’s access rules could not be safely read.",
@@ -14892,6 +15630,14 @@
     "en": "Cannot verify",
     "zh-Hans": "无法核对"
   },
+  "无法核对上次引用更新。请检查文章和恢复版本后重试。": {
+    "en": "Unable to verify the last reference update. Check the articles and recovery versions, then try again.",
+    "zh-Hans": "无法核对上次引用更新。请检查文章和恢复版本后重试。"
+  },
+  "无法核对图片目录，请重新扫描后重试。": {
+    "en": "Couldn’t check the image folder. Rescan and try again.",
+    "zh-Hans": "无法核对图片目录，请重新扫描后重试。"
+  },
   "无法比较本地版本。资料可能已变化或版本内容不可用，请关闭后重试。": {
     "en": "Unable to compare local versions. The source may have changed or saved content may be unavailable. Close and try again.",
     "zh-Hans": "无法比较本地版本。资料可能已变化或版本内容不可用，请关闭后重试。"
@@ -14926,6 +15672,7 @@
     "en": "Links in the article could not be parsed.",
     "zh-Hans": "无法解析正文中的链接。"
   },
+  "无法访问": "Unreachable",
   "无法访问 RepoPress 共享收件箱。": "Unable to access the shared RepoPress inbox.",
   "无法访问 RepoPress 共享收件箱。请确认扩展已启用 App Group。": {
     "en": "Unable to access the RepoPress shared inbox. Make sure App Group is enabled for the extension.",
@@ -14934,6 +15681,10 @@
   "无法访问站点页面，请在 Mac 检查项目目录，再刷新列表。": {
     "en": "Check the site project directory on Mac and refresh the page list.",
     "zh-Hans": "无法访问站点页面，请在 Mac 检查项目目录，再刷新列表。"
+  },
+  "无法访问麦克风。": {
+    "en": "Unable to access microphone.",
+    "zh-Hans": "无法访问麦克风。"
   },
   "无法识别导出内容：%@": "Unable to recognize the exported content: %@",
   "无法识别导出文件内容。": "Could not recognize the exported content format.",
@@ -15173,6 +15924,7 @@
   "智能视图": "Smart Views",
   "智能视图包含标签": "Smart View Required Tags",
   "智能视图名称": "Smart View Name",
+  "智能视图操作": "Smart view actions",
   "智能视图检索式": "Smart View Search Query",
   "智能集合": {
     "en": "Smart Collections",
@@ -15243,6 +15995,10 @@
     "en": "No additional snippets to preview. Add references with @. Review final content in the confirmation before sending.",
     "zh-Hans": "暂无可预览的额外片段；可通过 @ 添加引用。最终发送内容以发送前确认为准。"
   },
+  "暂无合适的已发布文章。可添加标签或分类，或在正文中提及其他文章的标题。": {
+    "en": "No matching published articles yet. Add tags or categories, or mention another article’s title in the text.",
+    "zh-Hans": "暂无合适的已发布文章。可添加标签或分类，或在正文中提及其他文章的标题。"
+  },
   "暂无图片目录": {
     "en": "No image folders",
     "zh-Hans": "暂无图片目录"
@@ -15269,6 +16025,7 @@
   },
   "暂无未读文章": "No unread articles",
   "暂无正文内容可预览。": "No body content to preview.",
+  "暂无活动会话或已记住设备。": "No active sessions or remembered devices.",
   "暂无活动记录": {
     "en": "No Activity Records",
     "zh-Hans": "暂无活动记录"
@@ -15301,6 +16058,10 @@
     "zh-Hans": "暂无额外上下文片段"
   },
   "暂无高亮与批注": "No Highlights or Annotations Yet",
+  "暂时无法保存恢复前的版本，请检查工作台状态后重试。": {
+    "en": "The current version could not be saved. Check the workspace status and try again.",
+    "zh-Hans": "暂时无法保存恢复前的版本，请检查工作台状态后重试。"
+  },
   "暂时无法确认 Apple 本机翻译的语言支持状态，请稍后重试。": "The language support status for Apple On-Device Translation could not be confirmed. Try again later.",
   "暂时无法确认这次发布。请先在 Mac 的发布历史中核对。": {
     "en": "This publish could not be confirmed. Check the release history on your Mac before retrying.",
@@ -15342,6 +16103,11 @@
   "更多筛选": "More Filters",
   "更多选区操作": "More Selection Actions",
   "更多阅读操作": "More Reading Actions",
+  "更换": "Change",
+  "更换对照": {
+    "en": "Change Reference",
+    "zh-Hans": "更换对照"
+  },
   "更换本地仓库": {
     "en": "Change Local Repository",
     "zh-Hans": "更换本地仓库"
@@ -15397,6 +16163,10 @@
     "en": "Replace with",
     "zh-Hans": "替换为"
   },
+  "替换为…": {
+    "en": "Replace with…",
+    "zh-Hans": "替换为…"
+  },
   "替换为：%@": "Replace with: %@",
   "替换前": "Before",
   "替换后": "After",
@@ -15431,6 +16201,7 @@
   "替换预览": "Replacement preview",
   "替换预设": "Replace Preset",
   "最多保留 30 个去重版本；连续编辑每 5 分钟最多记录一次。": "Keeps up to 30 deduplicated versions and records continuous editing at most once every five minutes.",
+  "最多单次选择 20 篇文章；私密文章不会发往云端模型，应用前会自动创建版本快照。": "Select up to 20 articles per batch. Private articles are never sent to cloud models, and snapshots are created before applying.",
   "最多收录文章数：%lld 篇（当前匹配 %lld 篇）": {
     "en": {
       "format": "Max %#@maxArticles@ (%#@matched@)",
@@ -15492,6 +16263,10 @@
   "最新优先": "Newest First",
   "最新内容仍保留在软件中，请再次退出以保存这些修改。": "The latest content is still in the app. Quit again to save these changes.",
   "最早优先": "Oldest First",
+  "最早更新": {
+    "en": "Oldest Update",
+    "zh-Hans": "最早更新"
+  },
   "最短检查间隔": {
     "en": "Minimum Check Interval",
     "zh-Hans": "最短检查间隔"
@@ -15528,6 +16303,11 @@
   "最近 30 天": "Last 30 Days",
   "最近 7 天": "Last 7 Days",
   "最近 7 天文章": "Articles from Last 7 Days",
+  "最近一次快照：": "Latest snapshot: ",
+  "最近保存": {
+    "en": "Last saved",
+    "zh-Hans": "最近保存"
+  },
   "最近修改": {
     "en": "Recently modified",
     "zh-Hans": "最近修改"
@@ -15547,6 +16327,7 @@
     "en": "Recent Days",
     "zh-Hans": "最近天数"
   },
+  "最近天数（0 表示不限）": "Recent days (0 for unlimited)",
   "最近导入": "Recently Imported",
   "最近成功备份": "Last Successful Backup",
   "最近成功记录：%@": "Last successful record: %@",
@@ -15560,7 +16341,12 @@
     "en": "Last checked: %@",
     "zh-Hans": "最近检查：%@"
   },
+  "最近活跃 ": "Last active ",
   "最近清单记有此副本的完整性校验；不代表已验证恢复结果。": "The recent inventory records integrity validation of this copy; it does not verify the restore outcome.",
+  "最近的自动快照": {
+    "en": "Recent Automatic Snapshots",
+    "zh-Hans": "最近的自动快照"
+  },
   "最近结果": "Latest Result",
   "最近草稿": "Recent Drafts",
   "最近记录：%@": {
@@ -15573,6 +16359,7 @@
     "zh-Hans": "最近远端变更（候选路径）"
   },
   "最近：%@": "Latest: %@",
+  "最长 ": "best ",
   "月份": {
     "en": "Month",
     "zh-Hans": "月份"
@@ -15590,6 +16377,13 @@
       "other": "%lld completions available"
     },
     "zh-Hans": "有 %lld 个可用补全"
+  },
+  "有 %lld 个文件无法核对，结果可能不完整。": {
+    "en": {
+      "one": "Couldn’t check %lld file. Results may be incomplete.",
+      "other": "Couldn’t check %lld files. Results may be incomplete."
+    },
+    "zh-Hans": "有 %lld 个文件无法核对，结果可能不完整。"
   },
   "有 %lld 个片段的向量缺失、维度不匹配或指向旧版本。": {
     "en": {
@@ -15632,6 +16426,7 @@
     "en": "Completions Available",
     "zh-Hans": "有可用补全"
   },
+  "有差异": "Modified",
   "有序列表": "Numbered List",
   "有序列表应使用英文句点": {
     "en": "Use a period after each ordered list number",
@@ -15730,6 +16525,10 @@
     "en": "Repair was not saved. Check the save status and review again.",
     "zh-Hans": "未保存修复，请检查保存状态并重新审阅。"
   },
+  "未保存修改": {
+    "en": "Unsaved Changes",
+    "zh-Hans": "未保存修改"
+  },
   "未保存的 API Key": {
     "en": "Unsaved API key",
     "zh-Hans": "未保存的 API Key"
@@ -15745,9 +16544,11 @@
   "未保存部署访问令牌": "Deployment Access Token Not Saved",
   "未信任": "Not trusted",
   "未分类": "Unfiled",
+  "未勾选任何可应用的修改。": "No applicable changes selected.",
   "未发现 .git": "No .git Found",
   "未发现 Git 仓库": "No Git Repository Found",
   "未发现 SEO 问题": "No SEO Issues Found",
+  "未发现其他文章引用旧路径。": "No other articles reference the old path.",
   "未发现发布或 SEO 问题。": {
     "en": "No publishing or SEO issues found.",
     "zh-Hans": "未发现发布或 SEO 问题。"
@@ -15785,6 +16586,7 @@
     "zh-Hans": "未命名草稿"
   },
   "未命名订阅": "Untitled Feed",
+  "未命名设备": "Unnamed Device",
   "未命名资料": {
     "en": "Untitled Reference",
     "ja": "無題の資料",
@@ -15809,6 +16611,7 @@
     "en": "Local Semantic Index Not Built",
     "zh-Hans": "未建立本地语义索引"
   },
+  "未开启定时自动备份（可在宿主机 workbench.json 中设置 backupSchedule 启用）。": "Scheduled auto backup is disabled (set backupSchedule in host workbench.json to enable).",
   "未引用资源路径": "Orphaned Asset Paths",
   "未引用资源：": "Orphaned assets: ",
   "未归档资料": {
@@ -16049,6 +16852,7 @@
     "en": "Rejected Body Edit",
     "zh-Hans": "未采用的正文修改"
   },
+  "本区已离线缓存 ": "Cached in this area: ",
   "本周": "This week",
   "本地": {
     "en": "Local",
@@ -16106,6 +16910,10 @@
     "zh-Hans": "本地已有同名文章，发布前建议确认标题是否需要区分。"
   },
   "本地待处理": "Local Pending",
+  "本地提交已保留。先用“核对或重新推送”确认远端状态，避免重复提交。": {
+    "en": "Your local commit is preserved. Use “Check or Push Again” to verify the remote state and avoid a duplicate commit.",
+    "zh-Hans": "本地提交已保留。先用“核对或重新推送”确认远端状态，避免重复提交。"
+  },
   "本地提交待推送": "Local Commits Awaiting Push",
   "本地改动已恢复；这是一条未清理的完成记录，不会重复应用 stash。": "Local changes are restored. This is an uncleared completion record and will not apply the stash again.",
   "本地改动恢复冲突": "Local Change Recovery Conflict",
@@ -16284,6 +17092,7 @@
     "en": "Local URL (e.g. http://127.0.0.1:11434/v1)",
     "zh-Hans": "本机地址（例如 http://127.0.0.1:11434/v1）"
   },
+  "本机对应：": "Local match: ",
   "本机摘要": {
     "en": "On-Device Summary",
     "zh-Hans": "本机摘要"
@@ -16366,6 +17175,10 @@
     "en": "This test was canceled and was not recorded as a successful connection.",
     "zh-Hans": "本次测试已取消，未将它记为连接成功。"
   },
+  "本次请求过大。请检查附件大小，压缩大文件或拆分发布批次后重新审阅。": {
+    "en": "The request is too large. Check attachment sizes, compress large files or split the batch before reviewing again.",
+    "zh-Hans": "本次请求过大。请检查附件大小，压缩大文件或拆分发布批次后重新审阅。"
+  },
   "本段已处理，可以继续发现下一段历史链接。": {
     "en": "This segment is processed. Continue to discover the next segment of historical links.",
     "zh-Hans": "本段已处理，可以继续发现下一段历史链接。"
@@ -16384,6 +17197,7 @@
   },
   "本轮请求次数已用完，请重新开启。": "This run’s request limit is reached. Start again to continue.",
   "术语": "Terminology",
+  "术语一致性审查（只读）": "Terminology Consistency Review (read-only)",
   "来源": "Source",
   "来源与版本历史": {
     "en": "Source & Version History",
@@ -16413,6 +17227,7 @@
     "en": "Source URL",
     "zh-Hans": "来源网址"
   },
+  "来源：": "Source: ",
   "来源：%@ · 只会保存到本机资料库，不会生成发布草稿。": "Source: %@ · Saved only to the local library; no publishing draft will be created.",
   "来源：%@（%@） · 将导入到「%@」 · %@ 条图片路径 · %@ 条重定向": {
     "en": "Source: %1$@ (%2$@) · Import into “%3$@” · %4$@ image paths · %5$@ redirects",
@@ -16466,6 +17281,10 @@
   "查找作用范围": "Find Scope",
   "查找匹配位置": "Find Match Position",
   "查找并管理写作资料": "Find and manage writing sources",
+  "查找当前列表中内容相同的图片": {
+    "en": "Find images with identical file contents in the current list",
+    "zh-Hans": "查找当前列表中内容相同的图片"
+  },
   "查找文本": "Find Text",
   "查找栏“替换”": "Find bar Replace button",
   "查找栏下一个 / 上一个": "Find Bar Next / Previous",
@@ -16513,6 +17332,10 @@
   "查看全部资料": "View All Sources",
   "查看共同基线": "View Common Base",
   "查看共同基线（stage 1）": "View Common Base (stage 1)",
+  "查看共同版本": {
+    "en": "Show Common Version",
+    "zh-Hans": "查看共同版本"
+  },
   "查看其余 %@ 条提醒": "Show %@ More Warnings",
   "查看其余 %@ 条资料": "Show %@ More Items",
   "查看其余 %lld 条提醒": {
@@ -16532,6 +17355,10 @@
   "查看冲突": "Review conflicts",
   "查看冲突文章：《%@》": "View Conflicting Article: <%@>",
   "查看原稿：%@": "View source: %@",
+  "查看发布前检查的阻断项，修复后重新运行检查。": {
+    "en": "Check the blocking issues in preflight, fix them and run the checks again.",
+    "zh-Hans": "查看发布前检查的阻断项，修复后重新运行检查。"
+  },
   "查看发布历史": "View Publishing History",
   "查看发布检查": {
     "en": "View Publishing Check",
@@ -16628,6 +17455,7 @@
     "zh-Hans": "标为未读"
   },
   "标准": "Standard",
+  "标准链接 ([文字](URL))": "Markdown Link ([Text](URL))",
   "标注与反向链接": {
     "en": "Annotations and Backlinks",
     "zh-Hans": "标注与反向链接"
@@ -16665,7 +17493,6 @@
   "标签": "Tags",
   "标签 %@": "Tag: %@",
   "标签、高亮与批注": "Tags, Highlights & Notes",
-  "标签与分类": "Tags and Categories",
   "标签用于后续检索与资料整理。": {
     "en": "Tags help you find and organize content later.",
     "zh-Hans": "标签用于后续检索与资料整理。"
@@ -16674,6 +17501,10 @@
     "en": "Tags (one per line)",
     "zh-Hans": "标签（每行一个）"
   },
+  "标签（逗号分隔）": {
+    "en": "Tags (comma-separated)",
+    "zh-Hans": "标签（逗号分隔）"
+  },
   "标签，用逗号分隔": {
     "en": "Tags, separated by commas",
     "zh-Hans": "标签，用逗号分隔"
@@ -16681,6 +17512,10 @@
   "标签，用逗号分隔（可选）": {
     "en": "Tags, separated by commas (optional)",
     "zh-Hans": "标签，用逗号分隔（可选）"
+  },
+  "标签，逗号分隔（默认：语音速记）": {
+    "en": "Tags, comma-separated (default: Voice Note)",
+    "zh-Hans": "标签，逗号分隔（默认：语音速记）"
   },
   "标签：": {
     "en": "Tags: ",
@@ -16757,11 +17592,16 @@
     "en": "Skipped heading level",
     "zh-Hans": "标题层级跳跃"
   },
+  "标题或摘要包含关键词（可选）": "Title or summary keyword (optional)",
   "标题排序": "Title (A–Z)",
   "标题（可选）": "Title (Optional)",
   "标题：": {
     "en": "Title: ",
     "zh-Hans": "标题："
+  },
+  "标题：Z–A": {
+    "en": "Title: Z–A",
+    "zh-Hans": "标题：Z–A"
   },
   "栏目与年份": {
     "en": "Sections and Archives",
@@ -16776,10 +17616,40 @@
     "zh-Hans": "校对错别字"
   },
   "校验": "Validation",
+  "校验并对比交换包": "Validate & Compare Package",
+  "校验通过（v": "Verified (v",
   "核对 Git 改动": "Check Git Changes",
+  "核对上次引用更新…": {
+    "en": "Review Last Reference Update…",
+    "zh-Hans": "核对上次引用更新…"
+  },
+  "核对仓库位置和 Git hooks 目录。确认脚本来源、内容和文件类型后，再检查站点中的信任设置。": {
+    "en": "Check the repository location and the Git hooks directory. Review the scripts, their sources and file types before checking the site’s trust settings.",
+    "zh-Hans": "核对仓库位置和 Git hooks 目录。确认脚本来源、内容和文件类型后，再检查站点中的信任设置。"
+  },
+  "核对关键信息": {
+    "en": "Review key details",
+    "zh-Hans": "核对关键信息"
+  },
+  "核对分支名、文件路径和提交内容。创建 PR 或 MR 时，请先检查是否已有同一来源分支的请求。": {
+    "en": "Check the branch name, file path and commit contents. Before opening a pull or merge request, check for an existing request from the same branch.",
+    "zh-Hans": "核对分支名、文件路径和提交内容。创建 PR 或 MR 时，请先检查是否已有同一来源分支的请求。"
+  },
+  "核对当前分支和站点的目标分支，确认远端存在该分支后再审阅。": {
+    "en": "Compare the current branch with the site's target branch and confirm that the remote branch exists before reviewing again.",
+    "zh-Hans": "核对当前分支和站点的目标分支，确认远端存在该分支后再审阅。"
+  },
   "核对或重新推送…": {
     "en": "Check or Push Again…",
     "zh-Hans": "核对或重新推送…"
+  },
+  "核对站点设置中的仓库目录、远端地址和仓库名称，确认它们指向同一项目。": {
+    "en": "Check that the repository folder, remote URL and repository name in site settings refer to the same project.",
+    "zh-Hans": "核对站点设置中的仓库目录、远端地址和仓库名称，确认它们指向同一项目。"
+  },
+  "核对远端仓库、分支和文件路径，并确认当前账号可以查看目标。": {
+    "en": "Check the remote repository, branch and file path. Confirm that your account can view the target.",
+    "zh-Hans": "核对远端仓库、分支和文件路径，并确认当前账号可以查看目标。"
   },
   "核心": {
     "en": "Core",
@@ -16830,10 +17700,18 @@
     "en": "Checking",
     "zh-Hans": "检查中"
   },
+  "检查仓库账号、访问令牌有效期和目标分支的写入权限。": {
+    "en": "Check the repository account, token expiration and write access to the target branch.",
+    "zh-Hans": "检查仓库账号、访问令牌有效期和目标分支的写入权限。"
+  },
   "检查保存错误、更改项目目录或查看失败文件": "Review save errors, change the project folder, or view failed files",
   "检查元数据、链接、图片与公开风险": {
     "en": "Check metadata, links, images, and public exposure risks",
     "zh-Hans": "检查元数据、链接、图片与公开风险"
+  },
+  "检查列出的文件是否存在、大小和路径是否符合要求，并从发布清单中排除不应公开的文件。": {
+    "en": "Check the listed files, their sizes and paths. Exclude any files that should remain private from the publish list.",
+    "zh-Hans": "检查列出的文件是否存在、大小和路径是否符合要求，并从发布清单中排除不应公开的文件。"
   },
   "检查前 fetch upstream": "Fetch Upstream Before Checking",
   "检查卡片的材质、内边距和明暗对比。": "Check card materials, padding, and light/dark contrast.",
@@ -16845,9 +17723,17 @@
     "en": "Check image references, asset paths, and whether files are included in the publishing package.",
     "zh-Hans": "检查图片引用、资源路径与发布包收录情况。"
   },
+  "检查失败": {
+    "en": "Checks Failed",
+    "zh-Hans": "检查失败"
+  },
   "检查失败。": {
     "en": "Check failed.",
     "zh-Hans": "检查失败。"
+  },
+  "检查失败的 Git hook 及其检查结果，修复后重新审阅文件和提交说明。": {
+    "en": "Review the failed Git hook and its checks. After fixing the issue, review the files and commit message again.",
+    "zh-Hans": "检查失败的 Git hook 及其检查结果，修复后重新审阅文件和提交说明。"
   },
   "检查尚未完成，显示上一次结果。": "Checks are not ready; showing previous results.",
   "检查尚未完成，请重试。": "Checks are not ready. Try again.",
@@ -16858,11 +17744,16 @@
     "en": "Check notices",
     "zh-Hans": "检查提醒"
   },
+  "检查改名影响": "Check Impact",
   "检查文件变化": {
     "en": "Review File Changes",
     "zh-Hans": "检查文件变化"
   },
   "检查更新…": "Check for Updates…",
+  "检查未识别页": {
+    "en": "Check for missing text",
+    "zh-Hans": "检查未识别页"
+  },
   "检查术语一致性": "Check terminology consistency",
   "检查来源更新": {
     "en": "Check Source for Updates",
@@ -16872,12 +17763,20 @@
     "en": "Check internal link targets and external link reachability.",
     "zh-Hans": "检查站内链接目标或外部链接可达性。"
   },
+  "检查站点的 SSH 提交签名设置，确认签名密钥使用完整的本地文件路径。": {
+    "en": "Check the site’s SSH commit signing settings. The signing key needs an absolute local file path.",
+    "zh-Hans": "检查站点的 SSH 提交签名设置，确认签名密钥使用完整的本地文件路径。"
+  },
   "检查结果": {
     "en": "Check results",
     "zh-Hans": "检查结果"
   },
   "检查网站生成器、文章头信息和保存路径；远端发布方式可在进阶设置中调整。": "Review the site generator, front matter, and save path. Remote publishing options are available in advanced settings.",
   "检查网络后重试。": "Check your network connection and try again.",
+  "检查网络和仓库服务是否可用，恢复连接后先核对远端提交。": {
+    "en": "Check your connection and repository service. Once connected, verify the remote commits first.",
+    "zh-Hans": "检查网络和仓库服务是否可用，恢复连接后先核对远端提交。"
+  },
   "检查规则": {
     "en": "Check rules",
     "zh-Hans": "检查规则"
@@ -16907,6 +17806,10 @@
   "检查项": {
     "en": "Checks",
     "zh-Hans": "检查项"
+  },
+  "检查项目和临时文件所在磁盘的可用空间与存储配额，腾出空间后重新审阅。": {
+    "en": "Check free space and storage quotas on the disks containing the project and temporary files. Free up space before reviewing again.",
+    "zh-Hans": "检查项目和临时文件所在磁盘的可用空间与存储配额，腾出空间后重新审阅。"
   },
   "检测 EXIF": {
     "en": "Inspect EXIF",
@@ -16943,6 +17846,7 @@
     "en": "Repository write role detected: %@",
     "zh-Hans": "检测到仓库写入角色：%@"
   },
+  "检测到以下 ": "Found ",
   "检测到外部仓库更新，未覆盖或删除文件；冲突列表已刷新。": "An external repository update was detected. No file was overwritten or deleted, and the conflict list was refreshed.",
   "检测到本地离线暂存的未保存修改，是否恢复到编辑器？": {
     "en": "Found unsaved offline edits cached in this browser. Restore them to the editor?",
@@ -17020,6 +17924,10 @@
   "正在上传图片并插入正文…": {
     "en": "Uploading image and inserting into article…",
     "zh-Hans": "正在上传图片并插入正文…"
+  },
+  "正在上传并转写语音…": {
+    "en": "Uploading and transcribing audio…",
+    "zh-Hans": "正在上传并转写语音…"
   },
   "正在下载并净化来源内容…": "Downloading and sanitizing source content…",
   "正在为《%@》收集资料": "Collecting research for “%@”",
@@ -17201,8 +18109,14 @@
     "en": "Saving image to Mac…",
     "zh-Hans": "正在将图片保存到 Mac…"
   },
+  "正在局部恢复…": "Applying partial restore…",
   "正在应用已确认的处理方式…": "Applying the confirmed resolution…",
+  "正在应用改名与引用更新…": "Applying slug rename and link updates…",
   "正在建立索引": "Building Index",
+  "正在录音…": {
+    "en": "Recording…",
+    "zh-Hans": "正在录音…"
+  },
   "正在微调…": {
     "en": "Refining…",
     "zh-Hans": "正在微调…"
@@ -17226,6 +18140,7 @@
     "en": "Scanning Repository",
     "zh-Hans": "正在扫描仓库"
   },
+  "正在扫描全站引用…": "Scanning site references…",
   "正在扫描双向链接…": {
     "en": "Scanning backlinks…",
     "zh-Hans": "正在扫描双向链接…"
@@ -17258,6 +18173,11 @@
     "en": "Updating tags and categories…",
     "zh-Hans": "正在批量维护标签与分类…"
   },
+  "正在抓取网页正文…": {
+    "en": "Fetching webpage content…",
+    "zh-Hans": "正在抓取网页正文…"
+  },
+  "正在探测文章外链状态…": "Probing external links in articles…",
   "正在提交并推送…": {
     "en": "Committing and pushing…",
     "zh-Hans": "正在提交并推送…"
@@ -17291,6 +18211,10 @@
   },
   "正在新建 RepoPress Studio 数据文件夹…": "Creating the RepoPress Studio data folder…",
   "正在更新": "Updating",
+  "正在更新合并预览…": {
+    "en": "Updating merge preview…",
+    "zh-Hans": "正在更新合并预览…"
+  },
   "正在更新资料库推荐": {
     "en": "Updating Knowledge Recommendations",
     "zh-Hans": "正在更新资料库推荐"
@@ -17308,6 +18232,10 @@
     "en": "Searching %@",
     "zh-Hans": "正在查找%@"
   },
+  "正在查找关联文章…": {
+    "en": "Finding related articles…",
+    "zh-Hans": "正在查找关联文章…"
+  },
   "正在查找相关网页、摘录和参考代码…": {
     "en": "Searching for Related Web Pages, Excerpts, and Reference Code…",
     "zh-Hans": "正在查找相关网页、摘录和参考代码…"
@@ -17324,7 +18252,16 @@
     "en": "Validating and moving items to the Trash…",
     "zh-Hans": "正在校验并移入废纸篓…"
   },
+  "正在校验摘要与对比现有文章…": "Verifying checksums and comparing against local articles…",
   "正在校验数据文件夹…": "Validating the data folder…",
+  "正在校验自动快照…": {
+    "en": "Verifying automatic snapshots…",
+    "zh-Hans": "正在校验自动快照…"
+  },
+  "正在核对图片和文章…": {
+    "en": "Checking images and articles…",
+    "zh-Hans": "正在核对图片和文章…"
+  },
   "正在核对文章…": {
     "en": "Checking article…",
     "zh-Hans": "正在核对文章…"
@@ -17332,6 +18269,10 @@
   "正在核对未完成的推送…": {
     "en": "Checking the unfinished push…",
     "zh-Hans": "正在核对未完成的推送…"
+  },
+  "正在核对重复段落…": {
+    "en": "Checking for repeated paragraphs…",
+    "zh-Hans": "正在核对重复段落…"
   },
   "正在核验文章版本": "Verifying article version",
   "正在检查 Front Matter、链接、SEO 与内容风险。当前分析未提供可显示的分阶段进度。": "Checking Front Matter, links, SEO, and content risks. This analysis does not provide displayable phase-by-phase progress.",
@@ -17361,6 +18302,11 @@
   },
   "正在检查部署状态。": "Checking deployment status.",
   "正在检测本地 AI": "Detecting Local AI",
+  "正在比对图片内容…": {
+    "en": "Comparing image contents…",
+    "zh-Hans": "正在比对图片内容…"
+  },
+  "正在汇总写作统计…": "Loading writing statistics…",
   "正在汇总发布检查": "Preparing publish checks",
   "正在测试 AI 连接": "Testing AI Connection",
   "正在测试 AI 连接…": "Testing the AI connection…",
@@ -17370,6 +18316,10 @@
   "正在生成 HTML…": {
     "en": "Generating HTML…",
     "zh-Hans": "正在生成 HTML…"
+  },
+  "正在生成 JPEG 对比图…": {
+    "en": "Preparing JPEG comparison…",
+    "zh-Hans": "正在生成 JPEG 对比图…"
   },
   "正在生成…": "Generating…",
   "正在生成上下文估算预览…": {
@@ -17383,6 +18333,7 @@
     "zh-Hans": "正在生成图片描述…"
   },
   "正在生成安全合并结果。": "Generating the safe merge result.",
+  "正在生成富文本…": "Generating rich text…",
   "正在生成文章信息建议…": {
     "en": "Generating article info suggestions…",
     "zh-Hans": "正在生成文章信息建议…"
@@ -17393,10 +18344,12 @@
   },
   "正在生成译文计划": "Generating translation plan",
   "正在生成译文计划…": "Generating translation plan…",
+  "正在生成跨设备交换包…": "Generating workspace exchange package…",
   "正在生成预览…": {
     "en": "Rendering preview…",
     "zh-Hans": "正在生成预览…"
   },
+  "正在离线缓存 ": "Caching offline ",
   "正在离线缓存全文…": {
     "en": "Caching Full Text Offline…",
     "zh-Hans": "正在离线缓存全文…"
@@ -17474,6 +18427,10 @@
     "en": "Loading outline…",
     "zh-Hans": "正在读取大纲…"
   },
+  "正在读取对照文章…": {
+    "en": "Loading reference article…",
+    "zh-Hans": "正在读取对照文章…"
+  },
   "正在读取差异…": "Reading diff…",
   "正在读取当前 RSS 文章正文": "Reading current RSS article content",
   "正在读取当前文章图片…": "Loading images for the current article…",
@@ -17513,6 +18470,7 @@
     "zh-Hans": "正在读取版本…"
   },
   "正在读取版本历史…": "Reading version history…",
+  "正在读取离线缓存统计…": "Checking offline cache status…",
   "正在读取站点内容…": "Reading site content…",
   "正在读取站点并整理文章…": "Reading the site and preparing articles…",
   "正在读取第 %1$lld 项，共 %2$lld 项…": {
@@ -17528,6 +18486,11 @@
     "en": "Loading preview…",
     "zh-Hans": "正在读取预览…"
   },
+  "正在调用 AI 生成批量建议，请稍候…": "Generating batch AI suggestions, please wait…",
+  "正在转写…": {
+    "en": "Transcribing…",
+    "zh-Hans": "正在转写…"
+  },
   "正在转引草稿…": {
     "en": "Creating derived draft…",
     "zh-Hans": "正在转引草稿…"
@@ -17536,6 +18499,10 @@
   "正在载入图片目录": {
     "en": "Loading image folders",
     "zh-Hans": "正在载入图片目录"
+  },
+  "正在输入，尚未确认": {
+    "en": "Composing text, awaiting confirmation",
+    "zh-Hans": "正在输入，尚未确认"
   },
   "正在运行": "Running",
   "正在运行 AI 操作…": {
@@ -17597,6 +18564,7 @@
     "en": "No headings in the article yet.",
     "zh-Hans": "正文中还没有标题。"
   },
+  "正文为空": "Empty body",
   "正文保存记录": {
     "en": "Article save history",
     "zh-Hans": "正文保存记录"
@@ -17626,13 +18594,26 @@
     "en": "Links cannot be extracted because the article contains an unsupported entity declaration.",
     "zh-Hans": "正文包含不支持的实体声明，无法提取链接。"
   },
+  "正文变更 #": "Body Change #",
   "正文命中：%@": "Content matches: %@",
+  "正文图片引用": {
+    "en": "Body image references",
+    "zh-Hans": "正文图片引用"
+  },
   "正文图片未登记": "Unregistered body image",
   "正文字体": "Body Font",
   "正文字号": "Body Font Size",
   "正文宽度": "Content Width",
   "正文尚未提取": "Body Text Not Yet Extracted",
   "正文差异": "Body Differences",
+  "正文已保存，但未能记录编辑统计。": {
+    "en": "Text saved, but editing statistics could not be recorded.",
+    "zh-Hans": "正文已保存，但未能记录编辑统计。"
+  },
+  "正文已修改，但保存未完成。请重试保存，或从版本历史恢复。": {
+    "en": "The text changed, but saving did not finish. Try saving again or restore from version history.",
+    "zh-Hans": "正文已修改，但保存未完成。请重试保存，或从版本历史恢复。"
+  },
   "正文已变化，媒体导入未插入。": {
     "en": "The document changed. Imported media was not inserted.",
     "zh-Hans": "正文已变化，媒体导入未插入。"
@@ -17660,7 +18641,15 @@
     "en": "Live Body Typography Preview",
     "zh-Hans": "正文排版实时预览"
   },
+  "正文提及「%@」": {
+    "en": "Text mentions “%@”",
+    "zh-Hans": "正文提及「%@」"
+  },
   "正文插入点 · 基线第 %d 行前": "Body insertion · before base line %d",
+  "正文有待处理标记": {
+    "en": "Unfinished editing notes",
+    "zh-Hans": "正文有待处理标记"
+  },
   "正文有新修改，请保存后再生成站点实景。": {
     "en": "Save your edits before generating a site preview.",
     "zh-Hans": "正文有新修改，请保存后再生成站点实景。"
@@ -17672,6 +18661,10 @@
   "正文有缺失、混入导航或网页页脚时，可以使用本机原始归档重新净化。": "If the body is incomplete or includes navigation or a page footer, sanitize it again from the local original archive.",
   "正文检查通过": "Article Content Check Passed",
   "正文正在同步，请稍后重试。": "The body is syncing. Try again shortly.",
+  "正文残留 Git 冲突标记": {
+    "en": "Git conflict markers in article body",
+    "zh-Hans": "正文残留 Git 冲突标记"
+  },
   "正文没有 H1，且当前无法确认主题是否会提供页面 H1；发布前建议检查模板或页面结构。": {
     "en": "The body has no H1, and it is currently unclear whether the theme will provide one; check the template or page structure before publishing.",
     "zh-Hans": "正文没有 H1，且当前无法确认主题是否会提供页面 H1；发布前建议检查模板或页面结构。"
@@ -17684,6 +18677,10 @@
   "正文相同": {
     "en": "Article body is identical",
     "zh-Hans": "正文相同"
+  },
+  "正文第 {line} 行": {
+    "en": "Body, line {line}",
+    "zh-Hans": "正文第 {line} 行"
   },
   "正文翻译": {
     "en": "Translation",
@@ -17758,6 +18755,10 @@
     "zh-Hans": "此图片未登记为文章附件；可修改描述和布局，文件处理需先导入图片。"
   },
   "此处不包含私人笔记。笔记请在资料库的“笔记同步与备份”中管理。": "Private notes are managed separately. Open “Note Sync and Backup” in the library to manage them.",
+  "此处原本没有文字": {
+    "en": "No text here in the common version",
+    "zh-Hans": "此处原本没有文字"
+  },
   "此备份不包含 API Key、Keychain 内容或 AI 服务凭据。": "This backup excludes API keys, Keychain contents, and AI service credentials.",
   "此备份与当前应用版本兼容。": "This backup is compatible with the current app version.",
   "此备份声明包含 API Key；分类恢复已禁用。": "This backup declares that it contains API keys; category restore is disabled.",
@@ -17788,6 +18789,7 @@
   },
   "此次操作只会在临时示例仓库创建 Git 提交。": "This creates a Git commit in the temporary sample repository.",
   "此版本无对应段落": "No corresponding paragraph in this version",
+  "此站点不再提示": "Don’t Warn Again on This Site",
   "此站点启用了提交签名或受信任 hooks。自动变基暂不支持这些执行权限，请在终端完成变基后重新检查仓库。": "This site enables commit signing or trusted hooks. Automatic rebase does not yet support these permissions. Rebase in Terminal, then check the repository again.",
   "此站点当前未配置规则忽略或问题基线。": {
     "en": "No ignored rules or issue baselines are configured for this site.",
@@ -17993,7 +18995,12 @@
     "en": "There are no web items that can be sanitized again on this Mac.",
     "zh-Hans": "没有可在本机重新净化的网页资料。"
   },
+  "没有可安全统一的图片引用。": {
+    "en": "No image references can be safely consolidated.",
+    "zh-Hans": "没有可安全统一的图片引用。"
+  },
   "没有可导出的 RSS 订阅。": "There are no RSS subscriptions to export.",
+  "没有可应用的修改建议。": "No applicable suggestions available.",
   "没有可应用的变化。": "No changes to apply.",
   "没有可插入的图片文件。": "No supported image files to insert.",
   "没有可插入的视频文件。": "No Supported Video Files to Insert.",
@@ -18049,6 +19056,10 @@
   },
   "没有活动选区": "No Active Selection",
   "没有符合条件的历史文章。": "No eligible historical articles.",
+  "没有符合条件的已校验快照。": {
+    "en": "No verified snapshots match this filter.",
+    "zh-Hans": "没有符合条件的已校验快照。"
+  },
   "没有符合筛选条件的图片。": {
     "en": "No images match these filters.",
     "zh-Hans": "没有符合筛选条件的图片。"
@@ -18090,17 +19101,23 @@
     "zh-Hans": "没有选中的资料"
   },
   "没有需要修改的文章": "No articles need changes",
+  "没有需要修改的文章。": {
+    "en": "No articles would change.",
+    "zh-Hans": "没有需要修改的文章。"
+  },
   "没有需要找回的浏览器修改。": {
     "en": "No browser edits need recovery.",
     "zh-Hans": "没有需要找回的浏览器修改。"
   },
   "法语": "French",
   "注意": "Attention",
+  "注意：当前站点有 ": "Warning: ",
   "活动事件": "Activity Event",
   "活动摘要": "Activity Summary",
   "活动记录": "Activity Log",
   "活动记录会清空，但发布记录、维护记录等业务事实不会删除。": "The activity log will be cleared. Publish records, maintenance records, and other business data will remain.",
   "活动记录状态": "Activity Status",
+  "活跃写作天数": "Active Writing Days",
   "浅色": {
     "en": "Light",
     "zh-Hans": "浅色"
@@ -18354,6 +19371,7 @@
     "en": "Clear source article filter",
     "zh-Hans": "清空引用来源筛选"
   },
+  "清空当前区域的全部本地离线阅读缓存？": "Clear all locally cached offline reading items in this area?",
   "清空微调指令": {
     "en": "Clear refinement prompt",
     "zh-Hans": "清空微调指令"
@@ -18367,6 +19385,7 @@
     "en": "Clear draft filter",
     "zh-Hans": "清空文章筛选"
   },
+  "清空本区离线缓存": "Clear Offline Cache",
   "清空检索式": {
     "en": "Clear search query",
     "zh-Hans": "清空检索式"
@@ -18506,9 +19525,17 @@
     "en": "Click “Refresh Preview” to compute the current public snapshot Merkle Root and provenance.txt hash.",
     "zh-Hans": "点击“重新预检”计算当前公开快照的 Merkle Root 与 provenance.txt 哈希。"
   },
+  "点击下方按钮开始录音，停止后由 NAS 本地 Whisper 转写并保存为笔记。": {
+    "en": "Tap below to record audio. When stopped, NAS Whisper transcribes and saves it as a note.",
+    "zh-Hans": "点击下方按钮开始录音，停止后由 NAS 本地 Whisper 转写并保存为笔记。"
+  },
   "点击任意提交或「查看工作区差异」以加载 Diff。": {
     "en": "Select any commit or click View Working Tree Diff to load diff.",
     "zh-Hans": "点击任意提交或「查看工作区差异」以加载 Diff。"
+  },
+  "点击修改文章标题": {
+    "en": "Click to edit the article title",
+    "zh-Hans": "点击修改文章标题"
   },
   "点击切换为单行横向微滚动模式": "Click to switch to single-line horizontal micro-scrolling",
   "点击切换为长行自动换行模式": "Click to switch to long-line wrapping",
@@ -18534,6 +19561,7 @@
     "en": "Click to locate highlighted passage: %@",
     "zh-Hans": "点击定位高亮正文：%@"
   },
+  "点击或悬停色块查看当日写作活动。": "Tap or hover a cell to inspect daily writing activity.",
   "点击插入过滤条件 %@": {
     "en": "Click to insert filter %@",
     "zh-Hans": "点击插入过滤条件 %@"
@@ -18616,6 +19644,10 @@
     "zh-Hans": "版本对比"
   },
   "版本差异": "Version Differences",
+  "版本已恢复，刚输入的内容已保留。请对比后再保存。": {
+    "en": "Version restored. Your new edits are preserved. Compare the two versions before saving.",
+    "zh-Hans": "版本已恢复，刚输入的内容已保留。请对比后再保存。"
+  },
   "版本状态未知": {
     "en": "Version status unknown",
     "zh-Hans": "版本状态未知"
@@ -18658,8 +19690,10 @@
     "zh-Hans": "琥珀私密"
   },
   "琥珀黄": "Amber",
+  "生成 ": "generated ",
   "生成 16:9 的封面副本。": "Generate a 16:9 cover copy.",
   "生成 AI 日报 / 周报…": "Generate AI Digest Draft…",
+  "生成 AI 维护建议": "Generate AI Suggestions",
   "生成 FAQ 问答": "Generate an FAQ",
   "生成 Mermaid 图表": "Generate a Mermaid diagram",
   "生成 RSS AI 日报 / 周报草稿": "Generate RSS AI Digest Draft",
@@ -18758,6 +19792,10 @@
     "en": "Use this to inspect materials, borders, and light and dark appearances.",
     "zh-Hans": "用于检查材质、边框与明暗外观。"
   },
+  "用双引号搜索完整短语，在条件前加减号可排除匹配。": {
+    "en": "Use double quotes for phrases. Add a minus sign before a term or filter to exclude matches.",
+    "zh-Hans": "用双引号搜索完整短语，在条件前加减号可排除匹配。"
+  },
   "用户": "User",
   "用户已拒绝此工具调用，未执行。": {
     "en": "You rejected this tool call; it was not executed.",
@@ -18849,6 +19887,7 @@
     "en": "Target",
     "zh-Hans": "目标"
   },
+  "目标 Slug ": "Target slug ",
   "目标 origin": "Target origin",
   "目标位置已存在同名文件夹，请换一个位置。": "A folder with that name already exists at the destination. Choose another location.",
   "目标分支": "Target Branch",
@@ -18860,6 +19899,7 @@
     "en": "Target Word Count",
     "zh-Hans": "目标字数"
   },
+  "目标字数：": "Word goal: ",
   "目标提交": "Target Commit",
   "目标文件夹": "Target Folder",
   "目标文件夹已存在，请更换保存位置或先连接已有仓库。": "The destination folder already exists. Choose another location or connect the existing repository.",
@@ -18935,6 +19975,10 @@
   },
   "相同跳过 %@": "Skipped identical %@",
   "相同跳过 %lld": "%lld identical skipped",
+  "相邻段落重复": {
+    "en": "Repeated paragraphs",
+    "zh-Hans": "相邻段落重复"
+  },
   "省略 %@ 行未变化内容": "%@ unchanged lines omitted",
   "省略 %lld 行未变化内容": {
     "en": {
@@ -18943,6 +19987,7 @@
     },
     "zh-Hans": "省略 %lld 行未变化内容"
   },
+  "知乎富文本": "Zhihu Rich Text",
   "知识建议": {
     "en": "Knowledge",
     "zh-Hans": "知识建议"
@@ -19039,6 +20084,7 @@
     },
     "zh-Hans": "确认导入 %lld 篇"
   },
+  "确认导入所选草稿": "Import Selected Drafts",
   "确认导入笔记包": {
     "en": "Confirm Note Package Import",
     "zh-Hans": "确认导入笔记包"
@@ -19054,11 +20100,16 @@
     "zh-Hans": "确认并开始（%d 张）"
   },
   "确认并重试推送": "Confirm and retry push",
+  "确认应用所选修改": "Apply Selected Changes",
   "确认开始图片瘦身？": "Start Image Optimization?",
   "确认执行": "Confirm Action",
   "确认执行这份发布清单？": {
     "en": "Proceed with this publish plan?",
     "zh-Hans": "确认执行这份发布清单？"
+  },
+  "确认批量修改": {
+    "en": "Apply changes",
+    "zh-Hans": "确认批量修改"
   },
   "确认批量复制": "Copy All",
   "确认批量移动": "Move All",
@@ -19067,6 +20118,11 @@
     "en": "Confirm commit and push",
     "zh-Hans": "确认提交并推送"
   },
+  "确认撤销引用更新": {
+    "en": "Undo Reference Updates",
+    "zh-Hans": "确认撤销引用更新"
+  },
+  "确认改名并同步引用": "Confirm Rename & Update Links",
   "确认新的 PR/MR head commit 后允许部署归因": "Confirm the new PR/MR head commit to allow deployment attribution",
   "确认新的 Review Commit": "Confirm New Review Commit",
   "确认无需更新站内引用": "Confirm No Internal References Need Updating",
@@ -19110,6 +20166,14 @@
     "en": "Remove",
     "zh-Hans": "确认移除"
   },
+  "确认移除勾选的重复段落？": {
+    "en": "Remove the selected repeated paragraphs?",
+    "zh-Hans": "确认移除勾选的重复段落？"
+  },
+  "确认统一引用": {
+    "en": "Confirm Consolidation",
+    "zh-Hans": "确认统一引用"
+  },
   "确认自动探测的发布规则": "Confirm Detected Publishing Rules",
   "确认转换": "Convert",
   "确认运行发布前构建": {
@@ -19125,6 +20189,10 @@
   "确认重配共享连接": {
     "en": "Confirm Shared Connection Changes",
     "zh-Hans": "确认重配共享连接"
+  },
+  "确认项目文件和保存目录允许当前用户访问，并检查所在磁盘是否只读。": {
+    "en": "Check that your account can access the project files and save folder, and that the disk is writable.",
+    "zh-Hans": "确认项目文件和保存目录允许当前用户访问，并检查所在磁盘是否只读。"
   },
   "磁盘卷可用空间": {
     "en": "Disk Volume Free Space",
@@ -19170,13 +20238,25 @@
     "en": "Preview tables, diagrams, and formulas after leaving the block. Click to edit source. Shortcodes show a summary only.",
     "zh-Hans": "离开表格、图表或公式后显示预览，点击即可编辑源码；短代码仅显示摘要。"
   },
+  "离线": "Offline",
   "离线修改": {
     "en": "Offline changes",
     "zh-Hans": "离线修改"
   },
+  "离线副本": {
+    "en": "Offline copies",
+    "zh-Hans": "离线副本"
+  },
   "离线副本已载入，请手动保存到 Mac": {
     "en": "Browser copy loaded. Choose Save to write it to the Mac.",
     "zh-Hans": "离线副本已载入，请手动保存到 Mac"
+  },
+  "离线缓存当前列表（最多 30 篇）": "Cache Current List Offline (up to 30)",
+  "离线阅读缓存": "Offline Reading Cache",
+  "离线阅读缓存模式": "Offline Reading Cache",
+  "离线，等待重新连接": {
+    "en": "Offline, waiting to reconnect",
+    "zh-Hans": "离线，等待重新连接"
   },
   "私密": "Private",
   "私密 private/": {
@@ -19189,6 +20269,7 @@
     "zh-Hans": "私密内容已遮挡，无法完成版本核对。"
   },
   "私密文章": "Private Article",
+  "私密文章不展示正文差异": "Private article body diff hidden",
   "私密文章不输出图片": {
     "en": "Private articles do not output an image",
     "zh-Hans": "私密文章不输出图片"
@@ -19197,11 +20278,16 @@
     "en": "Private articles can still sync to the repository’s private directory. Changing the state preserves visibility.",
     "zh-Hans": "私密文章仍可同步到仓库的私密目录；更改状态不会改变可见性。"
   },
+  "私密文章禁止发往云端模型": "Private articles cannot be sent to cloud models",
   "私密文章（不发往云端 AI）": {
     "en": "Private article (block cloud AI)",
     "zh-Hans": "私密文章（不发往云端 AI）"
   },
   "私密正文与路径": "Private body text and paths",
+  "私密状态": {
+    "en": "Private article",
+    "zh-Hans": "私密状态"
+  },
   "私有": {
     "en": "Private",
     "zh-Hans": "私有"
@@ -19272,6 +20358,10 @@
   "移除异常项": "Remove Failed Items",
   "移除恢复记录": "Remove Recovery Record",
   "移除恢复记录…": "Remove Recovery Record…",
+  "移除所选的 %lld 段…": {
+    "en": "Remove Selected Paragraphs (%lld)…",
+    "zh-Hans": "移除所选的 %lld 段…"
+  },
   "移除所选订阅": {
     "en": "Remove selected feed",
     "zh-Hans": "移除所选订阅"
@@ -19309,6 +20399,10 @@
     "en": "Remove Subscription",
     "zh-Hans": "移除订阅"
   },
+  "移除重复段落": {
+    "en": "Remove Repeated Paragraphs",
+    "zh-Hans": "移除重复段落"
+  },
   "稍后": "Later",
   "稍后再选": {
     "en": "Choose Later",
@@ -19331,11 +20425,17 @@
     "zh-Hans": "空白文章"
   },
   "空白正文": "Empty body",
+  "空行": {
+    "en": "Blank line",
+    "zh-Hans": "空行"
+  },
   "空项再按 Return": "Press Return again on an empty item",
   "窗口较窄；点击后会收起左侧栏并显示详情栏": "The window is narrow; clicking collapses the sidebar and shows the Inspector",
   "立即保存到 iCloud": "Save to iCloud Now",
   "立即创建完整备份、预览恢复，或设置自动备份及保存位置。": "Create a full backup, preview a restore, or configure automatic backups and their save location.",
+  "立即创建本地快照": "Create Local Snapshot Now",
   "立即同步": "Sync Now",
+  "立即在 NAS 数据目录创建一份本地 SQLite 备份快照？": "Create a local SQLite backup snapshot in the NAS data directory now?",
   "立即备份…": "Back Up Now…",
   "立即备份、恢复与自动备份": "Back up now, restore, and automatic backups",
   "立即备份、预览恢复和自动备份保存位置": "Back up now, preview restores, and choose an automatic backup location",
@@ -19355,6 +20455,7 @@
     "en": "Offline Cache Full Text for All Articles Now",
     "zh-Hans": "立即离线缓存所有文章全文"
   },
+  "站内互链建议审查（只读）": "Internal Links Review (read-only)",
   "站内出链（%lld）": {
     "en": "Outgoing Links (%lld)",
     "zh-Hans": "站内出链（%lld）"
@@ -19377,6 +20478,10 @@
   "站点": "Site",
   "站点 SEO 默认设置": "Site SEO Defaults",
   "站点 URL": "Site URL",
+  "站点、文章或检查结果已变化。请关闭后重新检查。": {
+    "en": "The site, article or check results have changed. Close this review and run the checks again.",
+    "zh-Hans": "站点、文章或检查结果已变化。请关闭后重新检查。"
+  },
   "站点与仓库": {
     "en": "Site & Repository",
     "zh-Hans": "站点与仓库"
@@ -19426,6 +20531,7 @@
   "站点已同步": "Site is synced",
   "站点引擎与基本参数": "Site Engine and Basic Parameters",
   "站点待扫描": "Site scan pending",
+  "站点总字数": "Total Site Words",
   "站点或仓库配置已变化，请重新确认创建仓库。": "The site or repository configuration has changed. Confirm repository creation again.",
   "站点或仓库配置已变化，请重新预览远端文章导入。": "The site or repository configuration has changed. Preview the remote article import again.",
   "站点或发布目标已变化，请核对发布配置后重新检查。": "The site or publish target changed. Review the publishing configuration and check again.",
@@ -19608,12 +20714,20 @@
     "zh-Hans": "第 %1$@ 行 · %2$@"
   },
   "第 %@ 行不是有效的键值格式。": "Line %@ is not in a valid key-value format.",
+  "第 %@ 页": {
+    "en": "Page %@",
+    "zh-Hans": "第 %@ 页"
+  },
   "第 %@ 页：%@": {
     "en": "Page %1$@: %2$@",
     "zh-Hans": "第 %@ 页：%@"
   },
   "第 %lld 步": "Step %lld",
   "第 %lld 步，共 %lld 步：%@": "Step %lld of %lld: %@",
+  "第 %lld 行": {
+    "en": "Line %lld",
+    "zh-Hans": "第 %lld 行"
+  },
   "第 %lld 行 · %@": "Line %lld · %@",
   "第 %lld 行不是有效的键值格式。": "Line %lld is not in a valid key-value format.",
   "第 %lld 行无法安全应用；请使用受支持的平面字段和值。": "Line %lld cannot be applied safely. Use supported flat fields and values.",
@@ -19627,6 +20741,10 @@
   "等待上一请求结束后再发送。": "Waiting for the previous request to finish before sending.",
   "等待写入的文件及失败原因": "Pending files and reasons for failure",
   "等待恢复 stash": "Waiting to Restore Stash",
+  "等待服务恢复或限流解除，再核对远端是否已收到本次改动。": {
+    "en": "Wait for the service to recover or the rate limit to clear, then check whether the remote received your changes.",
+    "zh-Hans": "等待服务恢复或限流解除，再核对远端是否已收到本次改动。"
+  },
   "等待确认": "Awaiting Confirmation",
   "等待连接 Mac": {
     "en": "Waiting for Mac",
@@ -19813,6 +20931,10 @@
     "zh-Hans": "粘贴地址"
   },
   "粘贴截图": "Paste Screenshot",
+  "粘贴配对链接或配对码": {
+    "en": "Paste pairing link or code",
+    "zh-Hans": "粘贴配对链接或配对码"
+  },
   "精简 SVG 中的冗余内容": "Remove redundant content from SVG files",
   "精简冗长表达": "Tighten wordy passages",
   "精简篇幅": "Condense the article",
@@ -19837,6 +20959,10 @@
   "紧凑": {
     "en": "Compact",
     "zh-Hans": "紧凑"
+  },
+  "紧凑视图": {
+    "en": "Compact View",
+    "zh-Hans": "紧凑视图"
   },
   "紧凑视图：收起标题区以显示更多正文": {
     "en": "Compact view: collapse title header to show more body text",
@@ -19912,6 +21038,10 @@
   },
   "给出标题、关键词与结构优化建议": "Suggest improvements to the title, keywords, and structure",
   "统一专有名词大小写和中英文空格": "Standardize capitalization and spacing between Chinese and English",
+  "统一引用到此图…": {
+    "en": "Use This Image for References…",
+    "zh-Hans": "统一引用到此图…"
+  },
   "统一弹窗表面": {
     "en": "Unified Modal Surface",
     "zh-Hans": "统一弹窗表面"
@@ -19920,6 +21050,10 @@
   "统一状态": {
     "en": "Unified Status",
     "zh-Hans": "统一状态"
+  },
+  "统一重复图片引用": {
+    "en": "Consolidate Duplicate Image References",
+    "zh-Hans": "统一重复图片引用"
   },
   "统计中…": {
     "en": "Counting…",
@@ -19933,6 +21067,7 @@
     "en": "Checks articles loaded in this workspace for the current site, including unpublished articles. Excludes the trash, other sites, and self-links; external websites are not scanned.",
     "zh-Hans": "统计当前站点已纳入工作台的文章，包括未发布文章；不包含回收站、其他站点和自身引用，也不扫描外部网站。"
   },
+  "统计时间范围": "Statistics range",
   "继承上级/默认": "Inherit Parent / Default",
   "继续": "Continue",
   "继续写作": "Continue writing",
@@ -19972,6 +21107,10 @@
   "继续查看最近更新的资料": {
     "en": "Continue viewing the most recently updated source",
     "zh-Hans": "继续查看最近更新的资料"
+  },
+  "继续浏览器写作": {
+    "en": "Resume Writing from Browser",
+    "zh-Hans": "继续浏览器写作"
   },
   "继续确认恢复…": {
     "en": "Review and Confirm Restore…",
@@ -20036,6 +21175,10 @@
   "编辑元数据…": {
     "en": "Edit Metadata…",
     "zh-Hans": "编辑元数据…"
+  },
+  "编辑内容已变化，请重新预览合并。": {
+    "en": "The text has changed. Preview the merge again.",
+    "zh-Hans": "编辑内容已变化，请重新预览合并。"
   },
   "编辑历史": "Edit history",
   "编辑后自动刷新发布检查": "Automatically Refresh Publishing Checks After Edits",
@@ -20169,10 +21312,16 @@
   },
   "缺少必需的 date 字段。": "The required date field is missing.",
   "缺少文件的附件引用": "Attachment references with missing files",
+  "缺少文件，请恢复完整备份": {
+    "en": "File missing. Restore the full backup",
+    "zh-Hans": "缺少文件，请恢复完整备份"
+  },
   "缺少脚注定义": {
     "en": "Missing footnote definition",
     "zh-Hans": "缺少脚注定义"
   },
+  "缺摘要": "No summary",
+  "缺标签": "No tags",
   "缺源图": "Missing Source Images",
   "网址别名": {
     "en": "URL slug",
@@ -20182,6 +21331,8 @@
     "en": "The URL slug does not meet the site's rules.",
     "zh-Hans": "网址别名不符合当前站点规则。"
   },
+  "网址别名改名": "Rename URL Slug",
+  "网址别名改名与内链联动": "Rename Slug & Update Links",
   "网格视图": "Grid View",
   "网站上有 %lld 个更新": {
     "en": {
@@ -20235,6 +21386,10 @@
   "网络代理": {
     "en": "Network Proxy",
     "zh-Hans": "网络代理"
+  },
+  "网络已恢复，可继续保存。": {
+    "en": "Connection restored. Ready to save.",
+    "zh-Hans": "网络已恢复，可继续保存。"
   },
   "网络连接失败。请检查网络、代理和服务地址。": {
     "en": "Network connection failed. Check your network, proxy, and service address.",
@@ -20305,6 +21460,7 @@
   "聊天自定义系统指令": "Custom Chat System Instructions",
   "聚焦设置搜索": "Focus Settings Search",
   "能力探测结果": "Capability Probe Results",
+  "脚注": "Footnote",
   "脚注参考": {
     "en": "Footnote",
     "zh-Hans": "脚注参考"
@@ -20328,6 +21484,7 @@
     "en": "Auto-tag",
     "zh-Hans": "自动加标签"
   },
+  "自动勾选缺失项": "Auto-Select Missing",
   "自动化": "Automation",
   "自动化规则": {
     "en": "Automation Rules",
@@ -20354,6 +21511,10 @@
   "自动归档（默认位置）": {
     "en": "Automatic (Default Location)",
     "zh-Hans": "自动归档（默认位置）"
+  },
+  "自动快照已变化，请刷新列表后重新选择。": {
+    "en": "The automatic snapshot changed. Refresh the list and select it again.",
+    "zh-Hans": "自动快照已变化，请刷新列表后重新选择。"
   },
   "自动快照按最多 12 份、90 天和 4 GiB 保留，并始终保留最近的有效备份。": "Automatic snapshots are limited to 12 copies, 90 days, and 4 GiB, always keeping the latest valid backup.",
   "自动换行": {
@@ -20559,6 +21720,7 @@
     "en": "Measure: Narrow (62ch)",
     "zh-Hans": "行宽：窄栏 (62ch)"
   },
+  "行数": "Rows",
   "行级差异": {
     "en": "Line-Level Differences",
     "zh-Hans": "行级差异"
@@ -20590,6 +21752,7 @@
     "en": "Complete Article Info…",
     "zh-Hans": "补全文章信息…"
   },
+  "补全缺失摘要": "Fill Missing Summaries",
   "补全缺失说明": {
     "en": "Fill missing details",
     "zh-Hans": "补全缺失说明"
@@ -20709,6 +21872,10 @@
     "en": "Feed summary",
     "zh-Hans": "订阅摘要"
   },
+  "订阅操作": {
+    "en": "Feed actions",
+    "zh-Hans": "订阅操作"
+  },
   "订阅操作未能完成，请检查订阅地址或状态。": "Could not complete the feed operation. Check the feed URL or status.",
   "订阅数量": "Subscriptions",
   "订阅文章": {
@@ -20797,6 +21964,7 @@
     "zh-Hans": "设备"
   },
   "设备 %@": "Device %@",
+  "设备与会话": "Devices & Sessions",
   "设备名称": "Device Name",
   "设备名称（留空恢复默认）": "Device name (leave blank for default)",
   "设备编号": "Device ID",
@@ -20870,6 +22038,10 @@
     "zh-Hans": "识别仓库中的内容结构"
   },
   "识别图片中的文字": "Recognize Text in Images",
+  "识别所选页并预览": {
+    "en": "Recognize and preview selected pages",
+    "zh-Hans": "识别所选页并预览"
+  },
   "识别扫描版 PDF": "Recognize Scanned PDFs",
   "识别文本": {
     "en": "Extracted Text",
@@ -20908,6 +22080,14 @@
   "译文语言": "translation language",
   "译文路径模板": "Translation path template",
   "译文路径模板（可选）": "Translation path template (optional)",
+  "试压缩后": {
+    "en": "Compressed Preview",
+    "zh-Hans": "试压缩后"
+  },
+  "试压缩后文件没有变小，执行时会保留原图。": {
+    "en": "Compression would not reduce the file size. The original will be kept.",
+    "zh-Hans": "试压缩后文件没有变小，执行时会保留原图。"
+  },
   "询问上方写作草稿…": {
     "en": "Ask about the writing draft above…",
     "zh-Hans": "询问上方写作草稿…"
@@ -20991,11 +22171,29 @@
     "en": "Language",
     "zh-Hans": "语言"
   },
+  "语言标识（如 bash、swift、python、mermaid）": "Language (e.g. bash, swift, python, mermaid)",
   "语音朗读": {
     "en": "Read Aloud (TTS)",
     "zh-Hans": "语音朗读"
   },
   "语音朗读选中内容": "Read Selected Content Aloud",
+  "语音转写失败。": {
+    "en": "Voice transcription failed.",
+    "zh-Hans": "语音转写失败。"
+  },
+  "语音转写已插入正文。": {
+    "en": "Voice transcript inserted into body.",
+    "zh-Hans": "语音转写已插入正文。"
+  },
+  "语音速记": {
+    "en": "Voice Note",
+    "zh-Hans": "语音速记"
+  },
+  "语音速记已转写并保存为笔记。": {
+    "en": "Voice note transcribed and saved.",
+    "zh-Hans": "语音速记已转写并保存为笔记。"
+  },
+  "说明": "Note",
   "说明（可选）": "Description (Optional)",
   "请为以下文章主题提供 5 个不同风格的标题与导语方案：": {
     "en": "Please suggest 5 headline and opening lead options in different styles for this article topic: ",
@@ -21048,12 +22246,23 @@
     "en": "Choose another connection for these sites or conversations before deleting this connection.",
     "zh-Hans": "请先为这些站点或对话选择其他连接，再删除此连接。"
   },
+  "请先保存修改或完成当前操作，再关闭标签页。": {
+    "en": "Save changes or finish the current operation before closing this tab.",
+    "zh-Hans": "请先保存修改或完成当前操作，再关闭标签页。"
+  },
+  "请先保存当前文章再交换。": {
+    "en": "Save the current article before swapping.",
+    "zh-Hans": "请先保存当前文章再交换。"
+  },
+  "请先保存当前文章，再执行网址别名改名与引用联动。": "Save the current article before renaming its slug and updating links.",
   "请先保存当前连接所需的 API Key。": "Save the API key required by this connection first.",
   "请先停止当前 AI 任务，再切换连接或模型。": {
     "en": "Stop the current AI task before switching connections or models.",
     "zh-Hans": "请先停止当前 AI 任务，再切换连接或模型。"
   },
   "请先创建或选择一篇当前文章。": "Create or select an article first.",
+  "请先勾选至少 1 篇文章。": "Select at least 1 article first.",
+  "请先勾选要导入的草稿。": "Select at least one draft to import.",
   "请先启动浏览器工作台。": {
     "en": "Start the browser workbench first.",
     "zh-Hans": "请先启动浏览器工作台。"
@@ -21083,6 +22292,10 @@
     "en": "Select a specific feed in the filter first.",
     "zh-Hans": "请先在筛选菜单选择具体订阅。"
   },
+  "请先在编辑器中完成输入或修正文章信息，再重新预览。": {
+    "en": "Finish typing or correct the article metadata in the editor, then preview again.",
+    "zh-Hans": "请先在编辑器中完成输入或修正文章信息，再重新预览。"
+  },
   "请先填写 API 基础地址。": "Enter the API base URL first.",
   "请先填写 Owner/Namespace 和仓库名称。": "Enter the Owner/Namespace and repository name first.",
   "请先填写服务地址，再确认数据接收方。": {
@@ -21090,6 +22303,10 @@
     "zh-Hans": "请先填写服务地址，再确认数据接收方。"
   },
   "请先处理冲突后重新打开此面板": "Resolve the conflicts, then open this panel again",
+  "请先处理剩余的 Git 冲突标记。": {
+    "en": "Resolve the remaining Git conflict markers first.",
+    "zh-Hans": "请先处理剩余的 Git 冲突标记。"
+  },
   "请先复制或导出重要正文，再检查缺失或不可读的资料来源。不要删除原文件。": {
     "en": "First copy or export important text, then check the missing or unreadable source files. Do not delete the original files.",
     "zh-Hans": "请先复制或导出重要正文，再检查缺失或不可读的资料来源。不要删除原文件。"
@@ -21160,6 +22377,7 @@
     "en": "Set the LAN HTTPS address first.",
     "zh-Hans": "请先设置局域网 HTTPS 地址。"
   },
+  "请先选择一个 .rpworkspaceexchange 文件。": "Select a .rpworkspaceexchange file first.",
   "请先选择一篇文章，再切换 AI 连接和模型。": {
     "en": "Select an article before switching the AI connection and model.",
     "zh-Hans": "请先选择一篇文章，再切换 AI 连接和模型。"
@@ -21198,6 +22416,14 @@
   "请刷新当前站点的图片列表。": {
     "en": "Refresh this site's image list.",
     "zh-Hans": "请刷新当前站点的图片列表。"
+  },
+  "请刷新预览后再应用修改。": {
+    "en": "Refresh the preview before applying changes.",
+    "zh-Hans": "请刷新预览后再应用修改。"
+  },
+  "请勾选 1 至 200 篇文章。": {
+    "en": "Select 1 to 200 articles.",
+    "zh-Hans": "请勾选 1 至 200 篇文章。"
   },
   "请勾选要处理的图片。": {
     "en": "Select the images to process.",
@@ -21296,6 +22522,10 @@
   },
   "请指出当前正文论证中的薄弱环节，并补充 2–3 个现实边界或反例。": "Identify weaknesses in the argument and add two or three practical limitations or counterexamples.",
   "请提取文章中所有命令、版本号、时间与关键数字，整理为发布前人工核验清单。": "List the commands, versions, dates, and key figures that need to be checked before publication.",
+  "请核对改动的%@": {
+    "en": "Review changes to %@",
+    "zh-Hans": "请核对改动的%@"
+  },
   "请核对这次发布的提醒后再确认。": {
     "en": "Review the publishing notices before confirming.",
     "zh-Hans": "请核对这次发布的提醒后再确认。"
@@ -21415,6 +22645,8 @@
     "en": "Translate the following selected text:",
     "zh-Hans": "请翻译以下选中内容："
   },
+  "请至少勾选一项要恢复的字段或正文变更。": "Select at least one metadata field or body hunk to restore.",
+  "请至少勾选站点文章或本地草稿。": "Select at least site articles or local drafts.",
   "请至少输入一个标签。": {
     "en": "Enter at least one tag.",
     "zh-Hans": "请至少输入一个标签。"
@@ -21578,6 +22810,10 @@
     "zh-Hans": "调整 Markdown 编辑区正文字号、行距与文本舒适阅读宽度。"
   },
   "调整内容规则": "Adjust Content Rules",
+  "调整双文档分栏": {
+    "en": "Resize the two article panes",
+    "zh-Hans": "调整双文档分栏"
+  },
   "调整双文档对照宽度": {
     "en": "Resize Dual-Document Split",
     "zh-Hans": "调整双文档对照宽度"
@@ -21814,12 +23050,17 @@
     "zh-Hans": "跨端交换文件预览"
   },
   "跨订阅重复链接自动去重": "Deduplicate Duplicate Links Across Feeds",
+  "跨设备交换包": "Exchange Package",
+  "跨设备交换包导入完成。": "Workspace exchange import complete.",
+  "跨设备工作区交换（.rpworkspaceexchange）": "Cross-Device Workspace Exchange (.rpworkspaceexchange)",
   "路径 A→Z": "Path A–Z",
   "路径与摘要细化": "Refine Paths and Summaries",
   "路径与模板": {
     "en": "Paths and Templates",
     "zh-Hans": "路径与模板"
   },
+  "路径冲突": "Slug Conflict",
+  "路径变化：": "Route change: ",
   "路径已变化，信任已失效": "Path changed; trust is no longer valid",
   "路径规则": "Path Rules",
   "跳转": {
@@ -21850,6 +23091,10 @@
   "跳过 ": {
     "en": "Skipped: ",
     "zh-Hans": "跳过 "
+  },
+  "跳过 %@ 篇": {
+    "en": "Skipped %@",
+    "zh-Hans": "跳过 %@ 篇"
   },
   "跳过“%@”：%@": {
     "en": "Skipped “%@”: %@",
@@ -21914,6 +23159,10 @@
     "en": "Load copy into editor",
     "zh-Hans": "载入副本到编辑器"
   },
+  "载入合并结果": {
+    "en": "Load Merged Version",
+    "zh-Hans": "载入合并结果"
+  },
   "载入后可继续编辑，确认保存才会写入 Mac。": {
     "en": "After loading a copy, you can keep editing. Choose Save to write it to the Mac.",
     "zh-Hans": "载入后可继续编辑，确认保存才会写入 Mac。"
@@ -21933,6 +23182,10 @@
   },
   "输入后保存到%@": "Enter a value to save it to %@",
   "输入后按回车添加，可用逗号分隔多个": "Press Return to add; separate multiple entries with commas",
+  "输入命令名称": {
+    "en": "Type a command name",
+    "zh-Hans": "输入命令名称"
+  },
   "输入左侧符号时自动补全右侧符号；可随时撤销。": {
     "en": "Automatically complete closing symbols as you type opening symbols; you can undo at any time.",
     "zh-Hans": "输入左侧符号时自动补全右侧符号；可随时撤销。"
@@ -21941,6 +23194,7 @@
     "en": "Enter the LAN address with its port, for example https://studio.local:18462. Your device must trust the certificate for this hostname.",
     "zh-Hans": "输入带端口的局域网地址，例如 https://studio.local:18462。设备须信任与此名称匹配的证书。"
   },
+  "输入或粘贴代码…": "Enter or paste code…",
   "输入文件夹名称": "Enter folder name",
   "输入有效文件名后显示路径": {
     "en": "Enter a valid filename to see the route",
@@ -21960,6 +23214,7 @@
     "en": "Enter note title…",
     "zh-Hans": "输入笔记标题…"
   },
+  "输入脚注说明内容…": "Enter footnote text…",
   "输入补全": {
     "en": "Autocomplete",
     "zh-Hans": "输入补全"
@@ -21982,6 +23237,7 @@
     "en": "Output: %@ USD / million tokens",
     "zh-Hans": "输出：%@ USD / 百万 tokens"
   },
+  "达标 ": "goals met ",
   "迁移文件大小或条目数量超出限制。": "The migration file size or item count exceeds limits.",
   "迁移本机旧版数据…": "Migrate Legacy Data on This Mac…",
   "迁移来源包含不安全路径，已停止读取。": "The migration source contains an unsafe path and was stopped.",
@@ -22008,7 +23264,9 @@
     "en": "Run project checks",
     "zh-Hans": "运行项目检查"
   },
+  "近 180 天": "Last 180 Days",
   "近 30 天": "Last 30 Days",
+  "近 365 天": "Last 365 Days",
   "近 7 天": "Last 7 Days",
   "近 7 天未读": {
     "en": "Unread in the Last 7 Days",
@@ -22038,6 +23296,7 @@
     "en": "Recent releases",
     "zh-Hans": "近期发布"
   },
+  "近期高频编辑文章": "Most Edited Articles",
   "返回": {
     "en": "Back",
     "zh-Hans": "返回"
@@ -22061,6 +23320,10 @@
     "zh-Hans": "返回播客节目：%@"
   },
   "返回结果": "Back to Results",
+  "返回编辑": {
+    "en": "Back to Editing",
+    "zh-Hans": "返回编辑"
+  },
   "返回该播客所在的 RSS 文章": {
     "en": "Return to the RSS article for this podcast episode",
     "zh-Hans": "返回该播客所在的 RSS 文章"
@@ -22073,6 +23336,10 @@
   "还不能发布": {
     "en": "Can't Publish Yet",
     "zh-Hans": "还不能发布"
+  },
+  "还有 {count} 处需要选择。其他修改已自动合并。": {
+    "en": "Choose a version for each remaining difference ({count}). Other changes have been combined.",
+    "zh-Hans": "还有 {count} 处需要选择。其他修改已自动合并。"
   },
   "还有未保存的页面。保存失败时会保留编辑内容并继续显示此窗口。": {
     "en": "You have unsaved pages. If saving fails, this window stays open with your edits.",
@@ -22299,6 +23566,10 @@
   },
   "远端发布状态自动检查": "Remote Release Status Auto-Check",
   "远端变更": "Remote Changes",
+  "远端可能已有改动。先核对分支、提交和 PR/MR 状态，避免重复写入。": {
+    "en": "The remote may already have changes. Check the branch, commits and PR/MR status to avoid duplicate writes.",
+    "zh-Hans": "远端可能已有改动。先核对分支、提交和 PR/MR 状态，避免重复写入。"
+  },
   "远端同步": "Remote Sync",
   "远端将写入的路径": "Paths the Remote Will Write",
   "远端平台": "Remote Platform",
@@ -22421,10 +23692,6 @@
     "zh-Hans": "退出专注"
   },
   "退出专注模式": "Exit Focus Mode",
-  "退出专注模式，恢复侧栏与顶部工具栏（⌃⌘F）": {
-    "en": "Exit Focus Mode and restore sidebars and toolbars (⌃⌘F)",
-    "zh-Hans": "退出专注模式，恢复侧栏与顶部工具栏（⌃⌘F）"
-  },
   "退出保存尚未完成": {
     "en": "Exit save is not complete",
     "zh-Hans": "退出保存尚未完成"
@@ -22450,6 +23717,13 @@
     "zh-Hans": "适应"
   },
   "适用订阅": "Apply to Feed",
+  "选中建议补回的 %lld 行": {
+    "en": {
+      "one": "Select %lld suggested line to restore",
+      "other": "Select %lld suggested lines to restore"
+    },
+    "zh-Hans": "选中建议补回的 %lld 行"
+  },
   "选中文字后按 ⌘V": "Select text, then press ⌘V",
   "选中正文任意文字即可快速高亮或添加批注。": {
     "en": "Select any passage to quickly highlight or add a note.",
@@ -22476,6 +23750,7 @@
     "en": "Choose .rpnotes.zip package (max 6 MiB)",
     "zh-Hans": "选择 .rpnotes.zip 笔记包（最多 6 MiB）"
   },
+  "选择 Mac 或 iOS 导出的交换包，先校验 SHA-256 与现有文章差异，再按勾选非破坏性追加导入。": "Select a package exported from Mac or iOS to verify SHA-256 checksums, compare against local articles, and import non-destructively.",
   "选择%@": "Select %@",
   "选择%@文件": "Select %@ File",
   "选择…": "Choose…",
@@ -22559,6 +23834,10 @@
     "zh-Hans": "选择图片导出文件夹"
   },
   "选择备份": "Choose Backup",
+  "选择对照文章": {
+    "en": "Select an Article to Compare",
+    "zh-Hans": "选择对照文章"
+  },
   "选择导入目标文件夹": {
     "en": "Choose destination folder for import",
     "zh-Hans": "选择导入目标文件夹"
@@ -22568,8 +23847,13 @@
     "zh-Hans": "选择导出文件的保存位置。"
   },
   "选择导出来源": "Choose Export Source",
+  "选择封面": "Choose Cover",
   "选择工作区中显示的可选功能": "Choose optional features shown in the workspace",
   "选择工作台恢复文件": "Choose a Workbench Recovery File",
+  "选择左侧要恢复的正文行、标题、摘要或标签。勾选仅在右侧出现的行会删除该行。": {
+    "en": "Select lines, the title, summary, or tags to restore from the left. Selecting a line that only appears on the right removes it.",
+    "zh-Hans": "选择左侧要恢复的正文行、标题、摘要或标签。勾选仅在右侧出现的行会删除该行。"
+  },
   "选择已导入文章中的断链来预览替换。其他文件可定位后编辑。": "Select a broken link in an imported article to preview its replacement. Open other files to edit them.",
   "选择并重试": "Choose and Retry",
   "选择应用": {
@@ -22655,6 +23939,10 @@
   "选择笔记快照文件夹": "Choose Notes Snapshot Folder",
   "选择翻译引擎和目标语言，并手动或自动翻译当前 RSS 文章": "Choose a translation engine and target language, then translate the current RSS article manually or automatically.",
   "选择自动备份目录": "Choose Automatic Backup Folder",
+  "选择要修改的文章，最多 200 篇。确认后会先保存快照。": {
+    "en": "Select up to 200 articles. A snapshot will be saved before each edit.",
+    "zh-Hans": "选择要修改的文章，最多 200 篇。确认后会先保存快照。"
+  },
   "选择要加入资料库的文件或文件夹": "Choose Files or Folders to Add to the Library",
   "选择要导入的文章": {
     "en": "Choose articles to import",
@@ -22817,6 +24105,10 @@
     "zh-Hans": "部署已完成，但需文章版本标记：%@"
   },
   "部署已完成，正在等待页面显示本次文章版本。可以继续写作。": "Deployment completed; waiting for the page to show this article version. You can continue writing.",
+  "部署已确认": {
+    "en": "Deployment confirmed",
+    "zh-Hans": "部署已确认"
+  },
   "部署平台": "Deployment Platform",
   "部署平台自动化发布": "Deployment Platform Automation",
   "部署平台访问令牌": "Deployment provider access token",
@@ -22925,6 +24217,10 @@
   "重命名对话": "Rename Conversation",
   "重命名或合并": "Rename or merge",
   "重命名文件夹…": "Rename Folder…",
+  "重命名时请同时填写原名称和新名称。": {
+    "en": "Enter both the old and new tag names.",
+    "zh-Hans": "重命名时请同时填写原名称和新名称。"
+  },
   "重命名标签：原名称": {
     "en": "Rename tag: from",
     "zh-Hans": "重命名标签：原名称"
@@ -22940,6 +24236,10 @@
   "重复标题": {
     "en": "Duplicate heading",
     "zh-Hans": "重复标题"
+  },
+  "重复组数": {
+    "en": "Duplicate groups",
+    "zh-Hans": "重复组数"
   },
   "重复跳过": {
     "en": "Duplicates Skipped",
@@ -22983,6 +24283,14 @@
   "重新打开": {
     "en": "Reopen",
     "zh-Hans": "重新打开"
+  },
+  "重新打开发布清单，逐项核对最新差异和目标分支后再确认。": {
+    "en": "Reopen the publish list and review the latest changes and target branch before confirming.",
+    "zh-Hans": "重新打开发布清单，逐项核对最新差异和目标分支后再确认。"
+  },
+  "重新打开已关闭标签页": {
+    "en": "Reopen closed tab",
+    "zh-Hans": "重新打开已关闭标签页"
   },
   "重新打开最近修改的文章": {
     "en": "Reopen the most recently modified article",
@@ -23095,6 +24403,7 @@
     "en": "Reset Filters",
     "zh-Hans": "重置筛选"
   },
+  "重要": "Important",
   "重要 (Important)": {
     "en": "Important",
     "zh-Hans": "重要 (Important)"
@@ -23133,10 +24442,16 @@
     "zh-Hans": "链接"
   },
   "链接图片发布包": "Link and Image Publishing Kit",
+  "链接地址对应多篇文章，请先处理冲突，再重新审阅。": {
+    "en": "A link matches more than one article. Resolve the conflict and review again.",
+    "zh-Hans": "链接地址对应多篇文章，请先处理冲突，再重新审阅。"
+  },
+  "链接地址（https://… 或站内路径）": "Link URL (https://… or site path)",
   "链接文字": {
     "en": "Link text",
     "zh-Hans": "链接文字"
   },
+  "链接显示文字": "Link text",
   "链接检查": {
     "en": "Link Check",
     "zh-Hans": "链接检查"
@@ -23237,6 +24552,7 @@
     "en": "Attachment descriptions or cover association",
     "zh-Hans": "附件说明或封面关联"
   },
+  "附加块类型": "Extra block type",
   "附带 %lld 条资料引用": {
     "en": {
       "one": "%lld knowledge reference included",
@@ -23264,6 +24580,10 @@
   "隐私与支持": "Privacy and Support",
   "隐私与敏感信息审计": "Review privacy and sensitive information",
   "隐私政策": "Privacy Policy",
+  "隐私文章、未保存的输入、外部图片和无法确定目标的引用已跳过。": {
+    "en": "Private articles, unsaved edits, external images and ambiguous references were skipped.",
+    "zh-Hans": "隐私文章、未保存的输入、外部图片和无法确定目标的引用已跳过。"
+  },
   "隐私风险": {
     "en": "Privacy risks",
     "zh-Hans": "隐私风险"
@@ -23436,12 +24756,20 @@
     "en": "Preview",
     "zh-Hans": "预览"
   },
+  "预览 JPEG 压缩效果": {
+    "en": "Preview JPEG Compression",
+    "zh-Hans": "预览 JPEG 压缩效果"
+  },
   "预览会转换文章头信息（Front Matter）、Slug、图片目标路径和重定向候选，但不会复制文件或访问网络。": "The preview converts article metadata (Front Matter), slugs, image destination paths, and redirect candidates without copying files or accessing the network.",
   "预览修改": "Preview Changes",
   "预览全部替换": "Preview Replace All",
   "预览占 %lld%%": {
     "en": "Preview width %lld%%",
     "zh-Hans": "预览占 %lld%%"
+  },
+  "预览合并": {
+    "en": "Preview Merge",
+    "zh-Hans": "预览合并"
   },
   "预览合成 Markdown": {
     "en": "Preview Compiled Markdown",
@@ -23450,6 +24778,14 @@
   "预览将收录的 %@ 篇文章": {
     "en": "Preview %@ included articles",
     "zh-Hans": "预览将收录的 %@ 篇文章"
+  },
+  "预览局部恢复": {
+    "en": "Preview Partial Restore",
+    "zh-Hans": "预览局部恢复"
+  },
+  "预览局部恢复…": {
+    "en": "Preview Partial Restore…",
+    "zh-Hans": "预览局部恢复…"
   },
   "预览差异": "Preview Diff",
   "预览已生成，请检查后确认导入。": "The preview is ready. Review it before importing.",
@@ -23526,6 +24862,10 @@
   },
   "首次刷新完成后，文章会缓存在本机。": "After the first refresh, articles will be cached on this Mac.",
   "首次发布准备": "First Publish Setup",
+  "首次编辑从所选版本开始，默认使用我的修改。清空文字将删除此段。": {
+    "en": "Start with the selected version or, by default, your own changes. Clear the text to delete this passage.",
+    "zh-Hans": "首次编辑从所选版本开始，默认使用我的修改。清空文字将删除此段。"
+  },
   "首次设置": "Initial Setup",
   "首次设置数据不完整，请返回重新选择仓库。": "Initial setup data is incomplete. Go back and select the repository again.",
   "首次设置未能保存。设置尚未标记为完成，请检查数据文件夹后重试。": "Initial setup could not be saved. Setup has not been marked complete. Check the data folder and try again.",
@@ -23679,6 +25019,7 @@
     "en": " (Mac scan limit reached)",
     "zh-Hans": "（Mac 清单已达扫描上限）"
   },
+  "（已转换 ": " (converted ",
   "（未采用修改恢复副本）": {
     "en": " (Recovered Edits)",
     "zh-Hans": "（未采用修改恢复副本）"
@@ -23698,6 +25039,10 @@
   },
   "（空）": "(Empty)",
   "（资料内容较长，已截取前 %@ 个字符。）": "(The library content was long; the first %@ characters were inserted.)",
+  "）· 共 ": ") · ",
+  "）。移入回收站会导致这些站内链接失效，仍要继续？": "). Moving to trash will break those internal links. Continue anyway?",
+  "），改为草稿可能影响内链。": "); marking as draft may break internal links.",
+  "，写入 ": ", wrote ",
   "，列 ": {
     "en": ", column ",
     "zh-Hans": "，列 "
@@ -23711,6 +25056,7 @@
     "zh-Hans": "，发表 "
   },
   "，已排除 %@ 个风险订阅": ", excluding %@ risky subscriptions",
+  "，并在文末自动追加脚注定义。": " at cursor and appends the footnote definition at the end.",
   "，新增 ": {
     "en": ", added ",
     "zh-Hans": "，新增 "
@@ -23720,6 +25066,8 @@
     "zh-Hans": "，更新 "
   },
   "，结果不完整；不会开放资源清理，请先处理后重新扫描。": "; the result is incomplete. Asset cleanup is unavailable until the issue is resolved and the scan is repeated.",
+  "，联动更新 ": ", updated ",
+  "，跳过 ": ", skipped ",
   "，重复 ": {
     "en": ", duplicates ",
     "zh-Hans": "，重复 "

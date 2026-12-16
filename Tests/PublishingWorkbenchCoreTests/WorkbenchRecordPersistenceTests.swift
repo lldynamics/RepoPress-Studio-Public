@@ -744,3 +744,60 @@ final class WorkbenchRecordPersistenceTests: XCTestCase {
 }
 
 private enum TestFailure: Error { case injected }
+
+final class WorkbenchCheckpointRebuildTests: XCTestCase {
+  func testRepeatedDocumentCheckpointRebuildChargesEveryReference() throws {
+    let measure = ProcessInfo.processInfo.environment["REPOPRESS_MEASURE_CHECKPOINT_REBUILD"] == "1"
+    let body = String(repeating: "## 🌲/example/path\r\nabc\n", count: measure ? 1024 : 3)
+    let profile = SiteProfile.defaultProfile
+    let drafts = (0..<(measure ? 128 : 6)).map { index in
+      ArticleDraft(
+        id: UUID(), siteProfileID: profile.id, title: "Doc \(index)", slug: "doc-\(index)",
+        bodyMarkdown: body)
+    }
+    let snapshot = WorkbenchSnapshot(
+      profiles: [profile], activeProfileID: profile.id, drafts: drafts, releaseRecords: [])
+    let payload = try WorkbenchRecordPayload(snapshot: snapshot)
+    XCTAssertEqual(payload.documents.count, 1)
+    let budget = payload.records.reduce(0) { $0 + $1.data.count } + drafts.count * body.utf8.count
+    let rows = Array(payload.records.reversed())
+    var reads = 0
+    let started = ContinuousClock.now
+    let restored = try WorkbenchRecordPayload.snapshot(records: rows, maximumByteCount: budget) {
+      digest in
+      reads += 1
+      return try XCTUnwrap(payload.documents[digest])
+    }
+    let elapsed = started.duration(to: .now)
+    if measure {
+      print(
+        "Checkpoint rebuild drafts=\(drafts.count) bytes=\(budget) reads=\(reads) elapsed=\(elapsed)"
+      )
+    }
+    XCTAssertEqual(reads, 1)
+    let expected = try JSONDecoder.workbench.decode(
+      WorkbenchSnapshot.self, from: JSONEncoder.workbench.encode(snapshot))
+    XCTAssertEqual(restored, expected)
+    XCTAssertThrowsError(
+      try WorkbenchRecordPayload.snapshot(records: rows, maximumByteCount: budget - 1) {
+        try XCTUnwrap(payload.documents[$0])
+      }
+    )
+    XCTAssertThrowsError(
+      try WorkbenchRecordPayload.snapshot(records: rows) { _ in Data("damaged".utf8) }
+    )
+
+    // A second reference to a validated digest must still reject a conflicting inline body.
+    var invalid = rows
+    let index = try XCTUnwrap(rows.firstIndex { $0.collection == "drafts" && $0.position == 1 })
+    let row = rows[index]
+    var object = try XCTUnwrap(JSONSerialization.jsonObject(with: row.data) as? [String: Any])
+    object["bodyMarkdown"] = "conflicting"
+    invalid[index] = WorkbenchStorageRecord(
+      collection: row.collection, id: row.id, position: row.position,
+      data: try JSONSerialization.data(withJSONObject: object))
+    XCTAssertThrowsError(
+      try WorkbenchRecordPayload.snapshot(records: invalid) { try XCTUnwrap(payload.documents[$0]) }
+    )
+  }
+}

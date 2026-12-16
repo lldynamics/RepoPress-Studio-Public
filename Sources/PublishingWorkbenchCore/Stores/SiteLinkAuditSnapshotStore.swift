@@ -4,24 +4,20 @@ import Foundation
 /// synchronously when link-audit inputs invalidate, so unrelated derived draft
 /// mutations such as an asynchronous word-count backfill do not discard a
 /// report that was calculated from the still-current Markdown and metadata.
-struct SiteLinkAuditSnapshotKey: Hashable, Sendable {
+struct SiteLinkAuditSnapshotKey: Equatable, Sendable {
   let profile: SiteProfile
   let inputGeneration: UInt64
-  let draftIDs: [UUID]
-  let bodyRevisions: [DraftExecutionContext]
+  private let bodies: [DraftMarkdownSnapshot]
 
   init(
     profile: SiteProfile,
     inputGeneration: UInt64,
-    drafts: [ArticleDraft],
-    bodyRevisions: [DraftExecutionContext]
+    drafts: [ArticleDraft]
   ) {
     self.profile = profile
     self.inputGeneration = inputGeneration
-    draftIDs = drafts.map(\.id).sorted { $0.uuidString < $1.uuidString }
-    self.bodyRevisions = bodyRevisions.sorted {
-      $0.draftID.uuidString < $1.draftID.uuidString
-    }
+    bodies = drafts.map { DraftMarkdownSnapshot(id: $0.id, markdown: $0.bodyMarkdown) }
+      .sorted { $0.id.uuidString < $1.id.uuidString }
   }
 }
 

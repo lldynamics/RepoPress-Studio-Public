@@ -13,15 +13,21 @@ extension WorkbenchStore {
   }
 
   func recordDraftRecovery(for draft: ArticleDraft, bodyMarkdown: String) {
-    if let existingRecord = draftRecoveryRecords[draft.id],
-      existingRecord.recoveredBodyMarkdown != bodyMarkdown,
-      pendingDraftRecoveries.contains(where: { $0.draftID == existingRecord.draftID }),
-      !materializePendingRecoveryBeforeEditing(existingRecord)
+    if let existing = draftRecoveryRecords[draft.id],
+      pendingDraftRecoveries.contains(where: { $0.draftID == draft.id })
     {
-      return
+      if existing.recoveredBodyMarkdown == bodyMarkdown {
+        // The editor has adopted the pending text. Retire the old panel row
+        // without treating the next keystroke as a second recovery conflict.
+        pendingDraftRecoveries.removeAll { $0.draftID == draft.id }
+      } else if !materializePendingRecoveryBeforeEditing(existing) {
+        return
+      }
     }
 
-    guard bodyMarkdown != draft.bodyMarkdown else {
+    // An undo may return to an in-memory body that is still waiting for its
+    // primary save. Keep that body recoverable until a durable checkpoint.
+    guard bodyMarkdown != draft.bodyMarkdown || persistenceStore.hasUnsavedChanges else {
       removeDraftRecovery(draftID: draft.id, persistImmediately: false)
       return
     }
@@ -35,10 +41,21 @@ extension WorkbenchStore {
 
   @discardableResult
   public func restoreDraftRecovery(_ record: DraftRecoveryRecord) -> Bool {
-    guard let currentRecord = draftRecoveryRecords[record.draftID] else { return false }
+    // A panel may remain open while another window replaces this draft's journal entry.
+    guard let currentRecord = draftRecoveryRecords[record.draftID], currentRecord == record else {
+      return false
+    }
 
     if let currentIndex = drafts.firstIndex(where: { $0.id == currentRecord.draftID }) {
       let currentDraft = drafts[currentIndex]
+      let buffer = draftBodyEditorBuffer(for: currentRecord.draftID)
+      if buffer.isDirty, buffer.bodyMarkdown != currentRecord.recoveredBodyMarkdown {
+        // A previous attempt to save the deferred copy may have failed.
+        // Preserve both versions without replacing or committing the live buffer.
+        guard materializePendingRecoveryBeforeEditing(currentRecord) else { return false }
+        recordDraftRecovery(for: currentDraft, bodyMarkdown: buffer.bodyMarkdown)
+        return flushDraftRecoveryJournal(pruningResolvedRecords: false)
+      }
       if currentDraft.bodyMarkdown == currentRecord.recoveredBodyMarkdown {
         synchronizeRecoveredDraftBodyEditorBuffer(with: currentDraft)
         guard persistRestoredDraftBeforeRemovingRecovery() else { return false }
@@ -93,14 +110,16 @@ extension WorkbenchStore {
   }
 
   public func discardDraftRecovery(_ record: DraftRecoveryRecord) {
-    removeDraftRecovery(draftID: record.draftID, persistImmediately: true)
+    guard draftRecoveryRecords[record.draftID] == record else { return }
+    // Discarding one entry says nothing about whether other drafts reached disk.
+    flushDraftRecoveryJournal(pruningResolvedRecords: false, discarding: record.draftID)
   }
 
   private func removeDraftRecovery(draftID: UUID, persistImmediately: Bool) {
     guard draftRecoveryRecords.removeValue(forKey: draftID) != nil else { return }
     refreshPendingDraftRecoveries()
     if persistImmediately {
-      flushDraftRecoveryJournal()
+      flushDraftRecoveryJournal(pruningResolvedRecords: false)
     } else {
       scheduleDraftRecoveryJournalWrite()
     }
@@ -163,11 +182,16 @@ extension WorkbenchStore {
   func refreshPendingDraftRecoveries() {
     let next = draftRecoveryRecords.values
       .filter { record in
-        drafts.first(where: { $0.id == record.draftID })?.bodyMarkdown
+        if let buffer = publishingStore.draftBodyEditorBuffers[record.draftID],
+          buffer.isDirty, buffer.bodyMarkdown == record.recoveredBodyMarkdown
+        {
+          return false
+        }
+        return drafts.first(where: { $0.id == record.draftID })?.bodyMarkdown
           != record.recoveredBodyMarkdown
       }
       .sorted { $0.capturedAt > $1.capturedAt }
-    guard Set(next.map(\.id)) != Set(pendingDraftRecoveries.map(\.id)) else { return }
+    guard next != pendingDraftRecoveries else { return }
     pendingDraftRecoveries = next
   }
 }

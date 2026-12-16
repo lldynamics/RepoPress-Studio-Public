@@ -8,12 +8,29 @@ import UniformTypeIdentifiers
   import Darwin
 #endif
 extension SiteImageWorkbenchService {
+  public static let defaultJPEGQuality: CGFloat = 0.72
+
   public func optimizeJPEGAttachments(
     draft: ArticleDraft,
     destinationDirectory: URL,
-    quality: CGFloat = 0.72,
+    quality: CGFloat = SiteImageWorkbenchService.defaultJPEGQuality,
     cancellationToken: ImageProcessingCancellationToken? = nil,
     includedAttachmentIDs: Set<UUID>? = nil
+  ) throws -> ImageOptimizationResult {
+    try optimizeJPEGAttachments(
+      draft: draft, destinationDirectory: destinationDirectory, quality: quality,
+      cancellationToken: cancellationToken, includedAttachmentIDs: includedAttachmentIDs,
+      reuse: JPEGBatchReuse(
+        drafts: [draft], selected: includedAttachmentIDs.map { [draft.id: $0] } ?? [:]))
+  }
+
+  func optimizeJPEGAttachments(
+    draft: ArticleDraft,
+    destinationDirectory: URL,
+    quality: CGFloat = SiteImageWorkbenchService.defaultJPEGQuality,
+    cancellationToken: ImageProcessingCancellationToken?,
+    includedAttachmentIDs: Set<UUID>?,
+    reuse: JPEGBatchReuse
   ) throws -> ImageOptimizationResult {
     try fileManager.createDirectory(at: destinationDirectory, withIntermediateDirectories: true)
 
@@ -60,25 +77,42 @@ extension SiteImageWorkbenchService {
         continue
       }
 
-      try autoreleasepool {
-        try writeOptimizedJPEG(from: sourceURL, to: optimizedURL, quality: quality)
+      let outcome = try reuse.result(
+        for: sourceURL, byteCount: originalSize, cancellationToken: cancellationToken
+      ) {
+        let wroteJPEG = try autoreleasepool {
+          try writeOptimizedJPEG(from: sourceURL, to: optimizedURL, quality: quality)
+        }
+        guard wroteJPEG else { return .unsupported }
+        let size = fileByteSize(at: optimizedURL) ?? originalSize
+        guard size > 0, size < originalSize else {
+          try fileManager.removeItem(at: optimizedURL)
+          return .unchanged
+        }
+        return .smaller(optimizedURL, size)
       }
-      if cancellationToken?.isCancelled == true {
-        try? fileManager.removeItem(at: optimizedURL)
-        throw CancellationError()
-      }
-      let optimizedSize = fileByteSize(at: optimizedURL) ?? originalSize
-
-      if optimizedSize < originalSize {
+      switch outcome {
+      case .smaller(let staged, let optimizedSize):
+        if staged != optimizedURL {
+          // Keep independent copies even for shared attachment IDs across drafts.
+          try cancellationToken?.throwIfCancelled()
+          try fileManager.copyItem(at: staged, to: optimizedURL)
+        }
+        if cancellationToken?.isCancelled == true {
+          try fileManager.removeItem(at: optimizedURL)
+          throw CancellationError()
+        }
         updatedDraft.attachments[index].sourceFilePath = optimizedURL.path
         updatedDraft.attachments[index].byteSize = optimizedSize
         optimizedCount += 1
         savedBytes += originalSize - optimizedSize
         messages.append("\(attachment.originalFilename)：减少 \(originalSize - optimizedSize) bytes。")
-      } else {
-        try? fileManager.removeItem(at: optimizedURL)
+      case .unchanged:
         skippedCount += 1
         messages.append("\(attachment.originalFilename)：优化后没有变小，保留原图。")
+      case .unsupported:
+        skippedCount += 1
+        messages.append(CoreL10n.format("%@：仅压缩单帧 JPEG，已保留原图。", attachment.originalFilename))
       }
     }
 

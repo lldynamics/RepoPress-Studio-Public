@@ -72,7 +72,7 @@ final class DraftVersionComparisonLoader: ObservableObject {
   private let cacheLimit = 8
   private var inFlight: [DraftVersionComparisonRequestKey: Task<DraftVersionComparison, Never>] =
     [:]
-  private var currentKey: DraftVersionComparisonRequestKey?
+  private(set) var currentKey: DraftVersionComparisonRequestKey?
   private var generation: UInt64 = 0
 
   init(
@@ -156,6 +156,9 @@ struct DraftVersionComparisonView: View {
   @State private var changesOnly = false
   @State private var isRestoreConfirmationPresented = false
   @State private var copiedSourceVersionID: UUID?
+  @State private var partialSelection = DraftVersionRestoreSelection()
+  @State private var pendingPartialRestore: DraftVersionPartialRestore?
+  @State private var partialRestoreFailed = false
 
   init(store: WorkbenchStore, sourceVersion: DraftVersionSnapshot) {
     self.store = store
@@ -258,6 +261,26 @@ struct DraftVersionComparisonView: View {
     } message: {
       Text("恢复前会自动保存当前内容，因此仍可从版本历史回到恢复前状态。")
     }
+    .sheet(item: $pendingPartialRestore) { plan in
+      DraftVersionRestoreReview(plan: plan) {
+        guard target == .current, selectedSourceVersion?.id == plan.source.id else {
+          return .stale
+        }
+        let result = store.restoreDraftSelection(plan)
+        if result == .restored {
+          pendingPartialRestore = nil
+          dismiss()
+        }
+        return result
+      }
+    }
+    .alert("文章或历史版本已变化，请重新选择。", isPresented: $partialRestoreFailed) {
+      Button("好", role: .cancel) {}
+    }
+    .onChange(of: comparisonRequest?.key) { _, _ in
+      partialSelection = DraftVersionRestoreSelection(
+        isEnabled: partialSelection.isEnabled && target == .current)
+    }
     .onChange(of: sourceVersionID) { _, selectedID in
       if target == .version(selectedID) { target = .current }
     }
@@ -272,16 +295,20 @@ struct DraftVersionComparisonView: View {
   }
 
   private var restoreNotice: some View {
-    Text("恢复只替换文章内容；当前仓库路径、远端版本和发布状态会保留。")
-      .font(.workbenchMetadata)
-      .foregroundStyle(.workbenchSecondary)
-      .fixedSize(horizontal: false, vertical: true)
+    Text(
+      partialSelection.isEnabled
+        ? String(localized: "选择左侧要恢复的正文行、标题、摘要或标签。勾选仅在右侧出现的行会删除该行。")
+        : String(localized: "恢复只替换文章内容；当前仓库路径、远端版本和发布状态会保留。")
+    )
+    .font(.workbenchMetadata)
+    .foregroundStyle(.workbenchSecondary)
+    .fixedSize(horizontal: false, vertical: true)
   }
 
   private var restoreActions: some View {
     HStack {
       Spacer(minLength: 0)
-      if let selectedSourceVersion {
+      if let selectedSourceVersion, !partialSelection.isEnabled {
         Button {
           NSPasteboard.general.clearContents()
           NSPasteboard.general.setString(selectedSourceVersion.draft.bodyMarkdown, forType: .string)
@@ -301,20 +328,39 @@ struct DraftVersionComparisonView: View {
         dismiss()
       }
       .keyboardShortcut(.cancelAction)
-      Button {
-        versionPendingRestoreID = selectedSourceVersion?.id
-        isRestoreConfirmationPresented = true
-      } label: {
-        if let selectedSourceVersion {
-          // swift-format-ignore
-          Text("恢复左侧版本 · \(selectedSourceVersion.capturedAt.formatted(date: .abbreviated, time: .shortened))")
-        } else {
-          Text("恢复左侧版本")
+      if partialSelection.isEnabled {
+        Button("预览局部恢复…") {
+          guard target == .current, let request = comparisonRequest,
+            let source = selectedSourceVersion, let comparison = comparisonLoader.comparison,
+            comparisonLoader.currentKey == request.key,
+            let plan = partialSelection.plan(
+              request: request, source: source, comparison: comparison)
+          else {
+            partialRestoreFailed = true
+            return
+          }
+          pendingPartialRestore = plan
         }
+        .disabled(partialSelection.isEmpty || comparisonLoader.isLoading)
+        .workbenchProminentActionStyle()
+        .keyboardShortcut(.defaultAction)
+        .accessibilityIdentifier("draft-version-preview-selection")
+      } else {
+        Button {
+          versionPendingRestoreID = selectedSourceVersion?.id
+          isRestoreConfirmationPresented = true
+        } label: {
+          if let selectedSourceVersion {
+            // swift-format-ignore
+            Text("恢复左侧版本 · \(selectedSourceVersion.capturedAt.formatted(date: .abbreviated, time: .shortened))")
+          } else {
+            Text("恢复左侧版本")
+          }
+        }
+        .workbenchProminentActionStyle()
+        .keyboardShortcut(.defaultAction)
+        .disabled(currentDraft == nil || selectedSourceVersion == nil)
       }
-      .workbenchProminentActionStyle()
-      .keyboardShortcut(.defaultAction)
-      .disabled(currentDraft == nil || selectedSourceVersion == nil)
     }
   }
 
@@ -404,9 +450,15 @@ struct DraftVersionComparisonView: View {
   }
 
   private var changesOnlyToggle: some View {
-    Toggle("只看改动", isOn: $changesOnly)
-      .toggleStyle(.checkbox)
-      .accessibilityIdentifier("draft-version-changes-only")
+    HStack {
+      if target == .current {
+        Toggle("局部恢复", isOn: $partialSelection.isEnabled)
+          .accessibilityIdentifier("draft-version-partial-restore")
+      }
+      Toggle("只看改动", isOn: $changesOnly)
+        .accessibilityIdentifier("draft-version-changes-only")
+    }
+    .toggleStyle(.checkbox)
   }
 
   @ViewBuilder
@@ -453,11 +505,20 @@ struct DraftVersionComparisonView: View {
               )
               .accessibilityIdentifier("draft-version-identical-banner")
           }
-          metadataChanges(comparison.fieldChanges)
+          if partialSelection.isEnabled, target == .current,
+            !comparison.suggestedMergeRowIDs.isEmpty
+          {
+            mergeSuggestion(comparison)
+          }
+          DraftVersionMetadataChangesView(
+            changes: comparison.fieldChanges,
+            selection: partialSelection.isEnabled ? $partialSelection.fields : nil
+          )
           DraftVersionAlignedBodyView(
             rows: comparison.alignedBodyRows,
             changesOnly: changesOnly,
-            availableWidth: max(0, geometry.size.width - 2 * WorkbenchSpacing.content)
+            availableWidth: max(0, geometry.size.width - 2 * WorkbenchSpacing.content),
+            selection: partialSelection.isEnabled ? $partialSelection.rowIDs : nil
           )
         }
         .padding(WorkbenchSpacing.content)
@@ -466,76 +527,23 @@ struct DraftVersionComparisonView: View {
     }
   }
 
-  @ViewBuilder
-  private func metadataChanges(_ changes: [DraftVersionFieldChange]) -> some View {
-    VStack(alignment: .leading, spacing: 10) {
-      Label("元数据变化", systemImage: "list.bullet.rectangle")
-        .font(.workbenchHeadline)
-
-      if changes.isEmpty {
-        Text("元数据没有变化")
-          .font(.workbenchBody)
-          .foregroundStyle(.workbenchSecondary)
-      } else {
-        ForEach(changes, id: \.field) { change in
-          ViewThatFits(in: .horizontal) {
-            metadataChangeRow(change)
-            metadataChangeColumn(change)
-          }
-        }
+  private func mergeSuggestion(_ comparison: DraftVersionComparison) -> some View {
+    let count = Int64(comparison.suggestedMergeRowIDs.count)
+    return VStack(alignment: .leading, spacing: 6) {
+      Button {
+        partialSelection.includeSuggestedRows(from: comparison)
+      } label: {
+        Label(
+          String.localizedStringWithFormat(String(localized: "选中建议补回的 %lld 行"), count),
+          systemImage: "text.badge.plus")
       }
-    }
-  }
-
-  private func metadataChangeRow(_ change: DraftVersionFieldChange) -> some View {
-    HStack(alignment: .top, spacing: 12) {
-      Text(change.field.localizedDisplayName)
-        .font(.workbenchMetadata.weight(.semibold))
-        .frame(width: 84, alignment: .leading)
-      comparisonValue(change.previousValue, color: WorkbenchTheme.risk)
-      Image(systemName: "arrow.right")
+      .disabled(comparison.suggestedMergeRowIDs.isSubset(of: partialSelection.rowIDs))
+      .accessibilityIdentifier("draft-version-select-missing-lines")
+      Text("只建议补回前后文一致、当前文章中未出现的旧版正文。保留已有勾选，请在预览时核对这些行是否曾被有意删除。")
         .font(.workbenchMetadata)
         .foregroundStyle(.workbenchSecondary)
-        .accessibilityHidden(true)
-      comparisonValue(change.currentValue, color: WorkbenchTheme.success)
+        .fixedSize(horizontal: false, vertical: true)
     }
-    .padding(WorkbenchSpacing.card)
-    .background(
-      .quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card))
-  }
-
-  private func metadataChangeColumn(_ change: DraftVersionFieldChange) -> some View {
-    VStack(alignment: .leading, spacing: 6) {
-      Text(change.field.localizedDisplayName)
-        .font(.workbenchMetadata.weight(.semibold))
-      comparisonValue(change.previousValue, color: WorkbenchTheme.risk)
-      Image(systemName: "arrow.down")
-        .font(.workbenchMetadata)
-        .foregroundStyle(.workbenchSecondary)
-        .accessibilityHidden(true)
-        .frame(maxWidth: .infinity, alignment: .center)
-      comparisonValue(change.currentValue, color: WorkbenchTheme.success)
-    }
-    .padding(WorkbenchSpacing.card)
-    .background(
-      .quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card))
-  }
-
-  private func comparisonValue(_ value: String, color: Color) -> some View {
-    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-    let isEmpty = trimmed.isEmpty
-    return Text(isEmpty ? String(localized: "（空）") : value)
-      .font(.workbenchBody)
-      .foregroundStyle(isEmpty ? WorkbenchTheme.secondaryText : color)
-      .italic(isEmpty)
-      .textSelection(.enabled)
-      .padding(.horizontal, WorkbenchSpacing.icon)
-      .padding(.vertical, WorkbenchSpacing.tight)
-      .background(
-        isEmpty ? Color.clear : color.opacity(0.08),
-        in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge)
-      )
-      .frame(maxWidth: .infinity, alignment: .leading)
   }
 
   private func versionMenuTitle(_ version: DraftVersionSnapshot) -> String {
@@ -544,24 +552,28 @@ struct DraftVersionComparisonView: View {
 
 }
 
-extension DraftVersionEditableField {
-  var localizedDisplayName: String {
-    switch self {
-    case .title: String(localized: "标题")
-    case .date: String(localized: "日期")
-    case .slug: String(localized: "Slug")
-    case .tags: String(localized: "标签")
-    case .categories: String(localized: "分类")
-    case .authors: String(localized: "作者")
-    case .aliases: String(localized: "旧地址别名")
-    case .permalink: String(localized: "固定地址")
-    case .translationKey: String(localized: "翻译关联键")
-    case .draftState: String(localized: "草稿状态")
-    case .visibility: String(localized: "可见性")
-    case .summary: String(localized: "摘要")
-    case .cover: String(localized: "封面")
-    case .attachments: String(localized: "附件")
-    case .customFrontMatter: String(localized: "Front Matter")
-    }
+struct DraftVersionRestoreSelection {
+  var isEnabled = false
+  var fields: Set<DraftVersionEditableField> = []
+  var rowIDs: Set<Int> = []
+
+  var isEmpty: Bool { fields.isEmpty && rowIDs.isEmpty }
+
+  mutating func includeSuggestedRows(from comparison: DraftVersionComparison) {
+    guard isEnabled else { return }
+    rowIDs.formUnion(comparison.suggestedMergeRowIDs)
+  }
+
+  func plan(
+    request: DraftVersionComparisonRequest, source: DraftVersionSnapshot,
+    comparison: DraftVersionComparison
+  ) -> DraftVersionPartialRestore? {
+    guard isEnabled, !isEmpty, request.key.sourceVersionID == source.id,
+      case .current(let draftID, _, let bodyRevision) = request.key.target,
+      draftID == source.draftID, request.previous == source.draft
+    else { return nil }
+    return DraftVersionPartialRestore(
+      source: source, current: request.current, bodyRevision: bodyRevision,
+      comparison: comparison, fields: fields, rowIDs: rowIDs)
   }
 }

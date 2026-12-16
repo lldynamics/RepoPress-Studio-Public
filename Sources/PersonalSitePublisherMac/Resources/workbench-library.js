@@ -159,6 +159,9 @@
     if (!activeContextMenu) return;
     activeContextMenu.remove();
     activeContextMenu = null;
+    for (const btn of document.querySelectorAll('.row-more-btn[aria-expanded="true"]')) {
+      btn.setAttribute('aria-expanded', 'false');
+    }
   }
 
   function openContextMenu(x, y, entries) {
@@ -181,14 +184,37 @@
     menu.style.visibility = 'hidden';
     document.body.append(menu);
     const rect = menu.getBoundingClientRect();
-    const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
-    const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
+    const vv = window.visualViewport;
+    const vw = vv ? vv.width : window.innerWidth;
+    const vh = vv ? vv.height : window.innerHeight;
+    const ox = vv ? vv.offsetLeft : 0;
+    const oy = vv ? vv.offsetTop : 0;
+    const left = Math.max(ox + 8, Math.min(x, ox + vw - rect.width - 8));
+    const top = Math.max(oy + 8, Math.min(y, oy + vh - rect.height - 8));
     menu.style.left = left + 'px';
     menu.style.top = top + 'px';
     menu.style.visibility = 'visible';
     activeContextMenu = menu;
     const first = menu.querySelector('button:not(:disabled)');
     if (first) first.focus();
+  }
+
+  function makeRowMenuButton(ariaLabel, getEntries) {
+    const btn = button('⋯', event => {
+      event.stopPropagation();
+      const rect = btn.getBoundingClientRect();
+      btn.setAttribute('aria-expanded', 'true');
+      openContextMenu(rect.right - 160, rect.bottom + 4, getEntries());
+      if (activeContextMenu) {
+        const first = activeContextMenu.querySelector('[role="menuitem"]');
+        if (event.detail === 0 && first) first.focus({ preventScroll: true });
+      }
+    }, 'row-more-btn');
+    btn.setAttribute('aria-label', ariaLabel);
+    btn.setAttribute('aria-haspopup', 'menu');
+    btn.setAttribute('aria-expanded', 'false');
+    btn.title = ariaLabel;
+    return btn;
   }
 
   document.addEventListener('pointerdown', event => {
@@ -202,11 +228,15 @@
   });
   window.addEventListener('resize', dismissContextMenu);
 
+  let libraryModalSeq = 0;
   function openLibraryModal(titleText, buildBody) {
+    const opener = document.activeElement;
     const dialog = node('dialog', '', 'library-dialog');
-    dialog.setAttribute('aria-label', titleText);
+    const titleID = 'library-dialog-title-' + (++libraryModalSeq);
+    dialog.setAttribute('aria-labelledby', titleID);
     const header = node('div', '', 'library-dialog-header');
     const heading = node('h2', titleText);
+    heading.id = titleID;
     const closeBtn = button('×', () => dialog.close(), 'icon-button library-dialog-close');
     closeBtn.setAttribute('aria-label', ui("关闭"));
     header.append(heading, closeBtn);
@@ -217,7 +247,12 @@
       dialog.remove();
     };
     buildBody(body, close, dialog);
-    dialog.addEventListener('close', () => dialog.remove());
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      if (opener && typeof opener.focus === 'function' && opener.isConnected) {
+        opener.focus({ preventScroll: true });
+      }
+    });
     dialog.addEventListener('click', event => {
       if (event.target === dialog) close();
     });
@@ -284,6 +319,7 @@
   }
   document.addEventListener('pointerdown', event => {
     if (activeReaderPopover && !activeReaderPopover.wrap.contains(event.target)) {
+      window.removeEventListener('online', onBackOnline);
       dismissReaderPopover();
     }
   });
@@ -291,6 +327,7 @@
     if (event.key === 'Escape' && activeReaderPopover) {
       event.preventDefault();
       const trigger = activeReaderPopover.trigger;
+      window.removeEventListener('online', onBackOnline);
       dismissReaderPopover();
       trigger.focus({ preventScroll: true });
     }
@@ -303,6 +340,7 @@
     const trigger = button(triggerText, event => {
       event.stopPropagation();
       const opening = panel.hidden;
+      window.removeEventListener('online', onBackOnline);
       dismissReaderPopover();
       if (opening) {
         panel.hidden = false;
@@ -523,8 +561,27 @@
   function enqueueAudio(title, url, ui, opts = {}) {
     if (!/^https:\/\//i.test(url)) return;
     if (!audioDock) {
-      const dock = node('aside', '', 'podcast-player'), player = node('audio'), label = node('span');
+      const dock = node('aside', '', 'podcast-player'), player = node('audio'), label = node('span', '', 'podcast-title');
+      if (window.innerWidth <= 650) dock.classList.add('is-collapsed');
       player.controls = true; player.preload = 'none';
+      const playPauseBtn = button('▶', () => {
+        if (player.paused) player.play().catch(() => {});
+        else player.pause();
+      }, 'podcast-play-btn');
+      playPauseBtn.setAttribute('aria-label', ui('播放或暂停'));
+      const syncPlayButton = () => {
+        playPauseBtn.textContent = player.paused ? '▶' : '⏸';
+        if ('mediaSession' in navigator) {
+          try { navigator.mediaSession.playbackState = player.paused ? 'paused' : 'playing'; } catch {}
+        }
+      };
+      const expandBtn = button(dock.classList.contains('is-collapsed') ? ui('展开') : ui('收起'), () => {
+        const collapsed = dock.classList.toggle('is-collapsed');
+        expandBtn.textContent = collapsed ? ui('展开') : ui('收起');
+        expandBtn.setAttribute('aria-expanded', String(!collapsed));
+      }, 'podcast-expand-btn');
+      expandBtn.setAttribute('aria-expanded', String(!dock.classList.contains('is-collapsed')));
+
       const speedSelect = node('select');
       speedSelect.setAttribute('aria-label', ui('播放倍速'));
       for (const rate of [0.75, 1, 1.25, 1.5, 2]) speedSelect.append(new Option(rate + 'x', String(rate)));
@@ -537,6 +594,17 @@
         const snippet = '> 🎙️ **[' + formatTimeMMSS(player.currentTime) + ']** — ' + playing.title;
         navigator.clipboard?.writeText(snippet).catch(() => {});
       });
+      const updateMediaSessionPosition = () => {
+        if (!('mediaSession' in navigator) || typeof navigator.mediaSession.setPositionState !== 'function') return;
+        if (!Number.isFinite(player.duration) || player.duration <= 0) return;
+        try {
+          navigator.mediaSession.setPositionState({
+            duration: player.duration,
+            playbackRate: player.playbackRate || 1,
+            position: Math.min(player.duration, Math.max(0, player.currentTime || 0))
+          });
+        } catch {}
+      };
       let savePosTimer = 0;
       const savePosition = () => {
         clearTimeout(savePosTimer);
@@ -547,8 +615,10 @@
       };
       player.ontimeupdate = () => {
         if (!savePosTimer && playing?.onTimeSave) savePosTimer = setTimeout(savePosition, 5000);
+        updateMediaSessionPosition();
       };
-      player.onpause = savePosition;
+      player.onplay = syncPlayButton;
+      player.onpause = () => { syncPlayButton(); savePosition(); };
       const advance = () => {
         savePosition();
         playing = queue.shift();
@@ -556,144 +626,74 @@
         player.src = playing.url;
         player.playbackRate = Number(speedSelect.value) || 1;
         label.textContent = playing.title;
+        if ('mediaSession' in navigator) {
+          try {
+            if (typeof MediaMetadata === 'function') {
+              navigator.mediaSession.metadata = new MediaMetadata({
+                title: playing.title,
+                artist: playing.feedTitle || 'RepoPress Podcast'
+              });
+            }
+            navigator.mediaSession.setActionHandler('play', () => { player.play().catch(() => {}); });
+            navigator.mediaSession.setActionHandler('pause', () => { player.pause(); });
+            navigator.mediaSession.setActionHandler('seekbackward', d => {
+              player.currentTime = Math.max(0, (player.currentTime || 0) - (d?.seekOffset || 15));
+            });
+            navigator.mediaSession.setActionHandler('seekforward', d => {
+              player.currentTime = Math.min(player.duration || Infinity, (player.currentTime || 0) + (d?.seekOffset || 15));
+            });
+            navigator.mediaSession.setActionHandler('seekto', d => {
+              if (typeof d?.seekTime === 'number' && Number.isFinite(d.seekTime)) player.currentTime = d.seekTime;
+            });
+            navigator.mediaSession.setActionHandler('nexttrack', advance);
+          } catch {}
+        }
         if (playing.startAt > 0) {
           player.addEventListener('loadedmetadata', () => {
             if (playing?.startAt > 0 && playing.startAt < (player.duration || Infinity)) {
               player.currentTime = playing.startAt;
             }
+            updateMediaSessionPosition();
           }, { once: true });
         }
         player.play().catch(() => {});
+        syncPlayButton();
       };
       const dismiss = () => {
         savePosition();
         queue = []; playing = null; player.pause(); player.removeAttribute('src'); player.load();
+        if ('mediaSession' in navigator) {
+          try {
+            navigator.mediaSession.metadata = null;
+            navigator.mediaSession.playbackState = 'none';
+            for (const act of ['play', 'pause', 'seekbackward', 'seekforward', 'seekto', 'nexttrack']) {
+              navigator.mediaSession.setActionHandler(act, null);
+            }
+          } catch {}
+        }
         dock.remove(); audioDock = null;
         window.removeEventListener('workbench-disconnect', dismiss);
       };
       player.onended = advance;
-      dock.append(label, backBtn, player, fwdBtn, speedSelect, quoteTimeBtn, button(ui('下一首'), advance), button(ui('关闭'), dismiss));
+      const miniRow = node('div', '', 'podcast-mini-row');
+      miniRow.append(playPauseBtn, label, expandBtn, button(ui('关闭'), dismiss));
+      const extraRow = node('div', '', 'podcast-extra-row');
+      extraRow.append(backBtn, player, fwdBtn, speedSelect, quoteTimeBtn, button(ui('下一首'), advance));
+      dock.append(miniRow, extraRow);
       document.body.append(dock); audioDock = { advance, label };
       window.addEventListener('workbench-disconnect', dismiss);
     }
-    queue.push({ title, url, startAt: Number(opts.startAt) || 0, onTimeSave: opts.onTimeSave || null });
+    queue.push({ title, url, feedTitle: opts.feedTitle || '', startAt: Number(opts.startAt) || 0, onTimeSave: opts.onTimeSave || null });
     if (!playing) audioDock.advance();
     else audioDock.label.textContent = playing.title + ' · ' + ui('待播') + ' ' + queue.length;
   }
 
-  function escapeHTML(value) {
-    return String(value)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
-  }
-
   function safeExternalURLString(raw, base) {
-    try {
-      if (!String(raw || '').trim()) return null;
-      const parsed = new URL(String(raw).trim(), base || undefined);
-      if (!parsed.username && !parsed.password && ['http:', 'https:'].includes(parsed.protocol)) return parsed.href;
-    } catch {}
-    return null;
-  }
-
-  function inlineMarkdownHTML(text) {
-    const tokenKey = 'C' + Math.random().toString(36).slice(2, 10) + '_';
-    const codeTokens = [];
-    let rendered = escapeHTML(String(text || '').replace(/\0/g, '')).replace(/`([^`]+)`/g, (_, code) => {
-      const index = codeTokens.push('<code>' + code + '</code>') - 1;
-      return '\u0000' + tokenKey + index + '\u0000';
-    });
-    rendered = rendered
-      .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (full, alt, src) => {
-        const cleanSrc = safeExternalURLString(src);
-        return cleanSrc ? '<img alt="' + alt + '" src="' + escapeHTML(cleanSrc) + '">' : full;
-      })
-      .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, href) => {
-        const cleanHref = safeExternalURLString(href);
-        return cleanHref ? '<a href="' + escapeHTML(cleanHref) + '">' + label + '</a>' : label;
-      })
-      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-      .replace(/__([^_]+)__/g, '<strong>$1</strong>')
-      .replace(/~~([^~]+)~~/g, '<del>$1</del>')
-      .replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, '$1<em>$2</em>')
-      .replace(/(^|[^_])_([^_]+)_(?!_)/g, '$1<em>$2</em>');
-    return rendered.replace(new RegExp('\\u0000' + tokenKey + '(\\d+)\\u0000', 'g'), (_, index) => codeTokens[Number(index)] || '');
+    return window.RepoPressCore.safeExternalURLString(raw, base);
   }
 
   function markdownToHTML(markdown) {
-    const lines = String(markdown || '').replace(/\r\n?/g, '\n').split('\n');
-    const blocks = [];
-    let index = 0;
-    while (index < lines.length) {
-      const line = lines[index];
-      if (!line.trim()) { index++; continue; }
-      const fence = /^```([^\n]*)$/.exec(line.trim());
-      if (fence) {
-        const codeLines = [];
-        index++;
-        while (index < lines.length && !/^```\s*$/.test(lines[index].trim())) {
-          codeLines.push(lines[index]);
-          index++;
-        }
-        if (index < lines.length) index++;
-        blocks.push('<pre><code>' + escapeHTML(codeLines.join('\n')) + '</code></pre>');
-        continue;
-      }
-      const heading = /^(#{1,6})\s+(.+?)\s*#*$/.exec(line);
-      if (heading) {
-        const level = heading[1].length;
-        blocks.push('<h' + level + '>' + inlineMarkdownHTML(heading[2]) + '</h' + level + '>');
-        index++;
-        continue;
-      }
-      if (/^(?:[-*_]\s*){3,}$/.test(line.trim())) {
-        blocks.push('<hr>');
-        index++;
-        continue;
-      }
-      if (/^>\s?/.test(line)) {
-        const quoteLines = [];
-        while (index < lines.length && /^>\s?/.test(lines[index])) {
-          quoteLines.push(lines[index].replace(/^>\s?/, ''));
-          index++;
-        }
-        blocks.push('<blockquote><p>' + quoteLines.map(inlineMarkdownHTML).join('<br>') + '</p></blockquote>');
-        continue;
-      }
-      if (/^[-+*]\s+/.test(line)) {
-        const items = [];
-        while (index < lines.length && /^[-+*]\s+/.test(lines[index])) {
-          const itemText = lines[index].replace(/^[-+*]\s+/, '');
-          items.push('<li>' + inlineMarkdownHTML(itemText) + '</li>');
-          index++;
-        }
-        blocks.push('<ul>' + items.join('') + '</ul>');
-        continue;
-      }
-      if (/^\d+[.)]\s+/.test(line)) {
-        const items = [];
-        while (index < lines.length && /^\d+[.)]\s+/.test(lines[index])) {
-          const itemText = lines[index].replace(/^\d+[.)]\s+/, '');
-          items.push('<li>' + inlineMarkdownHTML(itemText) + '</li>');
-          index++;
-        }
-        blocks.push('<ol>' + items.join('') + '</ol>');
-        continue;
-      }
-      const paraLines = [];
-      while (
-        index < lines.length &&
-        lines[index].trim() &&
-        !/^(?:```|#{1,6}\s+|>\s?|[-+*]\s+|\d+[.)]\s+|(?:[-*_]\s*){3,}$)/.test(lines[index])
-      ) {
-        paraLines.push(lines[index]);
-        index++;
-      }
-      blocks.push('<p>' + paraLines.map(inlineMarkdownHTML).join('<br>') + '</p>');
-    }
-    return blocks.join('');
+    return window.RepoPressCore.markdownToHTML(markdown);
   }
 
   function safeExternalLink(source, base) {
@@ -838,6 +838,117 @@
     let listSortSelect = null;
     let listCountBadge = null;
     let semanticAvailable = false;
+    const offlineReader = window.RepoPressAreas?.offlineReader || null;
+    function isOfflineError(error) {
+      if (!error) return false;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+      return !error.status && /fetch|network|offline|连接|failed/i.test(String(error.message || ''));
+    }
+
+    function renderOfflineCachedList(items) {
+      currentItemsCache = items;
+      if (listCountBadge) listCountBadge.textContent = String(items.length);
+      const banner = node('div', '', 'library-card');
+      banner.setAttribute('role', 'status');
+      banner.append(node('strong', ui("离线阅读缓存模式") + '（' + items.length + ui(" 篇）")));
+      const backOnlineBtn = button(ui("尝试重新联机"), () => run(() => loadList(0)));
+      banner.append(backOnlineBtn);
+      const listNodes = [banner];
+      if (!items.length) {
+        listNodes.push(node('p', ui("当前区域暂无已缓存的离线内容。联机时可在侧栏「离线阅读缓存」中批量缓存。"), 'area-empty'));
+      } else {
+        for (const doc of items) {
+          const item = button('', () => {
+            showReading(doc);
+            ctx.showDetail();
+          }, isLibrary ? 'area-row library-card-row' : 'area-row library-card-row reading-card-row');
+          item.dataset.document = doc.id;
+          if (!isLibrary && doc.read) item.classList.add('is-read');
+          const head = node('div', '', 'library-row-head');
+          head.append(node('strong', doc.title || ui("无标题文章")));
+          if (!isLibrary && doc.starred) head.append(node('span', '★', 'reading-star-badge'));
+          item.append(head);
+          const meta = node('div', '', 'library-row-meta');
+          if (doc.feedTitle) meta.append(node('span', doc.feedTitle, 'library-kind-chip'));
+          else if (doc.folderPath) meta.append(node('span', doc.folderPath, 'library-folder-chip'));
+          meta.append(node('span', ui("已缓存"), 'library-kind-chip'));
+          item.append(meta);
+          if (doc.summary) item.append(node('small', doc.summary, 'library-row-snippet'));
+          listNodes.push(item);
+        }
+      }
+      rows.replaceChildren(...listNodes);
+      nav.hidden = true;
+    }
+
+    function openOfflineCacheDialog() {
+      if (!offlineReader) return;
+      openLibraryModal(ui("离线阅读缓存"), (body, close) => {
+        const wrap = node('div', '', 'area-form');
+        const statusEl = node('p', ui("正在读取离线缓存统计…"), 'muted');
+        statusEl.setAttribute('role', 'status');
+        const refreshStatus = async () => {
+          const cnt = await offlineReader.count(area);
+          const queued = !isLibrary ? offlineReader.pendingReadingStates().length : 0;
+          statusEl.textContent = ui("本区已离线缓存 ") + cnt + ui(" 篇（最多保留 80 篇，退出配对自动清空）。")
+            + (queued ? ui(" 待同步阅读状态：") + queued + ui(" 条。") : '');
+        };
+        void refreshStatus();
+
+        const batchBtn = button(ui("离线缓存当前列表（最多 30 篇）"), () => run(async () => {
+          const targets = currentItemsCache.slice(0, 30);
+          if (!targets.length) {
+            statusEl.textContent = ui("当前列表没有可缓存的内容。");
+            return;
+          }
+          batchBtn.disabled = true;
+          let saved = 0;
+          try {
+            for (let i = 0; i < targets.length; i += 1) {
+              statusEl.textContent = ui("正在离线缓存 ") + (i + 1) + '/' + targets.length + '…';
+              try {
+                const full = await call('open', { id: targets[i].id });
+                await offlineReader.put(area, full);
+                saved += 1;
+              } catch {}
+            }
+            await refreshStatus();
+            ctx.notice(ui("已离线缓存 ") + saved + ui(" 篇内容，断网亦可直接阅读。"));
+          } finally {
+            batchBtn.disabled = false;
+          }
+        }), 'primary');
+
+        const viewCachedBtn = button(ui("仅查看已缓存内容"), () => run(async () => {
+          const cached = await offlineReader.list(area, { query });
+          close();
+          ctx.root.classList.remove('sidebar-open');
+          renderOfflineCachedList(cached);
+        }));
+
+        const clearBtn = button(ui("清空本区离线缓存"), () => run(async () => {
+          if (!window.confirm(ui("清空当前区域的全部本地离线阅读缓存？"))) return;
+          await offlineReader.clearArea(area);
+          await refreshStatus();
+          ctx.notice(ui("已清空离线阅读缓存。"));
+        }));
+
+        wrap.append(statusEl, batchBtn, viewCachedBtn, clearBtn);
+        body.append(wrap);
+      });
+    }
+
+    const onBackOnline = () => {
+      if (!ctx.isCurrent() || isLibrary || !offlineReader) return;
+      if (!offlineReader.pendingReadingStates().length) return;
+      void offlineReader.flushReadingStates(patch => call('state', patch)).then(res => {
+        if (res.flushed > 0 && ctx.isCurrent()) {
+          ctx.notice(ui("已恢复联网并同步 ") + res.flushed + ui(" 条离线阅读状态。"));
+          void loadList(offset).catch(() => {});
+        }
+      });
+    };
+    window.addEventListener('online', onBackOnline);
 
     const ACCEPTED_IMPORT_EXTENSIONS = isLinuxHost
       ? '.pdf,.txt,.text,.md,.markdown,.mdx,.html,.htm,.mhtml,.mht,.docx,.epub,.rtf,.bib,.bibtex,.ris,.jpg,.jpeg,.png,.webp,.heic,.heif'
@@ -909,10 +1020,46 @@
     }
 
     function syncInspectorToggle() {
-      if (!inspectorToggleBtn) return;
       const open = ctx.root.classList.contains('inspector-open');
-      inspectorToggleBtn.setAttribute('aria-pressed', String(open));
+      if (inspectorToggleBtn) inspectorToggleBtn.setAttribute('aria-pressed', String(open));
+      for (const btn of ctx.root.querySelectorAll('.library-doc-inspector-toggle')) {
+        btn.setAttribute('aria-pressed', String(open));
+      }
+      syncDrawerScrim();
     }
+
+    const drawerScrim = node('div', '', 'drawer-scrim');
+    drawerScrim.hidden = true;
+    drawerScrim.addEventListener('click', () => {
+      ctx.root.classList.remove('sidebar-open');
+      if (window.innerWidth < 1240) ctx.root.classList.remove('inspector-open');
+      syncInspectorToggle();
+    });
+    function syncDrawerScrim() {
+      const sidebarOpen = ctx.root.classList.contains('sidebar-open');
+      if (sidebarToggleBtn) sidebarToggleBtn.setAttribute('aria-expanded', String(sidebarOpen));
+      const hasOverlaySidebar = sidebarOpen && window.innerWidth >= 651 && window.innerWidth <= 959;
+      const hasOverlayInspector = ctx.root.classList.contains('inspector-open') && (
+        (window.innerWidth <= 650 && ctx.root.classList.contains('showing-detail')) ||
+        (window.innerWidth >= 651 && window.innerWidth <= 1239)
+      );
+      drawerScrim.hidden = !(hasOverlaySidebar || hasOverlayInspector);
+    }
+    const onDrawerKeyDown = event => {
+      if (event.key !== 'Escape' || !ctx.root.isConnected || ctx.root.closest('[hidden]') || activeContextMenu || activeReaderPopover || document.querySelector('dialog[open]')) return;
+      if (ctx.root.classList.contains('sidebar-open')) {
+        event.preventDefault();
+        ctx.root.classList.remove('sidebar-open');
+        syncDrawerScrim();
+        sidebarToggleBtn?.focus({ preventScroll: true });
+      } else if (window.innerWidth < 1240 && ctx.root.classList.contains('inspector-open')) {
+        event.preventDefault();
+        ctx.root.classList.remove('inspector-open');
+        syncInspectorToggle();
+        inspectorToggleBtn?.focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener('keydown', onDrawerKeyDown);
 
     function setInspectorOpen(open) {
       ctx.root.classList.toggle('inspector-open', Boolean(open));
@@ -1067,12 +1214,16 @@
       });
     }
 
-    async function markScopeAllRead(targetScope) {
-      const result = await call('mark-all-read', { scope: targetScope });
-      await loadList(offset);
-      if (current?.id) {
-        current.read = true;
+    async function markScopeAllRead(targetScope, filtered = false) {
+      const filters = filtered ? { query, author: author.value, tag: tag.value, dateRange: dateRange.value } : {};
+      if (filtered) {
+        const preview = await call('list', { scope: targetScope, ...filters, offset: 0, includeUnreadCount: true });
+        const count = preview.filteredUnreadCount ?? (!preview.more ? preview.items.filter(item => !item.read).length : null);
+        const suffix = count === null ? '' : ' (' + count + ')';
+        if (!window.confirm(ui("将当前筛选范围内的全部文章标为已读？") + suffix)) return;
       }
+      const result = await call('mark-all-read', { scope: targetScope, ...filters });
+      await loadList(offset);
       ctx.notice(ui("已全部标为已读。") + (typeof result?.marked === 'number' ? ' (' + result.marked + ')' : ''));
     }
 
@@ -1105,22 +1256,139 @@
       }
       sidebar.append(viewsGroup);
 
-      if (readingSmartViewsCache.length) {
+      const isLinuxReadingHost = document.documentElement.dataset.workbenchHost === 'linux';
+      const openSmartViewDialog = existing => {
+        const dialog = node('dialog', '', 'library-dialog');
+        dialog.setAttribute('aria-label', existing ? ui("编辑智能视图") : ui("新建智能视图"));
+        const form = node('form', '', 'library-dialog-form');
+        const heading = node('h3', existing ? ui("编辑智能视图") : ui("新建智能视图"));
+        const nameInput = node('input');
+        nameInput.type = 'text';
+        nameInput.required = true;
+        nameInput.maxLength = 80;
+        nameInput.placeholder = ui("例如：AI 深度长文");
+        nameInput.value = existing?.name || '';
+        const nameLabel = node('label', ui("视图名称"));
+        nameLabel.append(nameInput);
+
+        const keywordInput = node('input');
+        keywordInput.type = 'text';
+        keywordInput.maxLength = 100;
+        keywordInput.placeholder = ui("标题或摘要包含关键词（可选）");
+        keywordInput.value = existing?.filter?.keyword || '';
+        const keywordLabel = node('label', ui("关键词筛选"));
+        keywordLabel.append(keywordInput);
+
+        const daysInput = node('input');
+        daysInput.type = 'number';
+        daysInput.min = '0';
+        daysInput.max = '365';
+        daysInput.value = String(existing?.filter?.days || 0);
+        const daysLabel = node('label', ui("最近天数（0 表示不限）"));
+        daysLabel.append(daysInput);
+
+        const unreadCheck = node('input');
+        unreadCheck.type = 'checkbox';
+        unreadCheck.checked = existing ? Boolean(existing.filter?.unreadOnly) : true;
+        const unreadLabel = node('label', '', 'inline-check');
+        unreadLabel.append(unreadCheck, document.createTextNode(' ' + ui("仅未读")));
+
+        const starredCheck = node('input');
+        starredCheck.type = 'checkbox';
+        starredCheck.checked = Boolean(existing?.filter?.starredOnly);
+        const starredLabel = node('label', '', 'inline-check');
+        starredLabel.append(starredCheck, document.createTextNode(' ' + ui("仅收藏")));
+
+        const actions = node('div', '', 'library-dialog-actions');
+        const cancelBtn = button(ui("取消"), () => dialog.close());
+        const saveBtn = node('button', ui("保存"), 'primary');
+        saveBtn.type = 'submit';
+        actions.append(cancelBtn, saveBtn);
+        form.append(heading, nameLabel, keywordLabel, daysLabel, unreadLabel, starredLabel, actions);
+        form.addEventListener('submit', event => {
+          event.preventDefault();
+          const cleanName = nameInput.value.trim();
+          if (!cleanName) return;
+          dialog.close();
+          run(async () => {
+            const saved = await ctx.api('reading/smart-view-save', {
+              ...(existing?.id ? { id: existing.id } : {}),
+              name: cleanName,
+              filter: {
+                unreadOnly: unreadCheck.checked,
+                starredOnly: starredCheck.checked,
+                keyword: keywordInput.value.trim(),
+                days: Math.max(0, Math.min(365, parseInt(daysInput.value, 10) || 0))
+              }
+            });
+            scope.value = 'smart:' + saved.id;
+            await loadList(0);
+            ctx.notice(ui("已保存智能视图：") + saved.name);
+          });
+        });
+        dialog.addEventListener('close', () => dialog.remove());
+        dialog.append(form);
+        document.body.append(dialog);
+        dialog.showModal();
+        nameInput.focus();
+      };
+
+      if (readingSmartViewsCache.length || isLinuxReadingHost) {
         const smartHeader = node('div', '', 'library-sidebar-heading');
         smartHeader.append(node('span', ui("智能视图")));
+        if (isLinuxReadingHost) {
+          const addSmartBtn = button('+', () => openSmartViewDialog(null), 'icon-button library-sidebar-add');
+          addSmartBtn.title = ui("新建智能视图");
+          addSmartBtn.setAttribute('aria-label', ui("新建智能视图"));
+          smartHeader.append(addSmartBtn);
+        }
         sidebar.append(smartHeader);
         const smartGroup = node('div', '', 'library-nav-group');
         for (const view of readingSmartViewsCache) {
           const val = 'smart:' + view.id;
           const active = scope.value === val;
-          const item = button('', () => run(async () => {
-            scope.value = val;
-            ctx.root.classList.remove('sidebar-open');
-            await loadList(0);
-          }), 'library-nav-item' + (active ? ' is-active' : ''));
-          if (active) item.setAttribute('aria-current', 'true');
-          item.append(node('span', view.name, 'library-nav-label'));
-          smartGroup.append(item);
+          if (!view.builtin && isLinuxReadingHost) {
+            const row = node('div', '', 'library-folder-row' + (active ? ' is-active' : ''));
+            const item = button('', () => run(async () => {
+              scope.value = val;
+              ctx.root.classList.remove('sidebar-open');
+              await loadList(0);
+            }), 'library-folder-btn');
+            if (active) item.setAttribute('aria-current', 'true');
+            item.append(node('span', view.name, 'library-nav-label'));
+            const openSmartMenu = (x, y) => openContextMenu(x, y, [
+              { label: ui("编辑智能视图"), action: () => openSmartViewDialog(view) },
+              { label: ui("删除智能视图"), danger: true, action: () => run(async () => {
+                if (!window.confirm(ui("删除智能视图「") + view.name + ui("」？"))) return;
+                await ctx.api('reading/smart-view-remove', { id: view.id });
+                if (scope.value === val) scope.value = 'all';
+                await loadList(0);
+                ctx.notice(ui("已删除智能视图。"));
+              }) }
+            ]);
+            row.addEventListener('contextmenu', event => {
+              event.preventDefault();
+              openSmartMenu(event.clientX, event.clientY);
+            });
+            const moreBtn = button('⋯', event => {
+              event.stopPropagation();
+              const rect = moreBtn.getBoundingClientRect();
+              openSmartMenu(rect.right, rect.bottom);
+            }, 'icon-button row-more-btn');
+            moreBtn.title = ui("智能视图操作");
+            moreBtn.setAttribute('aria-label', ui("智能视图操作"));
+            row.append(item, moreBtn);
+            smartGroup.append(row);
+          } else {
+            const item = button('', () => run(async () => {
+              scope.value = val;
+              ctx.root.classList.remove('sidebar-open');
+              await loadList(0);
+            }), 'library-nav-item' + (active ? ' is-active' : ''));
+            if (active) item.setAttribute('aria-current', 'true');
+            item.append(node('span', view.name, 'library-nav-label'));
+            smartGroup.append(item);
+          }
         }
         sidebar.append(smartGroup);
       }
@@ -1163,38 +1431,39 @@
           if (typeof feed.unreadCount === 'number' && feed.unreadCount > 0) {
             btn.append(node('span', String(feed.unreadCount), 'library-nav-count'));
           }
-          row.append(btn);
+          const feedMenuEntries = () => [
+            {
+              label: ui("刷新此订阅"),
+              action: () => run(async () => {
+                const res = await call('feed-refresh', { feedID: feed.id });
+                await loadList(offset);
+                ctx.notice(res.message);
+              })
+            },
+            { label: ui("全部标为已读"), action: () => run(() => markScopeAllRead(feed.id)) },
+            { separator: true },
+            { label: ui("编辑订阅…"), action: () => openFeedDialog(feed) },
+            {
+              label: ui("移除订阅"),
+              danger: true,
+              action: () => run(async () => {
+                if (!window.confirm(ui("移除「") + feed.title + ui("」及其本地文章、收藏和高亮？"))) return;
+                await call('feed-remove', { feedID: feed.id, confirmed: true });
+                if (scope.value === feed.id) scope.value = 'all';
+                if (current?.feedID === feed.id) {
+                  current = null;
+                  renderEmptyDetail();
+                  renderEmptyInspector();
+                }
+                await loadList(0);
+                ctx.notice(ui("订阅已移除。"));
+              })
+            }
+          ];
+          row.append(btn, makeRowMenuButton(ui("订阅操作") + '：' + feed.title, feedMenuEntries));
           row.addEventListener('contextmenu', event => {
             event.preventDefault();
-            openContextMenu(event.clientX, event.clientY, [
-              {
-                label: ui("刷新此订阅"),
-                action: () => run(async () => {
-                  const res = await call('feed-refresh', { feedID: feed.id });
-                  await loadList(offset);
-                  ctx.notice(res.message);
-                })
-              },
-              { label: ui("全部标为已读"), action: () => run(() => markScopeAllRead(feed.id)) },
-              { separator: true },
-              { label: ui("编辑订阅…"), action: () => openFeedDialog(feed) },
-              {
-                label: ui("移除订阅"),
-                danger: true,
-                action: () => run(async () => {
-                  if (!window.confirm(ui("移除「") + feed.title + ui("」及其本地文章、收藏和高亮？"))) return;
-                  await call('feed-remove', { feedID: feed.id, confirmed: true });
-                  if (scope.value === feed.id) scope.value = 'all';
-                  if (current?.feedID === feed.id) {
-                    current = null;
-                    renderEmptyDetail();
-                    renderEmptyInspector();
-                  }
-                  await loadList(0);
-                  ctx.notice(ui("订阅已移除。"));
-                })
-              }
-            ]);
+            openContextMenu(event.clientX, event.clientY, feedMenuEntries());
           });
           feedsTree.append(row);
         };
@@ -1228,20 +1497,21 @@
           if (active) btn.setAttribute('aria-current', 'true');
           btn.append(node('span', folderName, 'library-nav-label'));
           if (unreadSum > 0) btn.append(node('span', String(unreadSum), 'library-nav-count'));
-          row.append(btn);
+          const readingFolderMenuEntries = () => [
+            { label: ui("全部标为已读"), action: () => run(() => markScopeAllRead(folderScope)) },
+            {
+              label: ui("刷新订阅"),
+              action: () => run(async () => {
+                const res = await call('feed-refresh', {});
+                await loadList(offset);
+                ctx.notice(res.message);
+              })
+            }
+          ];
+          row.append(btn, makeRowMenuButton(ui("分组操作") + '：' + folderName, readingFolderMenuEntries));
           row.addEventListener('contextmenu', event => {
             event.preventDefault();
-            openContextMenu(event.clientX, event.clientY, [
-              { label: ui("全部标为已读"), action: () => run(() => markScopeAllRead(folderScope)) },
-              {
-                label: ui("刷新订阅"),
-                action: () => run(async () => {
-                  const res = await call('feed-refresh', {});
-                  await loadList(offset);
-                  ctx.notice(res.message);
-                })
-              }
-            ]);
+            openContextMenu(event.clientX, event.clientY, readingFolderMenuEntries());
           });
           feedsTree.append(row);
           if (!collapsed) {
@@ -1255,6 +1525,10 @@
       const footer = node('div', '', 'library-sidebar-footer');
       if (isLinuxHost) {
         footer.append(
+          button(ui("离线阅读缓存"), () => {
+            ctx.root.classList.remove('sidebar-open');
+            openOfflineCacheDialog();
+          }, 'library-nav-item'),
           button(ui("生成订阅简报"), openDigestDialog, 'library-nav-item'),
           button(ui("导出高亮汇总"), openHighlightExportDialog, 'library-nav-item'),
           button(ui("自动化规则"), openRulesDialog, 'library-nav-item'),
@@ -1541,31 +1815,32 @@
             if (typeof folder.documentCount === 'number' && folder.documentCount > 0) {
               folderBtn.append(node('span', String(folder.documentCount), 'library-nav-count'));
             }
-            row.append(folderBtn);
+            const libFolderMenuEntries = () => [
+              { label: ui("在此新建笔记"), action: () => replace(() => showNewNote(folder.id)) },
+              { label: ui("在此导入资料"), action: () => openImportDialog(folder.id) },
+              { separator: true },
+              { label: ui("新建子文件夹…"), action: () => openFolderDialog(null, folder.id) },
+              { label: ui("编辑文件夹…"), action: () => openFolderDialog(folder, folder.parentID || '') },
+              { separator: true },
+              {
+                label: ui("删除文件夹"),
+                danger: true,
+                action: () => run(async () => {
+                  if (!window.confirm(ui("删除资料文件夹「") + folder.name + ui("」？其中资料与子文件夹将移至上级。"))) return;
+                  await call('folder-delete', { id: folder.id, confirmed: true });
+                  if (scope.value === folder.id) scope.value = 'all';
+                  await collectionOptions();
+                  await loadList(0);
+                  ctx.notice(ui("已删除资料文件夹。"));
+                })
+              }
+            ];
+            row.append(folderBtn, makeRowMenuButton(ui("文件夹操作") + '：' + folder.name, libFolderMenuEntries));
 
             attachFolderDropTarget(row, folder.id);
             row.addEventListener('contextmenu', event => {
               event.preventDefault();
-              openContextMenu(event.clientX, event.clientY, [
-                { label: ui("在此新建笔记"), action: () => replace(() => showNewNote(folder.id)) },
-                { label: ui("在此导入资料"), action: () => openImportDialog(folder.id) },
-                { separator: true },
-                { label: ui("新建子文件夹…"), action: () => openFolderDialog(null, folder.id) },
-                { label: ui("编辑文件夹…"), action: () => openFolderDialog(folder, folder.parentID || '') },
-                { separator: true },
-                {
-                  label: ui("删除文件夹"),
-                  danger: true,
-                  action: () => run(async () => {
-                    if (!window.confirm(ui("删除资料文件夹「") + folder.name + ui("」？其中资料与子文件夹将移至上级。"))) return;
-                    await call('folder-delete', { id: folder.id, confirmed: true });
-                    if (scope.value === folder.id) scope.value = 'all';
-                    await collectionOptions();
-                    await loadList(0);
-                    ctx.notice(ui("已删除资料文件夹。"));
-                  })
-                }
-              ]);
+              openContextMenu(event.clientX, event.clientY, libFolderMenuEntries());
             });
             folderTree.append(row);
             if (hasKids && !collapsed) renderBranch(folder.id, depth + 1);
@@ -1616,6 +1891,11 @@
 
       const footer = node('div', '', 'library-sidebar-footer');
       if (isLinuxHost) {
+        const offlineBtn = button(ui("离线阅读缓存"), () => {
+          ctx.root.classList.remove('sidebar-open');
+          openOfflineCacheDialog();
+        }, 'library-nav-item');
+        footer.append(offlineBtn);
         const rpnotesBtn = button(ui("笔记导入导出 (.rpnotes)"), () => {
           ctx.root.classList.remove('sidebar-open');
           openRPNotesTransferDialog();
@@ -1976,11 +2256,13 @@
     if (isLibrary) {
       sidebarToggleBtn = button(ui("文件夹"), () => {
         ctx.root.classList.toggle('sidebar-open');
+        syncDrawerScrim();
       }, 'library-sidebar-toggle');
       toolbar.append(sidebarToggleBtn, node('h1', ui("资料库")), searchForm);
     } else {
       sidebarToggleBtn = button(ui("订阅源"), () => {
         ctx.root.classList.toggle('sidebar-open');
+        syncDrawerScrim();
       }, 'library-sidebar-toggle');
       toolbar.append(sidebarToggleBtn, node('h1', ui("阅读")), searchForm);
     }
@@ -2055,11 +2337,88 @@
 
       const newNoteBtn = button(ui("新建笔记"), () => replace(() => showNewNote(activeFolderID())), 'primary');
       const importBtn = button(ui("导入资料"), () => openImportDialog(activeFolderID()));
+      const voiceNoteBtn = (isLinuxHost && typeof MediaRecorder !== 'undefined' && navigator.mediaDevices?.getUserMedia)
+        ? button(ui("语音速记"), () => openVoiceNoteDialog(activeFolderID()))
+        : null;
       inspectorToggleBtn = button(ui("详情栏"), () => {
         setInspectorOpen(!ctx.root.classList.contains('inspector-open'));
       }, 'library-inspector-toggle');
       syncInspectorToggle();
-      toolbar.append(newNoteBtn, importBtn, inspectorToggleBtn);
+      toolbar.append(newNoteBtn, importBtn, ...(voiceNoteBtn ? [voiceNoteBtn] : []), inspectorToggleBtn);
+
+      function openVoiceNoteDialog(defaultFolderID) {
+        openLibraryModal(ui("语音速记"), (bodyBox, closeModal) => {
+          const titleIn = node('input');
+          titleIn.placeholder = ui("可选标题（留空按时间自动命名）");
+          const tagsIn = node('input');
+          tagsIn.placeholder = ui("标签，逗号分隔（默认：语音速记）");
+          const statusEl = node('p', ui("点击下方按钮开始录音，停止后由 NAS 本地 Whisper 转写并保存为笔记。"), 'muted');
+          let recorder = null;
+          let stream = null;
+          let timer = 0;
+          const stopMedia = () => {
+            clearInterval(timer);
+            timer = 0;
+            if (stream) { for (const t of stream.getTracks()) t.stop(); stream = null; }
+            recorder = null;
+          };
+          const recordBtn = button(ui("开始录音"), async () => {
+            if (recorder && recorder.state === 'recording') {
+              recorder.stop();
+              return;
+            }
+            try {
+              stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+              const chunks = [];
+              const preferred = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg'].find(t => MediaRecorder.isTypeSupported?.(t));
+              recorder = preferred ? new MediaRecorder(stream, { mimeType: preferred }) : new MediaRecorder(stream);
+              const started = Date.now();
+              recordBtn.textContent = ui("停止并转写") + ' 00:00';
+              statusEl.textContent = ui("正在录音…");
+              timer = setInterval(() => {
+                const s = Math.floor((Date.now() - started) / 1000);
+                recordBtn.textContent = ui("停止并转写") + ' ' + String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+              }, 500);
+              recorder.ondataavailable = e => { if (e.data?.size) chunks.push(e.data); };
+              recorder.onstop = async () => {
+                const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+                stopMedia();
+                recordBtn.disabled = true;
+                recordBtn.textContent = ui("正在转写…");
+                statusEl.textContent = ui("正在上传并转写语音…");
+                try {
+                  const data = await window.RepoPressAreas.fileToBase64(blob);
+                  const tags = tagsIn.value.split(/[,，]/).map(v => v.trim()).filter(Boolean);
+                  const res = await call('voice-note', {
+                    data,
+                    confirmed: true,
+                    createNote: true,
+                    title: titleIn.value.trim(),
+                    folderID: defaultFolderID || null,
+                    tags: tags.length ? tags : [ui("语音速记")]
+                  });
+                  closeModal();
+                  await collectionOptions();
+                  await loadList(0);
+                  if (res?.id) await openDocument(res.id);
+                  ctx.notice(ui("语音速记已转写并保存为笔记。"));
+                } catch (err) {
+                  statusEl.textContent = err.message || ui("语音转写失败。");
+                  recordBtn.disabled = false;
+                  recordBtn.textContent = ui("开始录音");
+                }
+              };
+              recorder.start();
+            } catch (err) {
+              stopMedia();
+              statusEl.textContent = err.message || ui("无法访问麦克风。");
+            }
+          }, 'primary');
+          const row = node('div', '', 'button-row library-dialog-actions');
+          row.append(button(ui("取消"), () => { stopMedia(); closeModal(); }), recordBtn);
+          bodyBox.append(field(ui("标题"), titleIn), field(ui("标签"), tagsIn), statusEl, row);
+        });
+      }
 
       const listHeader = node('div', '', 'library-list-header');
       const listHeadingGroup = node('div', '', 'library-list-heading-group');
@@ -2137,7 +2496,7 @@
       list.append(listHeader, kindPillsBar, batch, dropOverlay, rows, nav);
       updateBatch();
       detail.append(readerMain, inspector);
-      columns.append(sidebar, list, detail);
+      columns.append(sidebar, list, detail, drawerScrim);
       inspector.setAttribute('aria-label', ui("资料检查器"));
       renderEmptyInspector();
     } else {
@@ -2179,7 +2538,7 @@
       listCountBadge = node('span', '', 'library-list-count');
       listHeadingGroup.append(listTitle, listCountBadge);
       const listHeaderActions = node('div', '', 'library-list-header-actions');
-      const markAllReadBtn = button(ui("全部已读"), () => run(() => markScopeAllRead(scope.value || 'all')));
+      const markAllReadBtn = button(ui("全部已读"), () => run(() => markScopeAllRead(scope.value || 'all', true)));
       listHeaderActions.append(markAllReadBtn);
       listHeader.append(listHeadingGroup, listHeaderActions);
 
@@ -2202,10 +2561,18 @@
       nav.append(previous, next);
       list.append(listHeader, readingPillsBar, rows, nav);
       detail.append(readerMain, inspector);
-      columns.append(sidebar, list, detail);
+      columns.append(sidebar, list, detail, drawerScrim);
       inspector.setAttribute('aria-label', ui("阅读检查器"));
       renderEmptyInspector();
     }
+
+    const drawerObserver = new MutationObserver(() => syncDrawerScrim());
+    drawerObserver.observe(ctx.root, { attributes: true, attributeFilter: ['class'] });
+    window.addEventListener('resize', syncDrawerScrim);
+    ctx.onLeave?.(() => {
+      drawerObserver.disconnect();
+      window.removeEventListener('resize', syncDrawerScrim);
+    });
 
     detail.setAttribute('aria-label', isLibrary ? ui("资料详情") : ui("文章正文"));
     renderEmptyDetail();
@@ -2371,7 +2738,7 @@
       });
       const emptyBtn = button(ui("清空回收站…"), () => run(async () => {
         if (!window.confirm(ui("永久清空回收站中的全部资料？") + ' (' + items.length + ')')) return;
-        const result = await call('recycle-empty', { confirmed: true });
+        const result = await call('recycle-empty', { confirmed: true, items: items.map(({ id, version }) => ({ id, version })) });
         await collectionOptions();
         await loadList(0);
         await showTrash('');
@@ -2508,7 +2875,22 @@
         return;
       }
       return replace(async () => {
-        const doc = await call('open', { id });
+        let doc;
+        try {
+          doc = await call('open', { id });
+          if (offlineReader) void offlineReader.put(area, doc);
+        } catch (error) {
+          if (offlineReader && isOfflineError(error)) {
+            const cached = await offlineReader.get(area, id);
+            if (cached) {
+              showReading(cached);
+              ctx.showDetail();
+              ctx.notice(ui("当前处于离线状态，已打开本地缓存版本。"));
+              return;
+            }
+          }
+          throw error;
+        }
         if (isLibrary && doc.kind === 'note' && doc.editable !== false) showNote(doc);
         else showReading(doc);
         ctx.showDetail();
@@ -2574,6 +2956,7 @@
     ctx.onLeave(() => {
       cleanupLibraryListeners();
       dismissContextMenu();
+      window.removeEventListener('online', onBackOnline);
       dismissReaderPopover();
       activeReaderScrollCleanup?.();
       activeReaderScrollCleanup = null;
@@ -2583,8 +2966,6 @@
       activeReadingToggle = null;
       rememberView();
     });
-
-    function readingStatus(doc) { return (doc.read ? ui("已读") : ui("未读")) + (doc.starred ? ui(" · 已收藏") : ''); }
 
     async function loadList(at) {
       if (isLibrary) {
@@ -2605,7 +2986,23 @@
       const payload = isLibrary
         ? { mode: mode.value, collection: collection.value, kind: kindFilter.value, sort: sortOrder.value }
         : { author: author.value, tag: tag.value, dateRange: dateRange.value };
-      const response = await call('list', { query, offset: at, scope: filter, ...payload });
+      if (!isLibrary && offlineReader && navigator.onLine !== false && offlineReader.pendingReadingStates().length) {
+        try { await offlineReader.flushReadingStates(patch => call('state', patch)); } catch {}
+      }
+      let response;
+      try {
+        response = await call('list', { query, offset: at, scope: filter, ...payload });
+      } catch (error) {
+        if (offlineReader && isOfflineError(error)) {
+          const cached = await offlineReader.list(area, { query });
+          if (cached.length) {
+            renderOfflineCachedList(cached);
+            ctx.notice(ui("当前离线，正在显示已缓存的 ") + cached.length + ui(" 篇内容。"));
+            return;
+          }
+        }
+        throw error;
+      }
       if (isLibrary && typeof response.semanticAvailable === 'boolean') {
         const changed = semanticAvailable !== response.semanticAvailable;
         semanticAvailable = response.semanticAvailable;
@@ -2778,7 +3175,62 @@
             item.append(node('small', doc.summary, 'library-row-snippet'));
           }
         }
-        if (!isLibrary) return item;
+        if (!isLibrary) {
+          const rowWrap = node('div', '', 'reading-row-wrap');
+          const readingRowMenuEntries = () => [
+            { label: ui("打开"), action: () => openDocument(doc.id) },
+            {
+              label: doc.read ? ui("标为未读") : ui("标为已读"),
+              action: () => run(async () => {
+                await call('state', { id: doc.id, read: !doc.read });
+                await loadList(offset);
+                if (current?.id === doc.id) showReading(await call('open', { id: doc.id }));
+              })
+            },
+            {
+              label: doc.starred ? ui("取消收藏") : ui("收藏"),
+              action: () => run(async () => {
+                await call('state', { id: doc.id, starred: !doc.starred });
+                await loadList(offset);
+                if (current?.id === doc.id) showReading(await call('open', { id: doc.id }));
+              })
+            }
+          ];
+          const moreBtn = makeRowMenuButton(ui("文章操作") + '：' + (doc.title || ui("无标题文章")), readingRowMenuEntries);
+          moreBtn.classList.add('reading-row-more');
+          rowWrap.append(item, moreBtn);
+          // Touch swipe gestures: swipe right -> toggle read, swipe left -> toggle star
+          let swipeStartX = 0, swipeStartY = 0, swipeTracking = false;
+          rowWrap.addEventListener('touchstart', event => {
+            if (event.touches.length !== 1) return;
+            swipeStartX = event.touches[0].clientX;
+            swipeStartY = event.touches[0].clientY;
+            swipeTracking = true;
+          }, { passive: true });
+          rowWrap.addEventListener('touchend', event => {
+            if (!swipeTracking || !event.changedTouches.length) return;
+            swipeTracking = false;
+            const dx = event.changedTouches[0].clientX - swipeStartX;
+            const dy = event.changedTouches[0].clientY - swipeStartY;
+            if (Math.abs(dx) < 64 || Math.abs(dx) < Math.abs(dy) * 1.6) return;
+            if (dx > 0) {
+              run(async () => {
+                await call('state', { id: doc.id, read: !doc.read });
+                await loadList(offset);
+                if (current?.id === doc.id) showReading(await call('open', { id: doc.id }));
+                ctx.notice(!doc.read ? ui("已标为已读。") : ui("已标为未读。"));
+              });
+            } else {
+              run(async () => {
+                await call('state', { id: doc.id, starred: !doc.starred });
+                await loadList(offset);
+                if (current?.id === doc.id) showReading(await call('open', { id: doc.id }));
+                ctx.notice(!doc.starred ? ui("已收藏文章。") : ui("已取消收藏。"));
+              });
+            }
+          }, { passive: true });
+          return rowWrap;
+        }
         const wrapper = node('div', '', 'library-selection-row');
         const check = node('input');
         check.type = 'checkbox';
@@ -3084,6 +3536,7 @@
       showNote({ id: null, title: '', body: '', kind: 'note', folderID: targetFolderID || activeFolderID() });
     }
     function showNote(doc) {
+      window.removeEventListener('online', onBackOnline);
       dismissReaderPopover();
       activeReaderScrollCleanup?.();
       activeReaderScrollCleanup = null;
@@ -3226,6 +3679,11 @@
         recoveryPanel
       );
       actions.append(save, previewToggle);
+      if (doc.id) {
+        const noteInspectorBtn = button(ui("详情栏"), () => setInspectorOpen(!ctx.root.classList.contains('inspector-open')), 'library-doc-inspector-toggle');
+        noteInspectorBtn.setAttribute('aria-pressed', String(ctx.root.classList.contains('inspector-open')));
+        actions.append(noteInspectorBtn);
+      }
       if (doc.id) actions.append(button(ui("阅读与标注"), () => replace(async () => { showReading(await call('reference', { id: doc.id })); ctx.showDetail(); })));
       if (doc.id) actions.append(button(ui("转为文章草稿"), () => run(() => convertDocumentToDraft(doc.id))));
       if (doc.id && isLinuxHost) {
@@ -3302,6 +3760,7 @@
     }
 
     function showReading(doc) {
+      window.removeEventListener('online', onBackOnline);
       dismissReaderPopover();
       activeReaderScrollCleanup?.();
       activeReaderScrollCleanup = null;
@@ -3443,9 +3902,21 @@
           star.setAttribute('aria-pressed', String(doc.starred));
         }
         async function mark(changes) {
-          Object.assign(doc, await call('state', { id: doc.id, ...changes }));
-          labels();
-          await loadList(offset);
+          try {
+            Object.assign(doc, await call('state', { id: doc.id, ...changes }));
+            if (offlineReader) void offlineReader.put('reading', doc);
+            labels();
+            await loadList(offset);
+          } catch (error) {
+            if (offlineReader && isOfflineError(error)) {
+              await offlineReader.queueReadingState(doc.id, changes);
+              Object.assign(doc, changes);
+              labels();
+              ctx.notice(ui("当前离线，已暂存阅读状态，恢复联网后自动同步。"));
+              return;
+            }
+            throw error;
+          }
         }
         activeReadingToggle = {
           toggleRead: () => run(() => mark({ read: !doc.read })),
@@ -3610,7 +4081,13 @@
         if (citation.open) citeQuotePreview.textContent = '“' + selection.quote.slice(0, 120) + '”';
         nearby.hidden = false;
         const bounds = range.getBoundingClientRect();
-        if (bounds.height && bounds.bottom > 0 && bounds.top < innerHeight) {
+        const isCoarseTouch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+        if (isCoarseTouch) {
+          nearby.classList.add('at-selection', 'is-touch-docked');
+          nearby.style.left = '';
+          nearby.style.top = '';
+        } else if (bounds.height && bounds.bottom > 0 && bounds.top < innerHeight) {
+          nearby.classList.remove('is-touch-docked');
           nearby.classList.add('at-selection');
           const barWidth = isLibrary ? 280 : 340;
           nearby.style.left = Math.max(8, Math.min(innerWidth - barWidth, bounds.left)) + 'px';
@@ -3948,8 +4425,11 @@
       const findTriggerBtn = button(ui("页内查找"), () => activeFindOpener?.());
       const typographyControl = buildReaderTypographyControl(readerMain);
       const tocControl = buildReaderTOCControl(prose, ensureFormattedMode);
+      const docInspectorBtn = button(ui("详情栏"), () => setInspectorOpen(!ctx.root.classList.contains('inspector-open')), 'library-doc-inspector-toggle');
+      docInspectorBtn.setAttribute('aria-pressed', String(ctx.root.classList.contains('inspector-open')));
       if (isLibrary) {
         actions.append(
+          docInspectorBtn,
           toggleMode,
           ...(tocControl ? [tocControl] : []),
           typographyControl,
@@ -3957,6 +4437,7 @@
           button(ui("移到回收站"), () => run(() => moveToTrash([doc.id])))
         );
       } else {
+        actions.append(docInspectorBtn);
         const ttsSupported = typeof window.speechSynthesis !== 'undefined';
         const ttsBtn = ttsSupported ? button(ui("语音朗读"), () => {
           if (window.speechSynthesis.speaking) {
@@ -4001,6 +4482,7 @@
         direct.target = '_blank';
         direct.rel = 'noopener noreferrer';
         const enqueue = button(ui('加入待播队列'), () => enqueueAudio(doc.title, url, ui, {
+          feedTitle: doc.feedTitle || '',
           startAt: doc.audioPosition || 0,
           onTimeSave: isLinuxHost ? sec => { void call('progress', { id: doc.id, audioPosition: sec }).catch(() => {}); } : null
         }));
@@ -4111,6 +4593,27 @@
         });
       } else {
         canvas.append(prose, text);
+        const curIdx = currentItemsCache.findIndex(item => item.id === doc.id);
+        const prevItem = curIdx > 0 ? currentItemsCache[curIdx - 1] : null;
+        const nextItem = curIdx >= 0 && curIdx + 1 < currentItemsCache.length ? currentItemsCache[curIdx + 1] : null;
+        const readerFooter = node('nav', '', 'reading-article-footer area-actions');
+        readerFooter.setAttribute('aria-label', ui("文章切换"));
+        const prevArticleBtn = button('‹ ' + ui("上一篇"), () => { if (prevItem) void openDocument(prevItem.id); });
+        prevArticleBtn.disabled = !prevItem;
+        const nextArticleBtn = button(ui("下一篇") + ' ›', () => { if (nextItem) void openDocument(nextItem.id); });
+        nextArticleBtn.disabled = !nextItem;
+        const footerReadBtn = button(doc.read ? ui("标为未读") : ui("标为已读"), () => run(async () => {
+          await call('state', { id: doc.id, read: !doc.read });
+          await loadList(offset);
+          showReading(await call('open', { id: doc.id }));
+        }));
+        const footerStarBtn = button(doc.starred ? ui("取消收藏") : ui("收藏"), () => run(async () => {
+          await call('state', { id: doc.id, starred: !doc.starred });
+          await loadList(offset);
+          showReading(await call('open', { id: doc.id }));
+        }));
+        readerFooter.append(prevArticleBtn, footerReadBtn, footerStarBtn, nextArticleBtn);
+        canvas.append(readerFooter);
         readerMain.replaceChildren(stickyTop, canvas, nearby);
         renderReadingInspector(doc, {
           annotationSection: annotation,
@@ -4121,16 +4624,28 @@
         });
       }
 
-      // Reading progress bar & scroll position memory
+      // Reading progress bar & scroll position memory (supports both pane scroll >=960px and window scroll <=959px)
       const progressStorageKey = 'repopress.reader.progress.' + area + '.' + doc.id;
       let progressSaveTimer = 0;
+      const getScrollMetrics = () => {
+        const paneMax = readerMain.scrollHeight - readerMain.clientHeight;
+        if (paneMax > 16) {
+          return { mode: 'pane', pos: readerMain.scrollTop, max: paneMax };
+        }
+        const docEl = document.scrollingElement || document.documentElement;
+        const winMax = docEl.scrollHeight - window.innerHeight;
+        if (winMax > 16) {
+          return { mode: 'window', pos: window.scrollY || docEl.scrollTop || 0, max: winMax };
+        }
+        return { mode: 'none', pos: 0, max: 0 };
+      };
       const updateReadingProgress = () => {
-        const maxScroll = readerMain.scrollHeight - readerMain.clientHeight;
-        if (maxScroll <= 16) {
+        const metrics = getScrollMetrics();
+        if (metrics.max <= 16) {
           progressFill.style.width = '0%';
           return;
         }
-        const ratio = Math.max(0, Math.min(1, readerMain.scrollTop / maxScroll));
+        const ratio = Math.max(0, Math.min(1, metrics.pos / metrics.max));
         progressFill.style.width = Math.round(ratio * 100) + '%';
         clearTimeout(progressSaveTimer);
         progressSaveTimer = setTimeout(() => {
@@ -4141,12 +4656,14 @@
         }, 400);
       };
       readerMain.addEventListener('scroll', updateReadingProgress, { passive: true });
+      window.addEventListener('scroll', updateReadingProgress, { passive: true });
       activeReaderScrollCleanup = () => {
         clearTimeout(progressSaveTimer);
         if (typeof window.speechSynthesis !== 'undefined' && window.speechSynthesis.speaking) {
           window.speechSynthesis.cancel();
         }
         readerMain.removeEventListener('scroll', updateReadingProgress);
+        window.removeEventListener('scroll', updateReadingProgress);
       };
       requestAnimationFrame(() => {
         if (!readerMain.isConnected || current?.id !== doc.id) return;
@@ -4155,11 +4672,14 @@
           const localRatio = Number(sessionStorage.getItem(progressStorageKey) || '0');
           if (localRatio > savedRatio) savedRatio = localRatio;
         } catch {}
-        const maxScroll = readerMain.scrollHeight - readerMain.clientHeight;
-        if (Number.isFinite(savedRatio) && savedRatio > 0.02 && savedRatio <= 1 && maxScroll > 16) {
-          readerMain.scrollTop = Math.round(savedRatio * maxScroll);
+        const metrics = getScrollMetrics();
+        if (Number.isFinite(savedRatio) && savedRatio > 0.02 && savedRatio <= 1 && metrics.max > 16) {
+          const targetY = Math.round(savedRatio * metrics.max);
+          if (metrics.mode === 'pane') readerMain.scrollTop = targetY;
+          else if (metrics.mode === 'window') window.scrollTo(0, targetY);
         } else {
           readerMain.scrollTop = 0;
+          if (metrics.mode === 'window') window.scrollTo(0, 0);
         }
         updateReadingProgress();
       });

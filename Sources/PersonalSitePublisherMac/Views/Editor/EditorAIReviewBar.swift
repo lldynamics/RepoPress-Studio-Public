@@ -68,6 +68,9 @@ struct EditorAIReviewBar: View {
         before: hunk.originalText,
         after: hunk.replacementText
       )
+      .reviewingAIRewrite(
+        AIRewriteReview(before: hunk.originalText, after: hunk.replacementText)
+      )
       HStack {
         Button(action: onPrevious) { Label("上一个", systemImage: "chevron.up") }
           .accessibilityIdentifier("editor-ai-review-previous")

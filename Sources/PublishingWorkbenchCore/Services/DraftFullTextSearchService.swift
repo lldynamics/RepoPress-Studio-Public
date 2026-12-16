@@ -74,180 +74,6 @@ public struct DraftFullTextSearchHit: Identifiable, Equatable, Sendable {
   }
 }
 
-public struct DraftFullTextSearchQuery: Equatable, Sendable {
-  public let textTerms: [String]
-  public let titleTerms: [String]
-  public let tagTerms: [String]
-  public let statuses: Set<DraftStatus>
-  public let visibilities: Set<ArticleVisibility>
-  public let beforeDate: Date?
-  public let afterDate: Date?
-  public let invalidFilters: [String]
-
-  public init(_ value: String) {
-    var textTerms: [String] = []
-    var titleTerms: [String] = []
-    var tagTerms: [String] = []
-    var statuses = Set<DraftStatus>()
-    var visibilities = Set<ArticleVisibility>()
-    var beforeDate: Date?
-    var afterDate: Date?
-    var invalidFilters: [String] = []
-
-    for token in Self.tokens(in: value) {
-      guard let separator = token.firstIndex(of: ":") else {
-        Self.appendUnique(token, to: &textTerms)
-        continue
-      }
-
-      let name = token[..<separator].lowercased()
-      let rawValue = String(token[token.index(after: separator)...])
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-      switch name {
-      case "title":
-        if rawValue.isEmpty {
-          Self.appendUnique(token, to: &invalidFilters)
-        } else {
-          Self.appendUnique(rawValue, to: &titleTerms)
-        }
-      case "tag":
-        if rawValue.isEmpty {
-          Self.appendUnique(token, to: &invalidFilters)
-        } else {
-          Self.appendUnique(rawValue, to: &tagTerms)
-        }
-      case "status":
-        if let status = Self.status(for: rawValue) {
-          statuses.insert(status)
-        } else {
-          Self.appendUnique(token, to: &invalidFilters)
-        }
-      case "before":
-        if let date = Self.date(from: rawValue) {
-          beforeDate = beforeDate.map { min($0, date) } ?? date
-        } else {
-          Self.appendUnique(token, to: &invalidFilters)
-        }
-      case "after":
-        if let date = Self.date(from: rawValue) {
-          afterDate = afterDate.map { max($0, date) } ?? date
-        } else {
-          Self.appendUnique(token, to: &invalidFilters)
-        }
-      case "is":
-        if let visibility = Self.visibility(for: rawValue) {
-          visibilities.insert(visibility)
-        } else {
-          Self.appendUnique(token, to: &invalidFilters)
-        }
-      default:
-        Self.appendUnique(token, to: &textTerms)
-      }
-    }
-
-    self.textTerms = textTerms
-    self.titleTerms = titleTerms
-    self.tagTerms = tagTerms
-    self.statuses = statuses
-    self.visibilities = visibilities
-    self.beforeDate = beforeDate
-    self.afterDate = afterDate
-    self.invalidFilters = invalidFilters
-  }
-
-  public var hasCriteria: Bool {
-    !textTerms.isEmpty
-      || !titleTerms.isEmpty
-      || !tagTerms.isEmpty
-      || !statuses.isEmpty
-      || !visibilities.isEmpty
-      || beforeDate != nil
-      || afterDate != nil
-  }
-
-  fileprivate var textPhrase: String {
-    textTerms.joined(separator: " ")
-  }
-
-  fileprivate func highlightTerms(for field: DraftFullTextSearchField) -> [String] {
-    var result = textTerms
-    if field == .title {
-      titleTerms.forEach { Self.appendUnique($0, to: &result) }
-    }
-    if field == .tags {
-      tagTerms.forEach { Self.appendUnique($0, to: &result) }
-    }
-    return result
-  }
-
-  private static func tokens(in value: String) -> [String] {
-    var tokens: [String] = []
-    var current = ""
-    var isInsideQuotes = false
-
-    for character in value.trimmingCharacters(in: .whitespacesAndNewlines) {
-      if character == "\"" {
-        isInsideQuotes.toggle()
-      } else if character.isWhitespace && !isInsideQuotes {
-        if !current.isEmpty {
-          tokens.append(current)
-          current = ""
-        }
-      } else {
-        current.append(character)
-      }
-    }
-    if !current.isEmpty {
-      tokens.append(current)
-    }
-    return tokens
-  }
-
-  private static func appendUnique(_ value: String, to values: inout [String]) {
-    guard !value.isEmpty,
-          !values.contains(where: {
-            $0.compare(value, options: comparisonOptions) == .orderedSame
-          }) else {
-      return
-    }
-    values.append(value)
-  }
-
-  private static func status(for value: String) -> DraftStatus? {
-    switch value.lowercased() {
-    case "draft", "草稿": .draft
-    case "ready", "待发布", "待發佈": .ready
-    case "published", "已发布", "已發佈": .published
-    case "failed", "失败", "失敗": .failed
-    default: nil
-    }
-  }
-
-  private static func visibility(for value: String) -> ArticleVisibility? {
-    switch value.lowercased() {
-    case "private", "私密": .private
-    case "public", "公开", "公開": .public
-    default: nil
-    }
-  }
-
-  private static func date(from value: String) -> Date? {
-    let formatter = DateFormatter()
-    formatter.calendar = Calendar(identifier: .gregorian)
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = TimeZone(secondsFromGMT: 0)
-    formatter.dateFormat = "yyyy-MM-dd"
-    formatter.isLenient = false
-    return formatter.date(from: value)
-  }
-
-  private static let comparisonOptions: String.CompareOptions = [
-    .caseInsensitive,
-    .diacriticInsensitive,
-    .widthInsensitive,
-  ]
-}
-
 public struct DraftFullTextSavedQuery: Identifiable, Codable, Equatable, Sendable {
   public var id: UUID
   public var query: String
@@ -395,8 +221,9 @@ public enum DraftFullTextSavedQueryService {
       logger.warning("无法反序列化查询历史: \(error.localizedDescription, privacy: .public)")
       return []
     }
-    return Array(decoded.filter { !$0.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-      .prefix(maximumCount))
+    return Array(
+      decoded.filter { !$0.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        .prefix(maximumCount))
   }
 }
 
@@ -414,99 +241,129 @@ public struct DraftFullTextSearchService: Sendable {
       return []
     }
 
-    var hits: [DraftFullTextSearchHit] = []
-    for draft in drafts {
+    let phrase = parsedQuery.textPhrase
+    let fields = Dictionary(
+      uniqueKeysWithValues: DraftFullTextSearchField.allCases.map {
+        // An exact phrase covering the entire field earns every bonus.
+        let ceiling = score(
+          field: $0, sourceLength: 1, range: NSRange(location: 0, length: 1), isPhraseMatch: true)
+        return ($0, (terms: parsedQuery.highlightTerms(for: $0), ceiling: ceiling))
+      })
+    // With no required field terms a single free-text hit already proves
+    // eligibility. Avoid searching each field once more just to test presence.
+    let singleTerm = parsedQuery.textTerms.count == 1 && parsedQuery.required.fields.isEmpty
+    let canPruneSources = singleTerm && parsedQuery.excluded.text.isEmpty
+    let perDraftLimit = min(limit, matchesPerDraft)
+    var sourceFields = DraftFullTextSearchField.allCases
+    var minimumScore = Int.min
+    var ranking = Ranking(drafts: drafts, limit: limit)
+    for (index, draft) in drafts.enumerated() {
       guard !Task.isCancelled else { return [] }
       guard matchesFilters(parsedQuery, draft: draft) else { continue }
-      let sources = searchSources(for: draft)
-      guard parsedQuery.textTerms.allSatisfy({ term in
-        sources.contains { contains(term, in: $0.value) }
-      }) else {
+      // A full heap provides a lower bound, never a tie breaker. Required
+      // and excluded free text must still be checked against every field.
+      if ranking.matches.count == limit, ranking.matches[0].score > minimumScore {
+        minimumScore = ranking.matches[0].score
+        if canPruneSources {
+          sourceFields.removeAll { (fields[$0]?.ceiling ?? Int.max) < minimumScore }
+        }
+      }
+      let sources = searchSources(for: draft, fields: sourceFields)
+      guard
+        singleTerm
+          || parsedQuery.textTerms.allSatisfy({ term in
+            sources.contains { contains(term, in: $0.value) }
+          }),
+        !parsedQuery.excluded.text.contains(where: { term in
+          sources.contains { contains(term, in: $0.value) }
+        })
+      else {
         continue
       }
-      guard !Task.isCancelled else { return [] }
 
-      var draftHits: [DraftFullTextSearchHit] = []
+      var draftHits: [SearchMatch] = []
       for source in sources {
         guard !Task.isCancelled else { return [] }
-        guard let sourceHits = matches(
-          in: source,
-          query: parsedQuery,
-          draft: draft
-        ) else {
-          return []
-        }
+        guard let plan = fields[source.field], !plan.terms.isEmpty else { continue }
+        if !parsedQuery.textTerms.isEmpty && plan.ceiling < minimumScore { continue }
+        if perDraftLimit == 1, draftHits.contains(where: { $0.score > plan.ceiling }) { continue }
+        let terms = plan.terms
+        guard
+          let sourceHits = matches(
+            in: source, terms: terms, phrase: terms == parsedQuery.textTerms ? phrase : nil,
+            draftIndex: index, limit: perDraftLimit)
+        else { return [] }
         draftHits.append(contentsOf: sourceHits)
       }
-      if draftHits.isEmpty,
-         parsedQuery.textTerms.isEmpty,
-         let representativeHit = representativeHit(for: draft, sources: sources) {
-        draftHits = [representativeHit]
+      if draftHits.isEmpty, parsedQuery.textTerms.isEmpty, let source = sources.first {
+        draftHits = [representativeMatch(for: index, source: source)]
       }
       guard !Task.isCancelled else { return [] }
-      draftHits.sort(by: hitSort)
-      hits.append(contentsOf: draftHits.prefix(matchesPerDraft))
+      draftHits.sort(by: ranking.precedes)
+      for hit in draftHits.prefix(perDraftLimit) { ranking.insert(hit) }
     }
 
-    guard !Task.isCancelled else { return [] }
-    hits.sort(by: hitSort)
-    guard !Task.isCancelled else { return [] }
-    return Array(hits.prefix(limit))
+    return ranking.results { match in
+      let draft = drafts[match.draftIndex]
+      let source = match.source
+      let snippet = snippet(in: source.value, around: match.range, field: source.field)
+      return DraftFullTextSearchHit(
+        draftID: draft.id,
+        siteProfileID: draft.siteProfileID,
+        draftTitle: draft.title,
+        field: source.field,
+        sourceRange: match.range,
+        snippetPrefix: snippet.prefix,
+        matchedText: snippet.match,
+        snippetSuffix: snippet.suffix,
+        updatedAt: draft.updatedAt,
+        score: match.score
+      )
+    }
   }
 
   public func parse(query: String) -> DraftFullTextSearchQuery {
     DraftFullTextSearchQuery(query)
   }
 
-  private func searchSources(for draft: ArticleDraft) -> [SearchSource] {
-    [
-      SearchSource(field: .title, value: draft.title),
-      SearchSource(field: .summary, value: draft.summary),
-      SearchSource(field: .body, value: draft.bodyMarkdown),
-      SearchSource(field: .slug, value: draft.slug),
-      SearchSource(field: .tags, value: draft.tags.joined(separator: " · ")),
-      SearchSource(field: .categories, value: draft.categories.joined(separator: " · ")),
-      SearchSource(field: .authors, value: draft.authors.joined(separator: " · ")),
-      SearchSource(field: .repositoryPath, value: draft.repositoryPath ?? ""),
-    ].filter { !$0.value.isEmpty }
+  private func searchSources(
+    for draft: ArticleDraft, fields: [DraftFullTextSearchField]
+  ) -> [SearchSource] {
+    fields.compactMap { field in
+      let value: String
+      switch field {
+      case .title: value = draft.title
+      case .summary: value = draft.summary
+      case .body: value = draft.bodyMarkdown
+      case .slug: value = draft.slug
+      case .tags: value = draft.tags.joined(separator: " · ")
+      case .categories: value = draft.categories.joined(separator: " · ")
+      case .authors: value = draft.authors.joined(separator: " · ")
+      case .repositoryPath: value = draft.repositoryPath ?? ""
+      }
+      return value.isEmpty ? nil : SearchSource(field: field, value: value)
+    }
   }
 
   private func matches(
-    in source: SearchSource,
-    query: DraftFullTextSearchQuery,
-    draft: ArticleDraft
-  ) -> [DraftFullTextSearchHit]? {
-    let sourceTerms = query.highlightTerms(for: source.field)
-    guard !sourceTerms.isEmpty else { return [] }
-    let usesTextPhrase = sourceTerms == query.textTerms
-      && contains(query.textPhrase, in: source.value)
-    let needles = usesTextPhrase ? [query.textPhrase] : sourceTerms
-    let maximumMatches = source.field == .body ? 3 : 1
-    guard let matchedRanges = matchRanges(
-      of: needles,
-      in: source.value,
-      maximumMatches: maximumMatches
-    ) else {
-      return nil
+    in source: SearchSource, terms: [String], phrase: String?, draftIndex: Int, limit: Int
+  ) -> [SearchMatch]? {
+    let text = source.value as NSString
+    let matchedPhrase = phrase.flatMap {
+      terms.count == 1 || contains($0, in: source.value) ? $0 : nil
     }
-    return matchedRanges.map { range in
-      let snippet = snippet(in: source.value, around: range, field: source.field)
-      return DraftFullTextSearchHit(
-        draftID: draft.id,
-        siteProfileID: draft.siteProfileID,
-        draftTitle: draft.title,
-        field: source.field,
-        sourceRange: range,
-        snippetPrefix: snippet.prefix,
-        matchedText: snippet.match,
-        snippetSuffix: snippet.suffix,
-        updatedAt: draft.updatedAt,
+    let needles = matchedPhrase.map { [$0] } ?? terms
+    // Later occurrences in one field cannot score higher than earlier ones.
+    let maximumMatches = source.field == .body ? min(3, limit) : 1
+    guard
+      let ranges = matchRanges(of: needles, in: text, maximumMatches: maximumMatches)
+    else { return nil }
+    return ranges.map { range in
+      SearchMatch(
+        draftIndex: draftIndex, source: source, range: range,
         score: score(
-          field: source.field,
-          sourceLength: (source.value as NSString).length,
-          range: range,
-          isPhraseMatch: usesTextPhrase
-        )
+          field: source.field, sourceLength: text.length, range: range,
+          isPhraseMatch: matchedPhrase != nil)
       )
     }
   }
@@ -515,14 +372,6 @@ public struct DraftFullTextSearchService: Sendable {
     _ query: DraftFullTextSearchQuery,
     draft: ArticleDraft
   ) -> Bool {
-    guard query.titleTerms.allSatisfy({ contains($0, in: draft.title) }) else {
-      return false
-    }
-    guard query.tagTerms.allSatisfy({ term in
-      draft.tags.contains { contains(term, in: $0) }
-    }) else {
-      return false
-    }
     guard query.statuses.isEmpty || query.statuses.contains(draft.status) else {
       return false
     }
@@ -535,34 +384,51 @@ public struct DraftFullTextSearchService: Sendable {
     if let afterDate = query.afterDate, draft.date <= afterDate {
       return false
     }
+    let excluded = query.excluded
+    guard !excluded.statuses.contains(draft.status),
+      !excluded.visibilities.contains(draft.visibility)
+    else { return false }
+    if let before = excluded.before, draft.date < before { return false }
+    if let after = excluded.after, draft.date > after { return false }
+
+    // Every required term must match its own field. For multi-value metadata,
+    // a phrase has to match a single entry, never a joined display separator.
+    for (field, terms) in query.required.fields {
+      for term in terms {
+        guard !Task.isCancelled, matches(term, field: field, draft: draft) else { return false }
+      }
+    }
+    for (field, terms) in excluded.fields {
+      for term in terms {
+        guard !Task.isCancelled, !matches(term, field: field, draft: draft) else { return false }
+      }
+    }
     return true
   }
 
-  private func representativeHit(
-    for draft: ArticleDraft,
-    sources: [SearchSource]
-  ) -> DraftFullTextSearchHit? {
-    guard let source = sources.first else { return nil }
+  private func matches(
+    _ term: String, field: DraftFullTextSearchField, draft: ArticleDraft
+  ) -> Bool {
+    switch field {
+    case .title: contains(term, in: draft.title)
+    case .summary: contains(term, in: draft.summary)
+    case .body: contains(term, in: draft.bodyMarkdown)
+    case .slug: contains(term, in: draft.slug)
+    case .tags: draft.tags.contains { contains(term, in: $0) }
+    case .categories: draft.categories.contains { contains(term, in: $0) }
+    case .authors: draft.authors.contains { contains(term, in: $0) }
+    case .repositoryPath: contains(term, in: draft.repositoryPath ?? "")
+    }
+  }
+
+  private func representativeMatch(for draftIndex: Int, source: SearchSource) -> SearchMatch {
     let text = source.value as NSString
     let desiredRange = NSRange(location: 0, length: min(text.length, 80))
     let range = text.rangeOfComposedCharacterSequences(for: desiredRange)
-    let snippet = snippet(in: source.value, around: range, field: source.field)
-    return DraftFullTextSearchHit(
-      draftID: draft.id,
-      siteProfileID: draft.siteProfileID,
-      draftTitle: draft.title,
-      field: source.field,
-      sourceRange: range,
-      snippetPrefix: snippet.prefix,
-      matchedText: snippet.match,
-      snippetSuffix: snippet.suffix,
-      updatedAt: draft.updatedAt,
+    return SearchMatch(
+      draftIndex: draftIndex, source: source, range: range,
       score: score(
-        field: source.field,
-        sourceLength: text.length,
-        range: range,
-        isPhraseMatch: false
-      )
+        field: source.field, sourceLength: text.length, range: range, isPhraseMatch: false)
     )
   }
 
@@ -575,14 +441,27 @@ public struct DraftFullTextSearchService: Sendable {
   /// callers must discard the entire search rather than return partial hits.
   private func matchRanges(
     of needles: [String],
-    in value: String,
+    in source: NSString,
     maximumMatches: Int
   ) -> [NSRange]? {
     guard maximumMatches > 0 else { return [] }
     let nonEmptyNeedles = needles.filter { !$0.isEmpty }
     guard !nonEmptyNeedles.isEmpty else { return [] }
 
-    let source = value as NSString
+    if nonEmptyNeedles.count == 1 {
+      var results: [NSRange] = []
+      var cursor = 0
+      while results.count < maximumMatches {
+        guard !Task.isCancelled else { return nil }
+        guard let range = Self.nextMatch(of: nonEmptyNeedles[0], in: source, from: cursor) else {
+          break
+        }
+        results.append(range)
+        cursor = NSMaxRange(range)
+      }
+      return results
+    }
+
     var cursors = Array(repeating: 0, count: nonEmptyNeedles.count)
     var candidates = nonEmptyNeedles.indices.map { index in
       Self.nextMatch(
@@ -595,23 +474,27 @@ public struct DraftFullTextSearchService: Sendable {
 
     while results.count < maximumMatches {
       guard !Task.isCancelled else { return nil }
-      guard let candidateIndex = candidates.indices.min(by: { lhs, rhs in
-        guard let lhsRange = candidates[lhs] else { return false }
-        guard let rhsRange = candidates[rhs] else { return true }
-        if lhsRange.location != rhsRange.location {
-          return lhsRange.location < rhsRange.location
-        }
-        return lhsRange.length > rhsRange.length
-      }), let candidate = candidates[candidateIndex] else {
+      guard
+        let candidateIndex = candidates.indices.min(by: { lhs, rhs in
+          guard let lhsRange = candidates[lhs] else { return false }
+          guard let rhsRange = candidates[rhs] else { return true }
+          if lhsRange.location != rhsRange.location {
+            return lhsRange.location < rhsRange.location
+          }
+          return lhsRange.length > rhsRange.length
+        }), let candidate = candidates[candidateIndex]
+      else {
         break
       }
 
-      let overlappingRangeEnd = results
+      let overlappingRangeEnd =
+        results
         .filter { NSIntersectionRange($0, candidate).length > 0 }
         .map(NSMaxRange)
         .max()
       if overlappingRangeEnd == nil {
         results.append(candidate)
+        if results.count == maximumMatches { break }
       }
 
       // When a long match contains many short-needle matches, jump that
@@ -680,7 +563,8 @@ public struct DraftFullTextSearchService: Sendable {
     return (
       prefix: (snippetRange.location > 0 ? "…" : "") + source.substring(with: prefixRange),
       match: source.substring(with: matchRange),
-      suffix: source.substring(with: suffixRange) + (NSMaxRange(snippetRange) < source.length ? "…" : "")
+      suffix: source.substring(with: suffixRange)
+        + (NSMaxRange(snippetRange) < source.length ? "…" : "")
     )
   }
 
@@ -708,25 +592,9 @@ public struct DraftFullTextSearchService: Sendable {
       - min(40, range.location / 24)
   }
 
-  private func hitSort(_ lhs: DraftFullTextSearchHit, _ rhs: DraftFullTextSearchHit) -> Bool {
-    if lhs.score != rhs.score { return lhs.score > rhs.score }
-    if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
-    let titleOrder = lhs.draftTitle.localizedStandardCompare(rhs.draftTitle)
-    if titleOrder != .orderedSame { return titleOrder == .orderedAscending }
-    if lhs.draftID != rhs.draftID { return lhs.draftID.uuidString < rhs.draftID.uuidString }
-    if lhs.field != rhs.field { return lhs.field.rawValue < rhs.field.rawValue }
-    return lhs.sourceRange.location < rhs.sourceRange.location
-  }
-
   private static let comparisonOptions: NSString.CompareOptions = [
     .caseInsensitive,
     .diacriticInsensitive,
     .widthInsensitive,
   ]
-
-  private struct SearchSource {
-    let field: DraftFullTextSearchField
-    let value: String
-  }
-
 }

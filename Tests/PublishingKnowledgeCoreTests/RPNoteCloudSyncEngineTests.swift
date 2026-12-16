@@ -280,7 +280,10 @@ final class RPNoteCloudSyncEngineTests: XCTestCase {
     try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: tempDir) }
 
-    let adapter = RecordingCloudAdapter()
+    let copyID = UUID()
+    let adapter = RecordingCloudAdapter(localChanges: [
+      .tombstone(id: copyID, deletedAt: .now, revision: "other", systemFields: nil)
+    ])
     let engine = RPNoteCloudSyncEngine(adapter: adapter, isEnabled: true)
     let driver = FakeSyncEngineDriver()
     await engine.configureForTests(driver: driver)
@@ -377,6 +380,7 @@ final class RPNoteCloudSyncEngineTests: XCTestCase {
     XCTAssertTrue(
       driver.state.addedZoneChanges.contains(.saveRecord(noteSaveMissing.record.recordID)))
 
+    await adapter.setPreserveConflictCopy(true)
     // 3. Conflict with server tombstone record
     let tombID = UUID()
     let tombGroup = try RPNoteCloudRecordCodec.upload(
@@ -389,6 +393,9 @@ final class RPNoteCloudSyncEngineTests: XCTestCase {
       FakeFailedSaveEvent(record: tombRecord, error: try conflictError(serverRecord: tombRecord)),
       syncEngine: driver
     )
+    let copyRecord = CKRecord.ID(recordName: copyID.uuidString.lowercased(), zoneID: zoneID)
+    XCTAssertTrue(driver.state.addedZoneChanges.contains(.saveRecord(copyRecord)))
+    await adapter.setPreserveConflictCopy(false)
     let statusAfterTomb = await engine.currentStatus()
     XCTAssertEqual(statusAfterTomb, .conflict)
 
@@ -914,6 +921,18 @@ private struct FakeFetchedZoneChangesEvent: RPNoteCloudFetchedZoneChangesEvent {
 private actor RecordingCloudAdapter: RPNoteCloudSyncLocalAdapter {
   private var state = RPNoteCloudPersistentState()
   private let changes: [RPNoteCloudLocalChange]
+  private var preserveConflictCopy = false
+  func setPreserveConflictCopy(_ value: Bool) { preserveConflictCopy = value }
+  private var unreadable: UUID?
+  func failReadOnce(_ id: UUID) { unreadable = id }
+  func localChange(id: UUID) async throws -> RPNoteCloudLocalChange? {
+    if unreadable == id {
+      unreadable = nil
+      throw CocoaError(.fileReadUnknown)
+    }
+    return changes.first { $0.id == id }
+  }
+
   private var failCheckpoint = false
 
   private var onStage: (@Sendable () async -> Void)?
@@ -944,13 +963,23 @@ private actor RecordingCloudAdapter: RPNoteCloudSyncLocalAdapter {
     if failCheckpoint { throw CocoaError(.fileWriteOutOfSpace) }
     self.state = state
   }
-  func localChanges() async throws -> [RPNoteCloudLocalChange] { changes }
+  private var failListing = false
+  func failListingOnce() { failListing = true }
+
+  func localChanges() async throws -> [RPNoteCloudLocalChange] {
+    if failListing {
+      failListing = false
+      throw CocoaError(.fileReadUnknown)
+    }
+    return changes
+  }
+
   func applyRemote(_ change: RPNoteCloudRemoteChange) async throws -> RPNoteCloudApplyResult {
     if throwOnApplyRemote { throw NSError(domain: "RecordingCloudAdapter", code: 1) }
     if case .note(_, let sha256, _) = change {
       appliedNoteSHA256s.append(sha256)
     }
-    return .applied
+    return preserveConflictCopy ? .keptLocalWithConflictCopy : .applied
   }
   func prepareForSend(_ change: RPNoteCloudLocalChange) async {}
   func abandonPreparedSend(id: UUID, revision: String) async {
@@ -1006,7 +1035,114 @@ private actor EmptyCloudAdapter: RPNoteCloudSyncLocalAdapter {
   func attachmentData(noteID: UUID, attachmentID: UUID) async throws -> Data? { nil }
 }
 
+extension RPNoteCloudSyncEngine {
+  fileprivate func simulateNextSendCycle() {
+    // Mirror the willSendChanges event without starting an iCloud account session.
+    attemptedInCurrentSend.removeAll()
+  }
+}
+
 extension RPNoteCloudSyncEngineTests {
+  func testOversizedDeletionGroupDoesNotLeakOrSplitAttachmentOperations() async throws {
+    let id = UUID()
+    let zone = CKRecordZone.ID(
+      zoneName: RPNoteCloudSyncEngine.zoneName, ownerName: CKCurrentUserDefaultName)
+    let record = CKRecord.ID(recordName: id.uuidString.lowercased(), zoneID: zone)
+    let candidate = RPNoteCloudLocalChange.tombstone(
+      id: id, deletedAt: .distantPast, revision: "remove", systemFields: nil)
+    let adapter = RecordingCloudAdapter(localChanges: [candidate])
+    let engine = RPNoteCloudSyncEngine(adapter: adapter, isEnabled: true)
+    var baselines: [String: RPNoteCloudAttachmentBaseline] = [:]
+    for _ in 0..<RPNoteCloudSyncEngine.maximumRecordsPerBatch {
+      let key = RPNoteCloudAttachmentPlan.recordName(noteID: id, attachmentID: UUID())
+      baselines[key] = RPNoteCloudAttachmentBaseline(
+        noteID: record.recordName, sha256: "old", systemFields: Data())
+    }
+    await engine.configureForTests(driver: nil, baselines: baselines)
+    let state = FakeSyncEngineState()
+    let batch = await engine.makeRecordZoneChangeBatch(
+      scope: .all, pendingChanges: [.saveRecord(record)], state: state)
+    XCTAssertNil(batch)
+    XCTAssertEqual(state.removedZoneChanges, [.saveRecord(record)])
+    let errors = await engine.noteErrors()
+    XCTAssertNotNil(errors[id])
+    let outstanding = await engine.inFlight.count
+    XCTAssertEqual(outstanding, 0)
+  }
+
+  func testEmptyAdapterDropsAStaleQueuedRecordWithoutPreparingASave() async throws {
+    let id = UUID()
+    let adapter = EmptyCloudAdapter()
+    let missing = try await adapter.localChange(id: id)
+    XCTAssertNil(missing)
+    let engine = RPNoteCloudSyncEngine(adapter: adapter, isEnabled: true)
+    let zone = CKRecordZone.ID(
+      zoneName: RPNoteCloudSyncEngine.zoneName, ownerName: CKCurrentUserDefaultName)
+    let record = CKRecord.ID(recordName: id.uuidString.lowercased(), zoneID: zone)
+    let state = FakeSyncEngineState()
+    let batch = await engine.makeRecordZoneChangeBatch(
+      scope: .all, pendingChanges: [.saveRecord(record)], state: state)
+    XCTAssertNil(batch)
+    XCTAssertEqual(state.removedZoneChanges, [.saveRecord(record)])
+  }
+
+  func testChangeListingFailurePreservesPendingSaveForRetry() async throws {
+    let id = UUID()
+    let adapter = RecordingCloudAdapter(localChanges: [
+      .tombstone(id: id, deletedAt: .distantPast, revision: "r", systemFields: nil)
+    ])
+    await adapter.failListingOnce()
+    let engine = RPNoteCloudSyncEngine(adapter: adapter, isEnabled: true)
+    let zone = CKRecordZone.ID(
+      zoneName: RPNoteCloudSyncEngine.zoneName, ownerName: CKCurrentUserDefaultName)
+    let record = CKRecord.ID(recordName: id.uuidString.lowercased(), zoneID: zone)
+    let state = FakeSyncEngineState()
+    let batch = await engine.makeRecordZoneChangeBatch(
+      scope: .all, pendingChanges: [.saveRecord(record)], state: state)
+    XCTAssertNil(batch)
+    XCTAssertTrue(state.removedZoneChanges.isEmpty)
+    guard case .failed = await engine.currentStatus() else {
+      return XCTFail("A read failure must not be treated as an empty change list.")
+    }
+    let retry = await engine.makeRecordZoneChangeBatch(
+      scope: .all, pendingChanges: [.saveRecord(record)], state: state)
+    XCTAssertEqual(retry?.recordsToSave.map(\.recordID), [record])
+    try await engine.setEnabled(false)
+  }
+
+  func testReadFailureDoesNotStrandEarlierPreparedSave() async throws {
+    let ids = [UUID(), UUID()].sorted { $0.uuidString < $1.uuidString }
+    let adapter = RecordingCloudAdapter(
+      localChanges: ids.map {
+        .tombstone(id: $0, deletedAt: .distantPast, revision: "r", systemFields: nil)
+      })
+    await adapter.failReadOnce(ids[1])
+    let engine = RPNoteCloudSyncEngine(adapter: adapter, isEnabled: true)
+    let zone = CKRecordZone.ID(
+      zoneName: RPNoteCloudSyncEngine.zoneName, ownerName: CKCurrentUserDefaultName)
+    let records = ids.map { CKRecord.ID(recordName: $0.uuidString.lowercased(), zoneID: zone) }
+    let state = FakeSyncEngineState()
+    let pending = records.map { CKSyncEngine.PendingRecordZoneChange.saveRecord($0) }
+    let batch = await engine.makeRecordZoneChangeBatch(
+      scope: .all, pendingChanges: pending, state: state)
+    XCTAssertEqual(batch?.recordsToSave.map(\.recordID), [records[0]])
+    XCTAssertTrue(state.removedZoneChanges.isEmpty)
+    let errors = await engine.noteErrors()
+    XCTAssertNotNil(errors[ids[1]])
+    let duplicate = await engine.makeRecordZoneChangeBatch(
+      scope: .all, pendingChanges: pending, state: state)
+    XCTAssertNil(duplicate)
+    await engine.simulateNextSendCycle()
+    let retry = await engine.makeRecordZoneChangeBatch(
+      scope: .all, pendingChanges: pending, state: state)
+    XCTAssertEqual(retry?.recordsToSave.map(\.recordID), [records[1]])
+    let remainingErrors = await engine.noteErrors()
+    XCTAssertTrue(remainingErrors.isEmpty)
+    try await engine.setEnabled(false)
+    let outstanding = await engine.inFlight.count
+    XCTAssertEqual(outstanding, 0)
+  }
+
   func testBatchesOnlyPendingSavesInScopeAndNeverResendsInflightRecords() async throws {
     let id = UUID()
     let otherID = UUID()

@@ -2,12 +2,12 @@ import { basename, extname } from 'node:path';
 
 const MANAGED_YAML_KEYS = new Set([
   'title', 'summary', 'description', 'slug', 'date', 'draft', 'private',
-  'tags', 'categories', 'authors', 'author', 'cover', 'image'
+  'tags', 'categories', 'authors', 'author', 'cover', 'image', 'aliases'
 ]);
 
 const MANAGED_TOML_KEYS = new Set([
   'title', 'summary', 'description', 'slug', 'date', 'draft', 'private',
-  'tags', 'categories', 'authors', 'author', 'cover', 'image'
+  'tags', 'categories', 'authors', 'author', 'cover', 'image', 'aliases'
 ]);
 
 function fileStem(relativePath) {
@@ -202,7 +202,7 @@ function parseYAMLFrontMatter(fmLines, keepLayout) {
       if (i - startIdx > 1) throw new Error(`Invalid multiline ${lower} flag.`);
       if (rest === 'true' || rest === 'false') parsedValue = rest === 'true';
       else throw new Error(`Invalid YAML boolean for ${lower}.`);
-    } else if (lower === 'tags' || lower === 'categories' || lower === 'authors') {
+    } else if (lower === 'tags' || lower === 'categories' || lower === 'authors' || lower === 'aliases') {
       if (rest) {
         if (i - startIdx > 1) throw new Error(`Mixed inline and block list for ${key}.`);
         parsedValue = parseYAMLInlineList(rest);
@@ -301,7 +301,7 @@ function parseTOMLFrontMatter(fmLines, keepLayout) {
     if (lower === 'draft' || lower === 'private') {
       if (rhs === 'true' || rhs === 'false') parsedValue = rhs === 'true';
       else throw new Error(`Invalid TOML boolean for ${lower}.`);
-    } else if (lower === 'tags' || lower === 'categories' || lower === 'authors') {
+    } else if (lower === 'tags' || lower === 'categories' || lower === 'authors' || lower === 'aliases') {
       parsedValue = parseTOMLArray(rhs);
     } else {
       parsedValue = parseTOMLString(rhs);
@@ -317,7 +317,7 @@ function parseTOMLFrontMatter(fmLines, keepLayout) {
 
 function emptyDocumentMetadata(title, { slug, siteDraft }) {
   return {
-    title, summary: '', slug, date: '', tags: [], categories: [], authors: [],
+    title, summary: '', slug, date: '', tags: [], categories: [], authors: [], aliases: [],
     coverAttachmentID: '', siteDraft, isPrivate: false
   };
 }
@@ -406,6 +406,7 @@ export function parseMarkdownDocument(text, relativePath, { defaultFormat = 'yam
     tags: km.has('tags') ? [...km.get('tags').value] : [],
     categories: km.has('categories') ? [...km.get('categories').value] : [],
     authors,
+    aliases: km.has('aliases') ? [...km.get('aliases').value] : [],
     coverAttachmentID: km.has(coverKey) ? String(km.get(coverKey).value) : '',
     siteDraft: km.has('draft') ? Boolean(km.get('draft').value) : false,
     isPrivate: km.has('private') ? Boolean(km.get('private').value) : privateDeclaration.test(text.slice(firstBreak + 1, close.index))
@@ -468,6 +469,7 @@ export function serializeMarkdownDocument(parsedDoc, updates = {}, { defaultForm
     tags: Array.isArray(updates.tags) ? updates.tags.map(String) : initial.tags,
     categories: Array.isArray(updates.categories) ? updates.categories.map(String) : initial.categories,
     authors: Array.isArray(updates.authors) ? updates.authors.map(String) : initial.authors,
+    aliases: Array.isArray(updates.aliases) ? updates.aliases.map(String) : (initial.aliases || []),
     coverAttachmentID: updates.coverAttachmentID !== undefined ? String(updates.coverAttachmentID) : initial.coverAttachmentID,
     siteDraft: typeof updates.siteDraft === 'boolean' ? updates.siteDraft : initial.siteDraft,
     isPrivate: typeof updates.isPrivate === 'boolean' ? updates.isPrivate : Boolean(initial.isPrivate)
@@ -481,6 +483,7 @@ export function serializeMarkdownDocument(parsedDoc, updates = {}, { defaultForm
     !sameValue(nextMeta.tags, initial.tags) ||
     !sameValue(nextMeta.categories, initial.categories) ||
     !sameValue(nextMeta.authors, initial.authors) ||
+    !sameValue(nextMeta.aliases, initial.aliases || []) ||
     nextMeta.coverAttachmentID !== initial.coverAttachmentID ||
     nextMeta.siteDraft !== initial.siteDraft ||
     Boolean(nextMeta.isPrivate) !== Boolean(initial.isPrivate);
@@ -498,6 +501,9 @@ export function serializeMarkdownDocument(parsedDoc, updates = {}, { defaultForm
     coverKey: 'cover'
   };
 
+  // A scalar author cannot encode multiple names. Replace the existing
+  // managed entry in place, leaving all unrelated front matter untouched.
+  const expandAuthor = aliases.authorsKey === 'author' && nextMeta.authors.length > 1;
   const desiredFields = [
     { lower: 'title', key: state.keyMap.get('title')?.key || 'title', value: nextMeta.title, prev: initial.title, emitIfEmpty: true, taxonomy: false },
     { lower: aliases.summaryKey, key: state.keyMap.get(aliases.summaryKey)?.key || aliases.summaryKey, value: nextMeta.summary, prev: initial.summary, emitIfEmpty: false, taxonomy: false },
@@ -509,13 +515,14 @@ export function serializeMarkdownDocument(parsedDoc, updates = {}, { defaultForm
     { lower: 'categories', key: state.keyMap.get('categories')?.key || 'categories', value: nextMeta.categories, prev: initial.categories, emitIfEmpty: false, taxonomy: true },
     {
       lower: aliases.authorsKey,
-      key: state.keyMap.get(aliases.authorsKey)?.key || aliases.authorsKey,
-      value: aliases.authorsKey === 'author' ? (nextMeta.authors[0] || '') : nextMeta.authors,
+      key: expandAuthor ? 'authors' : state.keyMap.get(aliases.authorsKey)?.key || aliases.authorsKey,
+      value: aliases.authorsKey === 'author' && !expandAuthor ? (nextMeta.authors[0] || '') : nextMeta.authors,
       prev: aliases.authorsKey === 'author' ? (initial.authors[0] || '') : initial.authors,
       emitIfEmpty: false,
       taxonomy: aliases.authorsKey !== 'author'
     },
-    { lower: aliases.coverKey, key: state.keyMap.get(aliases.coverKey)?.key || aliases.coverKey, value: nextMeta.coverAttachmentID, prev: initial.coverAttachmentID, emitIfEmpty: false, taxonomy: false }
+    { lower: aliases.coverKey, key: state.keyMap.get(aliases.coverKey)?.key || aliases.coverKey, value: nextMeta.coverAttachmentID, prev: initial.coverAttachmentID, emitIfEmpty: false, taxonomy: false },
+    { lower: 'aliases', key: state.keyMap.get('aliases')?.key || 'aliases', value: nextMeta.aliases, prev: initial.aliases || [], emitIfEmpty: false, taxonomy: false }
   ];
 
   const desiredByLower = new Map(desiredFields.map(f => [f.lower, f]));

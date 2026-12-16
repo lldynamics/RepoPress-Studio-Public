@@ -109,11 +109,20 @@ extension BrowserWorkbenchSession {
     if path == "/api/reading/mark-all-read" {
       try requireWritable(store)
       let scope = try Self.parseReadingScope(payload["scope"] as? String ?? "all", in: rssStore)
+      let (query, _) = try Self.areaListArguments(payload)
+      guard let dateRange = RSSArticleDateRange(rawValue: payload["dateRange"] as? String ?? "all")
+      else { throw Self.invalid }
       await rssStore.loadRemainingArticleHeadersIfNeeded()
+      let articles = await rssStore.articleHeadersAsync(
+        for: scope, searchText: query, requiresArchiveQuery: true)
+      let page = try await Self.filteredReadingPage(
+        articles, author: (payload["author"] as? String)?.nilIfEmpty,
+        tag: (payload["tag"] as? String)?.nilIfEmpty, dateRange: dateRange, offset: 0,
+        limit: articles.count)
       try requireActiveSite(store)
       try requireEnabled("reading")
       try requireWritable(store)
-      let ids = Set(rssStore.articleHeaders(for: scope).map(\.id))
+      let ids = Set(page.items.map(\.id))
       let marked = rssStore.markAllRead(articleIDs: ids)
       return ["marked": marked]
     }
@@ -377,7 +386,7 @@ extension BrowserWorkbenchSession {
 
   private nonisolated static func filteredReadingPage(
     _ articles: [RSSArticleHeader], author: String?, tag: String?, dateRange: RSSArticleDateRange,
-    offset: Int
+    offset: Int, limit: Int = areaPageSize
   ) async throws -> (items: [RSSArticleHeader], authors: [String], tags: [String], more: Bool) {
     let now = Date()
     let calendar = Calendar.current
@@ -392,7 +401,7 @@ extension BrowserWorkbenchSession {
       if article.matches(
         author: author, tag: tag, dateRange: dateRange, now: now, calendar: calendar)
       {
-        if count >= offset && items.count < areaPageSize { items.append(article) }
+        if count >= offset && items.count < limit { items.append(article) }
         count += 1
       }
     }

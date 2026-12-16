@@ -68,7 +68,7 @@ static void finish_open(napi_env env, napi_status status, void *data) {
 
 napi_value open_header_batch(napi_env env, napi_callback_info cb) {
     size_t argc = 1;
-    napi_value paths, resource, promise;
+    napi_value paths, resource, promise = NULL;
     uint32_t count;
     if (napi_get_cb_info(env, cb, &argc, &paths, NULL, NULL) != napi_ok || argc != 1 ||
         napi_get_array_length(env, paths, &count) != napi_ok || count == 0 || count > MAX_BATCH) {
@@ -93,10 +93,19 @@ napi_value open_header_batch(napi_env env, napi_callback_info cb) {
         batch->results[i] = -ECANCELED;
     }
     if (napi_create_string_utf8(env, "RepoPress open Markdown batch", NAPI_AUTO_LENGTH, &resource) != napi_ok ||
-        napi_create_promise(env, &batch->deferred, &promise) != napi_ok ||
         napi_create_async_work(env, NULL, resource, open_files, finish_open, batch, &batch->work) != napi_ok ||
+        napi_create_promise(env, &batch->deferred, &promise) != napi_ok ||
         napi_queue_async_work(env, batch->work) != napi_ok) {
         if (batch->work) napi_delete_async_work(env, batch->work);
+        if (batch->deferred) {
+            napi_value message, error;
+            if (napi_create_string_utf8(env, "Could not queue Markdown open batch", NAPI_AUTO_LENGTH, &message) == napi_ok &&
+                napi_create_error(env, NULL, message, &error) == napi_ok) {
+                napi_reject_deferred(env, batch->deferred, error);
+            }
+            free(batch);
+            return promise;
+        }
         free(batch);
         napi_throw_error(env, NULL, "Could not queue Markdown open batch");
         return NULL;

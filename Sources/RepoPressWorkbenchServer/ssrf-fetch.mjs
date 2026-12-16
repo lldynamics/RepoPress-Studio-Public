@@ -274,13 +274,24 @@ export async function safeRemoteFetch(rawURL, {
   timeoutMs = DEFAULT_TIMEOUT_MS,
   signal: callerSignal,
   accept = 'text/html,application/xhtml+xml,application/xml,text/plain;q=0.9,*/*;q=0.5',
-  allowLoopbackForTest = false
+  allowLoopbackForTest = false,
+  allowErrorStatus = false
 } = {}) {
   const timeout = AbortSignal.timeout(timeoutMs);
   const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
   let target = await resolveAndValidateRemoteURL(rawURL, { allowHttp, allowLoopbackForTest });
   const initialOrigin = target.url.origin;
+  let currentMethod = String(method || 'GET').toUpperCase();
+  let currentBody = body;
   let currentHeaders = headers ? { ...headers } : null;
+  const sensitiveRedirectHeaders = new Set([
+    'authorization',
+    'cookie',
+    'proxy-authorization',
+    'x-api-key',
+    'x-auth-token',
+    'x-goog-api-key'
+  ]);
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     if (signal.aborted) {
@@ -289,10 +300,10 @@ export async function safeRemoteFetch(rawURL, {
     const response = await pinnedHttpRequest(target.url, {
       pinnedAddress: target.pinnedAddress,
       pinnedFamily: target.pinnedFamily,
-      method,
+      method: currentMethod,
       accept,
       headers: currentHeaders,
-      body,
+      body: currentBody,
       maxBytes,
       signal
     });
@@ -322,16 +333,33 @@ export async function safeRemoteFetch(rawURL, {
         throw new WorkbenchError(502, 'Invalid redirect target.');
       }
       if (next.origin !== initialOrigin && currentHeaders) {
-        delete currentHeaders.Authorization;
-        delete currentHeaders.authorization;
-        delete currentHeaders['X-Auth-Token'];
-        delete currentHeaders['x-auth-token'];
+        for (const key of Object.keys(currentHeaders)) {
+          if (sensitiveRedirectHeaders.has(key.toLowerCase())) {
+            delete currentHeaders[key];
+          }
+        }
+      }
+      if (
+        (response.status === 301 || response.status === 302 || response.status === 303)
+        && currentMethod !== 'GET'
+        && currentMethod !== 'HEAD'
+      ) {
+        currentMethod = 'GET';
+        currentBody = null;
+        if (currentHeaders) {
+          for (const key of Object.keys(currentHeaders)) {
+            const lower = key.toLowerCase();
+            if (lower === 'content-length' || lower === 'content-type') {
+              delete currentHeaders[key];
+            }
+          }
+        }
       }
       target = await resolveAndValidateRemoteURL(next.href, { allowHttp, allowLoopbackForTest });
       continue;
     }
 
-    if (response.status < 200 || response.status >= 300) {
+    if (!allowErrorStatus && (response.status < 200 || response.status >= 300)) {
       throw new WorkbenchError(502, `Remote server returned HTTP ${response.status}.`);
     }
 

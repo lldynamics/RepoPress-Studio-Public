@@ -32,7 +32,7 @@ struct TranslationRelationshipSection: View {
           let currentSource = store.drafts.first(where: { $0.id == link.sourceDraftID })
           let currentProfile = currentSource.map { store.profile(for: $0) }
           if reviewed.markTranslationReviewed(source: currentSource, profile: currentProfile) {
-            store.updateDraftFromEditor(reviewed)
+            store.updateDraftMetadataFromEditor(reviewed)
           }
         } label: {
           Label("已核对，标记为最新", systemImage: "checkmark.circle")
@@ -298,74 +298,130 @@ struct ArticleBacklinksSection: View {
   @State private var isExpanded = false
   @State private var showsOrphans = false
 
-  private var siteProfile: SiteProfile {
-    store.profile(for: draft)
+  struct Request: Equatable, Sendable {
+    let draftID: UUID
+    let profile: SiteProfile
+    let revision: UInt64
+    let includePrivate: Bool
+
+    init?(draft: ArticleDraft, profile: SiteProfile, revision: UInt64, includePrivate: Bool) {
+      guard !draft.isGeneralDraft, draft.softwareGuideID == nil,
+        draft.belongs(toSiteProfileID: profile.id), includePrivate || !draft.isPrivate
+      else { return nil }
+      draftID = draft.id
+      self.profile = profile
+      self.revision = revision
+      self.includePrivate = includePrivate
+    }
+
+    func load(drafts: [ArticleDraft]) async -> SiteBacklinksGraphReport {
+      let worker = Task.detached(priority: .utility) {
+        ArticleBacklinksGraphService().report(
+          drafts: drafts, profile: profile, includePrivateArticles: includePrivate)
+      }
+      return await withTaskCancellationHandler {
+        await worker.value
+      } onCancel: {
+        worker.cancel()
+      }
+    }
   }
 
-  private var graphReport: SiteBacklinksGraphReport? {
-    guard !draft.isGeneralDraft, draft.softwareGuideID == nil else { return nil }
-    return ArticleBacklinksGraphService().report(
-      drafts: store.drafts,
-      profile: siteProfile,
-      includePrivateArticles: !store.privacySettings.masksPrivateContent
-    )
+  @State private var loaded: (request: Request, report: SiteBacklinksGraphReport)?
+  @State private var observedRevision: UInt64?
+
+  private var request: Request? {
+    guard let current = store.draft(for: draft.id) else { return nil }
+    return Request(
+      draft: current, profile: store.profile(for: current),
+      revision: max(observedRevision ?? 0, store.draftMutationRevision),
+      includePrivate: !store.privacySettings.masksPrivateContent)
   }
 
   var body: some View {
-    if let report = graphReport, let summary = report.summary(for: draft.id) {
+    if let input = request {
       InspectorDisclosureSection("双向内链与孤岛", isExpanded: $isExpanded) {
-        VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
-          summaryHeader(summary: summary, report: report)
-
-          if !summary.incomingLinks.isEmpty {
-            linkList(
-              title: String(localized: "反向引用（\(Int64(summary.incomingLinks.count))）"),
-              edges: summary.incomingLinks,
-              isIncoming: true
-            )
-          }
-
-          if !summary.outgoingLinks.isEmpty {
-            linkList(
-              title: String(localized: "站内出链（\(Int64(summary.outgoingLinks.count))）"),
-              edges: summary.outgoingLinks,
-              isIncoming: false
-            )
-          }
-
-          if !summary.brokenOutgoingLinks.isEmpty {
-            Text(
-              String(
-                format: String(localized: "存在 %lld 处失效内链，可在发布检查中定位修复。"),
-                Int64(summary.brokenOutgoingLinks.count)
-              )
-            )
-            .font(.workbenchMetadata)
-            .foregroundStyle(WorkbenchTheme.warning)
-          }
-
-          if !report.orphanArticles.isEmpty {
-            Button {
-              showsOrphans.toggle()
-            } label: {
-              Label(
-                showsOrphans
-                  ? String(localized: "收起全站孤岛文章（\(Int64(report.orphanArticles.count))）")
-                  : String(localized: "查看全站孤岛文章（\(Int64(report.orphanArticles.count))）"),
-                systemImage: showsOrphans ? "chevron.up" : "circle.dashed"
-              )
-              .font(.workbenchMetadata)
-            }
-            .buttonStyle(.borderless)
-            .accessibilityIdentifier("article-backlinks-toggle-orphans")
-
-            if showsOrphans {
-              orphanList(report.orphanArticles)
+        if isExpanded {
+          Group {
+            if let loaded, loaded.request == input,
+              let summary = loaded.report.summary(for: draft.id)
+            {
+              links(summary: summary, report: loaded.report)
+            } else {
+              ProgressView().controlSize(.small)
             }
           }
+          .onReceive(store.$draftMutationRevision) { revision in
+            if observedRevision != revision { observedRevision = revision }
+          }
+          .task(id: input) { await load(input) }
         }
       }
       .accessibilityIdentifier("article-backlinks-section")
+    }
+  }
+
+  private func load(_ input: Request) async {
+    guard loaded?.request != input, store.draftMutationRevision == input.revision else { return }
+    let report = await input.load(drafts: store.drafts)
+    guard !Task.isCancelled, isExpanded, request == input,
+      store.draftMutationRevision == input.revision
+    else { return }
+    loaded = (input, report)
+  }
+
+  private func links(summary: ArticleBacklinksSummary, report: SiteBacklinksGraphReport)
+    -> some View
+  {
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+      summaryHeader(summary: summary, report: report)
+
+      if !summary.incomingLinks.isEmpty {
+        linkList(
+          title: String(localized: "反向引用（\(Int64(summary.incomingLinks.count))）"),
+          edges: summary.incomingLinks,
+          isIncoming: true
+        )
+      }
+
+      if !summary.outgoingLinks.isEmpty {
+        linkList(
+          title: String(localized: "站内出链（\(Int64(summary.outgoingLinks.count))）"),
+          edges: summary.outgoingLinks,
+          isIncoming: false
+        )
+      }
+
+      if !summary.brokenOutgoingLinks.isEmpty {
+        Text(
+          String(
+            format: String(localized: "存在 %lld 处失效内链，可在发布检查中定位修复。"),
+            Int64(summary.brokenOutgoingLinks.count)
+          )
+        )
+        .font(.workbenchMetadata)
+        .foregroundStyle(WorkbenchTheme.warning)
+      }
+
+      if !report.orphanArticles.isEmpty {
+        Button {
+          showsOrphans.toggle()
+        } label: {
+          Label(
+            showsOrphans
+              ? String(localized: "收起全站孤岛文章（\(Int64(report.orphanArticles.count))）")
+              : String(localized: "查看全站孤岛文章（\(Int64(report.orphanArticles.count))）"),
+            systemImage: showsOrphans ? "chevron.up" : "circle.dashed"
+          )
+          .font(.workbenchMetadata)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityIdentifier("article-backlinks-toggle-orphans")
+
+        if showsOrphans {
+          orphanList(report.orphanArticles)
+        }
+      }
     }
   }
 

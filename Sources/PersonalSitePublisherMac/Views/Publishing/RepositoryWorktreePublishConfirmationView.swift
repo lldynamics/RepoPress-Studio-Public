@@ -402,7 +402,7 @@ struct RepositoryWorktreePublishConfirmationView: View {
       WorkbenchTheme.warning.opacity(0.08),
       in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
     )
-    .accessibilityIdentifier("publish-worktree-attention")
+    .workbenchAccessibilityContainer(identifier: "publish-worktree-attention")
   }
 
   private var optionalAttentionCard: some View {
@@ -428,7 +428,7 @@ struct RepositoryWorktreePublishConfirmationView: View {
       WorkbenchBackgroundStyle.card,
       in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
     )
-    .accessibilityIdentifier("publish-worktree-optional-attention")
+    .workbenchAccessibilityContainer(identifier: "publish-worktree-optional-attention")
   }
 
   private var fileList: some View {

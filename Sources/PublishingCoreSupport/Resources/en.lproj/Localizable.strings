@@ -2790,3 +2790,14 @@
 "当前站点或仓库已切换，已取消分支切换。" = "The active site or repository changed, so switching branches was cancelled.";
 "编辑记录" = "Editing activity";
 "不能将文件夹移动到自身或其子文件夹下。" = "A folder cannot be moved into itself or one of its subfolders.";
+"正文有待处理标记" = "Unfinished editing notes";
+"相邻段落重复" = "Repeated paragraphs";
+"发现 %lld 处编辑标记，首处在第 %lld 行。请核对是否仍需补充内容。" = "Found %lld in total, starting on line %lld. Check whether any content is missing.";
+"发现 %lld 处重复，第 %lld 行起的段落与上一段相同。请核对是否重复粘贴。" = "Found %lld in total. The paragraph starting on line %lld matches the previous one. Check for an accidental paste.";
+"正文残留 Git 冲突标记" = "Git conflict markers in article body";
+"发现 %lld 处未清理的冲突段，首处在第 %lld 行。请核对两侧内容，保留所需版本并删除冲突标记。" = "Found %lld unresolved conflicts, starting on line %lld. Compare both sides, keep the intended text and remove the conflict markers.";
+"%@：仅压缩单帧 JPEG，已保留原图。" = "%@: Only single-frame JPEGs can be compressed. The original was kept.";
+"链接地址对应多篇文章，请先处理冲突，再重新审阅。" = "A link matches more than one article. Resolve the conflict and review again.";
+"已撤销本次引用更新。文章地址保持不变，旧地址已恢复为待处理。" = "Reference updates undone. The article keeps its new URL. The previous URLs are pending review again.";
+"文章或站点状态已变化，或无法保存完整恢复版本。未修改引用，请检查后重试。" = "Article or site data changed, or recovery versions could not be saved. No references were changed. Check the articles and try again.";
+"已核对上次引用更新。可查看受影响的文章及恢复版本，或撤销整批更新。" = "Last reference update verified. Review the affected articles and recovery versions, or undo the entire batch.";

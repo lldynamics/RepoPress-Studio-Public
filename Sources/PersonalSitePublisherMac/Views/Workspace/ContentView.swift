@@ -4,7 +4,6 @@ import PublishingWorkbenchCore
 import SwiftUI
 
 struct ContentView: View {
-  @WorkspaceModuleVisibilityStorage private var moduleVisibility
   let store: WorkbenchStore
   let rssStore: RSSReaderStore
   @ObservedObject private var rootPresentation: WorkbenchRootPresentationFeatureFacade
@@ -115,24 +114,19 @@ struct ContentView: View {
       wrappedValue: WorkspaceWindowSession(
         selectedSection: store.selectedSection,
         selectedDraftID: store.selectedDraftID,
-        moduleVisibility: .load(defaults: .standard)
+        moduleVisibility: .load()
       )
     )
   }
 
   var body: some View {
-    contentView
-  }
-
-  private var contentView: some View {
     #if DEBUG || SCREENSHOT_CAPTURE_BUILD
       let _ = ContentViewBodyPerformanceProbe.record()
     #endif
     return workspaceLifecycleContent
   }
 
-  // Separate layout, native chrome, state observation and modal composition
-  // so the compiler can type-check each modifier chain independently.
+  // Separate modifier chains keep layout, chrome, state and modals easy to type-check.
   private var workspaceRootContent: some View {
     return WorkspaceResponsiveLayoutHost(onChange: applyResponsiveLayout) {
       let compactLayout = isCompactLayout
@@ -268,14 +262,16 @@ struct ContentView: View {
       }
       .onChange(of: shellState.selectedSection) { _, section in
         windowSession.receiveSharedSection(section)
-        if windowSession.isKeyWindow, !moduleVisibility.allows(section) {
-          store.selectSection(moduleVisibility.resolvedSection(section))
+        if windowSession.isKeyWindow, !windowSession.moduleVisibility.allows(section) {
+          store.selectSection(windowSession.moduleVisibility.resolvedSection(section))
         }
       }
-      .onChange(of: moduleVisibility) { _, visibility in
-        windowSession.updateModuleVisibility(visibility) { store.selectSection($0) }
-        launchCoordinator.startBackgroundRefreshIfNeeded(for: rssStore)
-      }
+      .modifier(
+        WorkspaceModuleVisibilityObserver(session: windowSession) { visibility in
+          windowSession.updateModuleVisibility(visibility) { store.selectSection($0) }
+          launchCoordinator.startBackgroundRefreshIfNeeded(for: rssStore)
+        }
+      )
       .onChange(of: shellState.selectedDraftID) { _, draftID in
         windowSession.receiveSharedDraft(draftID)
       }
@@ -462,6 +458,7 @@ struct ContentView: View {
       isTaskCenterPresented: isTaskCenterPresented
     )
     .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .environment(\.workspaceWritingFocus, $isFocusMode)
     .inspector(isPresented: inspectorPresentation) {
       MetadataColumn(
         store: store,
@@ -615,7 +612,7 @@ struct ContentView: View {
       RSSReaderBackgroundRefreshPolicy.shouldRefreshStaleFeedsOnEntry(
         isSceneActive: scenePhase == .active,
         isSafeMode: store.isSafeMode,
-        isEnabled: moduleVisibility.rssEnabled && isRSSBackgroundRefreshEnabled,
+        isEnabled: windowSession.moduleVisibility.rssEnabled && isRSSBackgroundRefreshEnabled,
         isRSSSectionSelected: windowSession.selectedSection == .rss
       )
     else { return }
@@ -948,6 +945,9 @@ struct ContentView: View {
             && !externalBrowserPreviewCoordinator.isBusy
         )
 
+        if windowSession.selectedSection == .writing {
+          WorkspaceWritingFocusButton(isActive: $isFocusMode, compact: isCompactLayout)
+        }
         WorkspacePreviewToolbarButton(
           availability: previewAvailability,
           showsTitle: !isCompactLayout,
@@ -1040,11 +1040,11 @@ struct ContentView: View {
     else { return }
     switch destination {
     case .knowledge(let result, let query):
-      guard moduleVisibility.libraryEnabled else { return }
+      guard windowSession.moduleVisibility.libraryEnabled else { return }
       selectWorkspaceSection(.library)
       _ = store.knowledge.revealSearchResult(result, query: query)
     case .rss(let articleID, _):
-      guard moduleVisibility.rssEnabled else { return }
+      guard windowSession.moduleVisibility.rssEnabled else { return }
       selectWorkspaceSection(.rss)
       _ = rssPresentation.openContentSearchResult(articleID, in: rssStore)
     }
@@ -1085,7 +1085,7 @@ struct ContentView: View {
         )
       },
       set: { isPresented in
-        guard allowsInspectorInCurrentLayout else { return }
+        guard !effectiveFocusMode, allowsInspectorInCurrentLayout else { return }
         store.setInspectorPresented(isPresented)
         if !isPresented && presentationState.isAssistantPresented {
           presentationState.hideAssistant()
@@ -1143,12 +1143,10 @@ struct ContentView: View {
   #endif
 
   private func toggleWorkspaceInspector() {
-    let wasCollapsedForEditing = windowSession.isInspectorCollapsedForEditing
-    let wasFocusMode = effectiveFocusMode
+    let wasHidden = effectiveFocusMode || windowSession.isInspectorCollapsedForEditing
     let wasAllowed = allowsInspectorInCurrentLayout
     guard prepareInspectorForUserRequest() else { return }
-    if wasFocusMode || wasCollapsedForEditing {
-      isFocusMode = false
+    if wasHidden {
       store.setInspectorPresented(true)
       return
     }
@@ -1245,8 +1243,8 @@ struct ContentView: View {
         articleInspectorPresentation.select(tab, for: draftID, section: .writing)
       }
       switch articleTarget {
-      case .body(let query):
-        store.requestEditorFocus(draftID: draftID, field: "body", query: query)
+      case .body(let text, let span):
+        store.requestEditorFocus(draftID: draftID, field: "body", query: text, selectedRange: span)
         if let request = store.editorFocusRequest {
           windowSession.registerEditorFocusRequest(request.id)
         }

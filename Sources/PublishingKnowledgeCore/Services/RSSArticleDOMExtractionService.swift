@@ -123,8 +123,9 @@ public struct RSSArticleDOMExtractionService: Sendable {
 
     try validateDOMShape(root)
 
-    let documentTitle = firstMetadataTitle(in: root)
-    let documentAuthor = firstMetadataAuthor(in: root)
+    let metadata = extractDocumentMetadata(in: root)
+    let documentTitle = metadata.title
+    let documentAuthor = metadata.author
 
     let analysisBudget = AnalysisBudget(limit: Self.maximumAnalysisWork)
     try removeNoise(from: root, budget: analysisBudget)
@@ -146,13 +147,13 @@ public struct RSSArticleDOMExtractionService: Sendable {
       throw RSSArticleDOMExtractionError.noReadableContent
     }
 
-    let candidateTitle = extractTitle(from: root, candidate: chosen.element)
+    let candidateTitle = firstHeadingText(in: chosen.element)
     let pageTitle = preferredTitle(
       documentTitle: documentTitle,
       candidateTitle: candidateTitle,
       expectedTitle: expectedTitle
     )
-    let author = documentAuthor ?? extractAuthor(from: root, candidate: chosen.element)
+    let author = documentAuthor ?? extractAuthor(from: chosen.element)
     let expectedTitleSimilarity: Double?
     if let expectedTitle {
       expectedTitleSimilarity = titleSimilarity(between: expectedTitle, and: pageTitle)
@@ -330,9 +331,21 @@ extension RSSArticleDOMExtractionService {
   ]
 
   fileprivate static let semanticMarkerAttribute = "data-rss-original-tag"
-  fileprivate static let semanticHTMLTags = [
-    "article", "main", "section", "nav", "aside", "footer", "header",
+  fileprivate static let mojibakeScalars: Set<UnicodeScalar> = [
+    "Ã", "Â", "â", "ð", "縺", "繧", "\u{FFFD}",
   ]
+  fileprivate static let declaredCharsetExpressions: [NSRegularExpression] = [
+    #"<meta\b[^>]*\bcharset\s*=\s*[\"']?\s*([A-Za-z0-9._:-]+)"#,
+    #"<meta\b[^>]*\bcontent\s*=\s*[\"'][^\"']*?\bcharset\s*=\s*([A-Za-z0-9._:-]+)"#,
+  ].compactMap { try? NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
+  fileprivate static let semanticNormalizationExpression = try? NSRegularExpression(
+    pattern: #"<!--.*?(?:-->|$)"#
+      + #"|<\s*(script|style|textarea)(?=[\s/>]|$)[^<>]*?(?:/>|>.*?(?:</\s*\1\s*>|$))"#
+      + #"|<\s*(/)?\s*(pre|code)(?=[\s/>]|$)[^<>]*>"#
+      + #"|<\s*(article|main|section|nav|aside|footer|header)(?=[\s/>]|$)"#
+      + #"|<\s*/\s*(article|main|section|nav|aside|footer|header)\s*>"#,
+    options: [.caseInsensitive, .dotMatchesLineSeparators]
+  )
 
   fileprivate static let exactNegativeHintTokens: Set<String> = [
     "nav", "navbar", "navigation", "toc", "share", "shares", "sharebar", "error", "errors",
@@ -467,26 +480,23 @@ extension RSSArticleDOMExtractionService {
 
   fileprivate func encodingPlausibilityScore(_ value: String, encoding: DetectedEncoding) -> Double
   {
-    let scalars = value.unicodeScalars
     let lowercased = value.lowercased()
     let htmlMarkers = ["<html", "<head", "<body", "<article", "<main", "<p", "</p>"]
       .reduce(into: 0) { count, marker in
         if lowercased.contains(marker) { count += 1 }
       }
-    let hanCount = scalars.reduce(into: 0) { count, scalar in
-      if isHan(scalar) { count += 1 }
+    var hanCount = 0
+    var kanaCount = 0
+    var punctuationCount = 0
+    var controlCount = 0
+    var mojibakeCount = 0
+    for scalar in value.unicodeScalars {
+      if isHan(scalar) { hanCount += 1 }
+      if isJapaneseKana(scalar) { kanaCount += 1 }
+      if CharacterSet.punctuationCharacters.contains(scalar) { punctuationCount += 1 }
+      if (0x80...0x9F).contains(scalar.value) { controlCount += 1 }
+      if Self.mojibakeScalars.contains(scalar) { mojibakeCount += 1 }
     }
-    let kanaCount = scalars.reduce(into: 0) { count, scalar in
-      if isJapaneseKana(scalar) { count += 1 }
-    }
-    let punctuationCount = scalars.reduce(into: 0) { count, scalar in
-      if CharacterSet.punctuationCharacters.contains(scalar) { count += 1 }
-    }
-    let controlCount = scalars.reduce(into: 0) { count, scalar in
-      if (0x80...0x9F).contains(scalar.value) { count += 1 }
-    }
-    let mojibakeCount = ["Ã", "Â", "â", "ð", "縺", "繧", "�"]
-      .reduce(into: 0) { count, marker in count += value.filter { String($0) == marker }.count }
 
     var score = Double(htmlMarkers) * 2.0
     score += min(10.0, Double(hanCount) * 0.12)
@@ -538,18 +548,8 @@ extension RSSArticleDOMExtractionService {
     }
     guard let probe = String(bytes: prefix, encoding: .ascii) else { return nil }
 
-    let patterns = [
-      #"<meta\b[^>]*\bcharset\s*=\s*[\"']?\s*([A-Za-z0-9._:-]+)"#,
-      #"<meta\b[^>]*\bcontent\s*=\s*[\"'][^\"']*?\bcharset\s*=\s*([A-Za-z0-9._:-]+)"#,
-    ]
-    for pattern in patterns {
-      guard
-        let expression = try? NSRegularExpression(
-          pattern: pattern,
-          options: [.caseInsensitive]
-        )
-      else { continue }
-      let range = NSRange(probe.startIndex..., in: probe)
+    let range = NSRange(probe.startIndex..., in: probe)
+    for expression in Self.declaredCharsetExpressions {
       guard let match = expression.firstMatch(in: probe, range: range),
         let valueRange = Range(match.range(at: 1), in: probe)
       else { continue }
@@ -596,23 +596,58 @@ extension RSSArticleDOMExtractionService {
 
   /// libxml's HTML tidy mode predates several HTML5 sectioning elements and
   /// can flatten them. Preserve their boundaries with ordinary `div` nodes so
-  /// the DOM scorer still sees article/main/section/nav semantics. The marker
+  /// the DOM scorer still sees article/main/section/nav semantics, while leaving
+  /// comments, raw-text elements, and `pre`/`code` spans verbatim. The marker
   /// is ignored by the Markdown conversion and never becomes visible output.
-  fileprivate func normalizedHTMLForDOM(_ html: String) -> String {
-    var normalized = html
-    for tag in Self.semanticHTMLTags {
-      normalized = normalized.replacingOccurrences(
-        of: "<\\s*\(tag)\\b",
-        with: "<div \(Self.semanticMarkerAttribute)=\"\(tag)\"",
-        options: [.regularExpression, .caseInsensitive]
-      )
-      normalized = normalized.replacingOccurrences(
-        of: "<\\s*/\\s*\(tag)\\s*>",
-        with: "</div>",
-        options: [.regularExpression, .caseInsensitive]
-      )
+  func normalizedHTMLForDOM(_ html: String) -> String {
+    guard let expression = Self.semanticNormalizationExpression else { return html }
+    let source = html as NSString
+    let matches = expression.matches(in: html, range: NSRange(location: 0, length: source.length))
+    guard !matches.isEmpty else { return html }
+
+    var output = ""
+    output.reserveCapacity(html.utf8.count)
+    var cursor = 0
+    var preDepth = 0
+    var codeDepth = 0
+    var didRewrite = false
+
+    for match in matches {
+      let matchRange = match.range
+      let gapLength = matchRange.location - cursor
+      if gapLength > 0 {
+        output += source.substring(with: NSRange(location: cursor, length: gapLength))
+      }
+      let matchedText = source.substring(with: matchRange)
+      if match.range(at: 3).location != NSNotFound {
+        let isClosing = match.range(at: 2).location != NSNotFound
+        if isClosing || !matchedText.hasSuffix("/>") {
+          let delta = isClosing ? -1 : 1
+          if source.substring(with: match.range(at: 3)).lowercased() == "pre" {
+            preDepth = max(0, preDepth + delta)
+          } else {
+            codeDepth = max(0, codeDepth + delta)
+          }
+        }
+        output += matchedText
+      } else if preDepth == 0, codeDepth == 0, match.range(at: 4).location != NSNotFound {
+        let tag = source.substring(with: match.range(at: 4)).lowercased()
+        output += "<div \(Self.semanticMarkerAttribute)=\"\(tag)\""
+        didRewrite = true
+      } else if preDepth == 0, codeDepth == 0, match.range(at: 5).location != NSNotFound {
+        output += "</div>"
+        didRewrite = true
+      } else {
+        output += matchedText
+      }
+      cursor = NSMaxRange(matchRange)
     }
-    return normalized
+
+    guard didRewrite else { return html }
+    if cursor < source.length {
+      output += source.substring(with: NSRange(location: cursor, length: source.length - cursor))
+    }
+    return output
   }
 
   fileprivate func validateDOMShape(_ root: XMLElement) throws {
@@ -859,24 +894,6 @@ extension RSSArticleDOMExtractionService {
     return stats
   }
 
-  fileprivate func extractTitle(from root: XMLElement, candidate: XMLElement) -> String? {
-    let metadataNames = ["og:title", "twitter:title", "title"]
-    for name in metadataNames {
-      if let value = firstMetaValue(named: name, in: root) {
-        return value
-      }
-    }
-    if let heading = firstHeadingText(in: candidate) {
-      return heading
-    }
-    if let titleElement = firstDescendant(named: "title", in: root),
-      let value = normalizedText(textContent(of: titleElement)).nilIfEmpty
-    {
-      return value
-    }
-    return nil
-  }
-
   fileprivate func preferredTitle(
     documentTitle: String?,
     candidateTitle: String?,
@@ -894,33 +911,42 @@ extension RSSArticleDOMExtractionService {
     return candidateSimilarity >= documentSimilarity + 0.15 ? candidateTitle : documentTitle
   }
 
-  fileprivate func firstMetadataTitle(in root: XMLElement) -> String? {
-    for name in ["og:title", "twitter:title", "title"] {
-      if let value = firstMetaValue(named: name, in: root) {
-        return value
+  fileprivate func extractDocumentMetadata(in root: XMLElement) -> (title: String?, author: String?)
+  {
+    var metaValues: [String: String] = [:]
+    var titleTag: String?
+
+    func visit(_ element: XMLElement) {
+      for child in element.children ?? [] {
+        if metaValues["og:title"] != nil, metaValues["author"] != nil { return }
+        guard let childElement = child as? XMLElement else { continue }
+        let name = elementName(childElement)
+        if name == "meta" {
+          let key =
+            attributeValue("name", on: childElement)?.lowercased()
+            ?? attributeValue("property", on: childElement)?.lowercased()
+          if let key, metaValues[key] == nil,
+            let raw = attributeValue("content", on: childElement),
+            let value = normalizedText(raw).nilIfEmpty
+          {
+            metaValues[key] = value
+          }
+        } else if name == "title", titleTag == nil {
+          titleTag = normalizedText(textContent(of: childElement)).nilIfEmpty
+        }
+        visit(childElement)
       }
     }
-    if let titleElement = firstDescendant(named: "title", in: root) {
-      return normalizedText(textContent(of: titleElement)).nilIfEmpty
-    }
-    return nil
+
+    visit(root)
+    return (
+      title: metaValues["og:title"] ?? metaValues["twitter:title"] ?? metaValues["title"]
+        ?? titleTag,
+      author: metaValues["author"] ?? metaValues["article:author"] ?? metaValues["byl"]
+    )
   }
 
-  fileprivate func firstMetadataAuthor(in root: XMLElement) -> String? {
-    for name in ["author", "article:author", "byl"] {
-      if let value = firstMetaValue(named: name, in: root) {
-        return value
-      }
-    }
-    return nil
-  }
-
-  fileprivate func extractAuthor(from root: XMLElement, candidate: XMLElement) -> String? {
-    for name in ["author", "article:author", "byl"] {
-      if let value = firstMetaValue(named: name, in: root) {
-        return value
-      }
-    }
+  fileprivate func extractAuthor(from candidate: XMLElement) -> String? {
     let authorElement = firstElement(
       in: candidate,
       where: { element in
@@ -935,29 +961,16 @@ extension RSSArticleDOMExtractionService {
     return authorElement.flatMap { normalizedText(textContent(of: $0)).nilIfEmpty }
   }
 
-  fileprivate func firstMetaValue(named name: String, in root: XMLElement) -> String? {
-    let lowercasedName = name.lowercased()
-    let candidates = descendants(of: root).compactMap { $0 as? XMLElement }
-    for element in candidates where elementName(element) == "meta" {
-      let key =
-        attributeValue("name", on: element)?.lowercased()
-        ?? attributeValue("property", on: element)?.lowercased()
-      guard key == lowercasedName,
-        let content = attributeValue("content", on: element)
-      else { continue }
-      if let value = normalizedText(content).nilIfEmpty { return value }
-    }
-    return nil
-  }
-
   fileprivate func firstHeadingText(in element: XMLElement) -> String? {
-    for descendant in descendants(of: element) {
-      guard let child = descendant as? XMLElement else { continue }
-      let name = elementName(child)
-      guard ["h1", "h2", "h3"].contains(name) else { continue }
-      if let value = normalizedText(textContent(of: child)).nilIfEmpty {
+    for child in element.children ?? [] {
+      guard let childElement = child as? XMLElement else { continue }
+      let name = elementName(childElement)
+      if ["h1", "h2", "h3"].contains(name),
+        let value = normalizedText(textContent(of: childElement)).nilIfEmpty
+      {
         return value
       }
+      if let nested = firstHeadingText(in: childElement) { return nested }
     }
     return nil
   }
@@ -966,10 +979,10 @@ extension RSSArticleDOMExtractionService {
     in root: XMLElement,
     where predicate: (XMLElement) -> Bool
   ) -> XMLElement? {
-    for descendant in descendants(of: root) {
-      if let element = descendant as? XMLElement, predicate(element) {
-        return element
-      }
+    for child in root.children ?? [] {
+      guard let element = child as? XMLElement else { continue }
+      if predicate(element) { return element }
+      if let nested = firstElement(in: element, where: predicate) { return nested }
     }
     return nil
   }
@@ -977,20 +990,6 @@ extension RSSArticleDOMExtractionService {
   fileprivate func firstDescendant(named name: String, in root: XMLElement) -> XMLElement? {
     let wanted = name.lowercased()
     return firstElement(in: root) { elementName($0) == wanted }
-  }
-
-  fileprivate func descendants(of root: XMLElement) -> [XMLNode] {
-    var result: [XMLNode] = []
-    func visit(_ element: XMLElement) {
-      for child in element.children ?? [] {
-        result.append(child)
-        if let childElement = child as? XMLElement {
-          visit(childElement)
-        }
-      }
-    }
-    visit(root)
-    return result
   }
 
   fileprivate func textContent(of node: XMLNode) -> String {

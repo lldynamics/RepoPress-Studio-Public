@@ -396,6 +396,51 @@ final class BrowserWorkbenchCoreModuleTests: XCTestCase {
     XCTAssertFalse(BrowserWorkbenchSVGValidator.isSafeStaticSVG(commentedURL))
   }
 
+  func testSVGAllowlistRejectsUnlistedAttributesAndAllowsSafeAriaAttributes() {
+    let safeAria = Data(
+      ##"<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Chart" viewBox="0 0 10 10"><rect width="10" height="10" fill="#123456"/></svg>"##
+        .utf8
+    )
+    XCTAssertTrue(BrowserWorkbenchSVGValidator.isSafeStaticSVG(safeAria))
+
+    for disallowed in [
+      ##"<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10" style="fill:red"/></svg>"##,
+      ##"<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10" begin="0s"/></svg>"##,
+      ##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="#a" xlink:show="new"/></svg>"##,
+      ##"<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10" custom-attr="1"/></svg>"##,
+    ] {
+      XCTAssertFalse(BrowserWorkbenchSVGValidator.isSafeStaticSVG(Data(disallowed.utf8)))
+    }
+  }
+
+  func testPairingRateLimitBlocksAfterTwentyFailuresAndRecoversAfterWindow() throws {
+    var clock = ContinuousClock.now
+    var access = try BrowserWorkbenchAccess(
+      port: 18461,
+      remoteOrigin: nil,
+      now: { clock }
+    )
+    let origin = access.localOrigin
+    let validURL = try access.pairingURL(remote: false)
+    let validCode = String(try XCTUnwrap(validURL.fragment?.dropFirst("code=".count)))
+
+    for _ in 0..<20 {
+      XCTAssertThrowsError(try access.pair(code: "bad-code", origin: origin)) {
+        XCTAssertEqual(($0 as? BrowserWorkbenchFailure)?.status, 401)
+      }
+    }
+
+    // 21st attempt within 60s must be rate-limited (429) even with a valid code.
+    XCTAssertThrowsError(try access.pair(code: validCode, origin: origin)) {
+      XCTAssertEqual(($0 as? BrowserWorkbenchFailure)?.status, 429)
+    }
+
+    // After the 60s window expires, valid pairing succeeds again.
+    clock = clock.advanced(by: .seconds(61))
+    let token = try access.pair(code: validCode, origin: origin)
+    XCTAssertTrue(access.isAuthorized(authorization: "Bearer \(token)", origin: origin))
+  }
+
   private func make1x1ImageData(type: UTType) throws -> Data {
     let colorSpace = CGColorSpaceCreateDeviceRGB()
     var pixel: [UInt8] = [255, 0, 0, 255]

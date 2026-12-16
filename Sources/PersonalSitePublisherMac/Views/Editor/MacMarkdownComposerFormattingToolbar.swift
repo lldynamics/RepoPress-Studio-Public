@@ -1,6 +1,9 @@
 import SwiftUI
 
 extension MacMarkdownComposerView {
+  var focusBinding: Binding<Bool> { windowFocus ?? $independentFocus }
+  var isFocusModeActive: Bool { focusBinding.wrappedValue }
+
   func syncFocusToolbarVisibility() {
     zenModeController.setZenModeActive(isFocusModeActive)
   }

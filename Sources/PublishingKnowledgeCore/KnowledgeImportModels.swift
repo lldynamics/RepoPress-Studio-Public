@@ -57,6 +57,8 @@ public struct KnowledgeImportCandidate: Identifiable, Hashable, Sendable {
   /// The current revision observed by the preview. Updates without a baseline
   /// require a fresh preview instead of inferring one during commit.
   public var expectedCurrentRevisionID: UUID?
+  // Page repairs only fill missing text. Metadata edits made during OCR take precedence.
+  var preservesPDFMetadata = false
   public var disposition: KnowledgeImportDisposition
   public var kind: KnowledgeDocumentKind
   public var title: String
@@ -69,12 +71,6 @@ public struct KnowledgeImportCandidate: Identifiable, Hashable, Sendable {
   public var sourceModifiedAt: Date?
   public var allowsLocalSemanticIndex: Bool?
   public var allowsRemoteAIUse: Bool?
-
-  @available(*, deprecated, message: "请使用 allowsLocalSemanticIndex 或 allowsRemoteAIUse")
-  public var allowsAIUse: Bool? {
-    get { allowsRemoteAIUse }
-    set { allowsRemoteAIUse = newValue }
-  }
   public var originalFilenameExtension: String?
   public var imageMetadata: KnowledgeImageMetadata?
   public var originalData: Data?
@@ -101,7 +97,6 @@ public struct KnowledgeImportCandidate: Identifiable, Hashable, Sendable {
     sourceModifiedAt: Date? = nil,
     allowsLocalSemanticIndex: Bool? = nil,
     allowsRemoteAIUse: Bool? = nil,
-    allowsAIUse: Bool? = nil,
     originalFilenameExtension: String? = nil,
     imageMetadata: KnowledgeImageMetadata? = nil,
     originalData: Data? = nil,
@@ -126,7 +121,7 @@ public struct KnowledgeImportCandidate: Identifiable, Hashable, Sendable {
     self.sourceName = sourceName
     self.sourceModifiedAt = sourceModifiedAt
     self.allowsLocalSemanticIndex = allowsLocalSemanticIndex
-    self.allowsRemoteAIUse = allowsRemoteAIUse ?? allowsAIUse
+    self.allowsRemoteAIUse = allowsRemoteAIUse
     self.originalFilenameExtension = originalFilenameExtension
     self.imageMetadata = imageMetadata
     self.originalData = originalData

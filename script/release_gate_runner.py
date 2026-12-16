@@ -125,18 +125,21 @@ def evidence_path(path: Path) -> str:
         return f"<external-result-dir>/{path.name}"
 
 
+def diagnostic_values(environment: dict[str, str]) -> tuple[str, ...]:
+    return tuple(sorted({
+        item for key, item in environment.items()
+        if len(item) >= 4 and SENSITIVE_ENVIRONMENT_KEY.search(key)
+    }, key=len, reverse=True))
+
+
 def redact_diagnostic_text(value: str, environment: dict[str, str]) -> str:
     """Remove ambient secrets and machine paths before output becomes evidence."""
+    return redact_diagnostic_line(value, diagnostic_values(environment))
+
+
+def redact_diagnostic_line(value: str, replacements: tuple[str, ...]) -> str:
     redacted = value
-    for secret in sorted(
-        {
-            item
-            for key, item in environment.items()
-            if len(item) >= 4 and SENSITIVE_ENVIRONMENT_KEY.search(key)
-        },
-        key=len,
-        reverse=True,
-    ):
+    for secret in replacements:
         redacted = redacted.replace(secret, "<redacted-env>")
     redacted = re.sub(
         r"(?i)\b(bearer\s+|token\s*[=:]\s*|api[_-]?key\s*[=:]\s*|"
@@ -165,14 +168,16 @@ class RedactedOutputCapture:
     """Streams safe command output while retaining bounded failure evidence."""
 
     def __init__(self, environment: dict[str, str]) -> None:
-        self.environment = environment
+        # A check gets an immutable environment snapshot. Scanning the entire
+        # environment per line can strand the end of a large diagnostic pipe.
+        self.replacements = diagnostic_values(environment)
         self.parts: list[str] = []
         self.tail = ""
         self.captured_bytes = 0
         self.truncated = False
 
     def consume(self, value: str) -> None:
-        safe_value = redact_diagnostic_text(value, self.environment)
+        safe_value = redact_diagnostic_line(value, self.replacements)
         sys.stdout.write(safe_value)
         sys.stdout.flush()
         encoded = safe_value.encode("utf-8", errors="replace")
@@ -720,6 +725,10 @@ def run(
     finally:
         if reader:
             reader.join(timeout=5)
+            if reader.is_alive():
+                # A descendant may retain the pipe past process exit. A partial
+                # transcript must never be advertised as complete evidence.
+                output.truncated = True
         if process and process.stdout:
             process.stdout.close()
     if execution_error:

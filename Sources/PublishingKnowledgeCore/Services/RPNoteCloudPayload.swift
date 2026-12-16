@@ -4,5 +4,4 @@ import RepoPressAppleSupport
 // note-envelope implementation lives in the identical shared Swift snapshot.
 public typealias RPNoteCloudAttachmentDescriptor = RepoPressAppleSupport
   .RPNoteCloudAttachmentDescriptor
-public typealias RPNoteCloudEnvelope = RepoPressAppleSupport.RPNoteCloudEnvelope
 public typealias RPNoteCloudPayload = RepoPressAppleSupport.RPNoteCloudPayload

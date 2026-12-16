@@ -351,6 +351,62 @@ final class WorkbenchExplicitDraftSaveTests: XCTestCase {
     XCTAssertFalse(store.saveDraftImmediately(draftID: UUID()))
   }
 
+  func testExplicitSaveRechecksAnUnchangedDraftWhenAnotherChangeSupersedesTheCheckpoint()
+    async throws
+  {
+    try await checkSupersededExplicitSave(editCurrentDraft: false)
+  }
+
+  func testExplicitSaveCannotConfirmANewerEditDuringCheckpoint() async throws {
+    try await checkSupersededExplicitSave(editCurrentDraft: true)
+  }
+
+  func testExplicitSaveRemainsPendingAfterTwoSupersededCheckpoints() async throws {
+    try await checkSupersededExplicitSave(editCurrentDraft: false, interruptions: 2)
+  }
+
+  private func checkSupersededExplicitSave(editCurrentDraft: Bool, interruptions: Int = 1)
+    async throws
+  {
+    let root = try makeRepositoryRoot(prefix: "explicit-checkpoint-race")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let persistence = WorkbenchPersistence(fileURL: root.appendingPathComponent("workspace.json"))
+    let store = WorkbenchStore(
+      persistence: persistence, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
+    store.createDraft()
+    await store.waitForPendingSave()
+    let draft = try XCTUnwrap(store.selectedDraft)
+    let buffer = store.draftBodyEditorBuffer(for: draft.id)
+    let text = "original e\u{301}"
+    _ = store.stageDraftBody(text, for: draft.id, baseRevision: buffer.revision)
+    var injected = 0
+    let observation = store.persistenceStore.$successfulSaveSequence.dropFirst().prefix(
+      interruptions
+    )
+    .sink { _ in
+      injected += 1
+      if editCurrentDraft {
+        _ = store.stageDraftBody(
+          "original é", for: draft.id,
+          baseRevision: store.draftBodyEditorBuffer(for: draft.id).revision)
+      }
+      // Model an independent workspace change between the commit and
+      // the waiting command resuming on the main actor.
+      store.persistenceStore.markUnsavedChanges()
+    }
+    defer { observation.cancel() }
+    let saved = await store.saveDraft(draftID: draft.id)
+    XCTAssertEqual(injected, interruptions)
+    XCTAssertEqual(saved, !editCurrentDraft && interruptions == 1)
+    let persisted = try XCTUnwrap(
+      persistence.loadPrimarySnapshot().drafts.first { $0.id == draft.id })
+    XCTAssertEqual(Array(persisted.bodyMarkdown.utf8), Array(text.utf8))
+    XCTAssertEqual(store.draftBodyEditorBuffer(for: draft.id).isDirty, editCurrentDraft)
+    XCTAssertEqual(store.persistenceStore.hasUnsavedChanges, editCurrentDraft || interruptions > 1)
+    await store.waitForPendingSave()
+  }
+
   func testAsyncSaveIncludesDerivedWordCountWithoutReportingAFalseFailure() async throws {
     let rootURL = try makeRepositoryRoot(prefix: "explicit-draft-save-word-count")
     defer { try? FileManager.default.removeItem(at: rootURL) }

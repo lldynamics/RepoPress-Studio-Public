@@ -35,10 +35,12 @@ enum MarkdownEditorComfortPreferences {
 /// Manual commands are always allowed; persisted switches only control work
 /// requested as a consequence of an input change or preference update.
 enum MarkdownEditorAutomationPolicy {
-  /// Full-document automation waits until the editor has been quiet before it
-  /// starts. Keeping this in one policy makes the debounce observable in tests
-  /// and keeps diagnostics and SSG derived data on the same cadence.
+  /// Background diagnostics and SSG data share the regular quiet window.
   static let automaticWorkIdleDelayMilliseconds = 1_200
+
+  /// AppKit has already coalesced the document binding. A visible outline
+  /// needs only a short extra pause before its disabled controls can refresh.
+  static let visibleOutlineIdleDelay: Duration = .milliseconds(160)
 
   static var automaticWorkIdleDelay: Duration {
     .milliseconds(automaticWorkIdleDelayMilliseconds)

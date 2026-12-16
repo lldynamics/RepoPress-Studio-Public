@@ -86,7 +86,7 @@ extension KnowledgeStore {
         restoring = try await recycledDocumentInventory().filter { documentIDs.contains($0.id) }
         try beforeWrite()
       }
-      try await service.restoreFromRecycleBinAsync(documentIDs: documentIDs, deletedAt: deletedAt)
+      try await noteCloudSyncAdapter.restoreLocalDocuments(ids: documentIDs, deletedAt: deletedAt)
       recycledDocuments.removeAll { documentIDs.contains($0.id) }
       documents.append(
         contentsOf: restoring.map { recycled in

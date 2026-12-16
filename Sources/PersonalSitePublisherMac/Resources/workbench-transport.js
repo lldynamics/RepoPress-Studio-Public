@@ -89,6 +89,7 @@
     let sseTimer = null;
     let sseBackoff = initialBackoff;
     let sseStopped = false;
+    let lastSSEActivityAt = 0;
 
     function requestHeaders(path, session) {
       return buildRequestHeaders({
@@ -111,6 +112,25 @@
         sseController.abort();
         sseController = null;
       }
+      lastSSEActivityAt = 0;
+    }
+
+    function isSSEStale(maxAgeMs = 35000) {
+      if (!sseController) return true;
+      if (!lastSSEActivityAt) return false;
+      return (Date.now() - lastSSEActivityAt) >= maxAgeMs;
+    }
+
+    function reconnectSSEIfStale(maxAgeMs = 35000) {
+      if (!ctx.getToken()) return false;
+      if (!sseController) {
+        startSSE();
+        return true;
+      }
+      if (!isSSEStale(maxAgeMs)) return false;
+      stopSSE();
+      startSSE();
+      return true;
     }
 
     function startSSE() {
@@ -149,6 +169,7 @@
           if (!response.ok || !response.body) throw new Error('SSE unavailable');
           const reconnected = sseBackoff > initialBackoff;
           sseBackoff = initialBackoff;
+          lastSSEActivityAt = Date.now();
           ctx.setOnline(true);
           ctx.onRenderControls();
           ctx.onSSEConnected(reconnected);
@@ -158,6 +179,7 @@
           while (!sseStopped && ctx.getToken() === sessionToken) {
             const { value, done } = await reader.read();
             if (done || controller.signal.aborted || ctx.getToken() !== sessionToken) break;
+            lastSSEActivityAt = Date.now();
             resetIdleTimer();
             parser.feed(decoder.decode(value, { stream: true }));
           }
@@ -204,7 +226,7 @@
           credentials: 'same-origin', redirect: 'error', referrerPolicy: 'no-referrer',
           signal: abort.signal
         });
-        if (response.ok && path === 'site/backup-export' && payload.download) {
+        if (response.ok && (path === 'site/backup-export' || path === 'site/backup-download') && payload.download) {
           result = await response.blob();
         } else {
           result = await response.json();
@@ -250,7 +272,10 @@
       api,
       startSSE,
       stopSSE,
-      isSSEActive: () => Boolean(sseController)
+      isSSEActive: () => Boolean(sseController),
+      isSSEStale,
+      reconnectSSEIfStale,
+      getLastSSEActivityAt: () => lastSSEActivityAt
     };
   }
 

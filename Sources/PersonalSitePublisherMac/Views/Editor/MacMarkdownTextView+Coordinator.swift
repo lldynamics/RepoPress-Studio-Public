@@ -28,6 +28,29 @@ extension MacMarkdownTextView {
       cachedSourceLineIndex = index
       return index
     }
+
+    // Reading the UTF-8 view in bulk avoids the per-scalar conversion of
+    // makeContiguousUTF8() on TextKit-backed strings. Keep native values shared.
+    static func nativeEditorSnapshot(_ text: String) -> String {
+      text.isContiguousUTF8 ? text : String(decoding: text.utf8, as: UTF8.self)
+    }
+
+    func acceptBodyEdit(_ body: String, replacing documentRange: NSRange, isComposing: Bool) {
+      // Share one native snapshot with the live buffer and its observers.
+      // Returning to the original text would otherwise make each equality
+      // check walk the entire bridged TextKit string scalar by scalar.
+      let body = isComposing ? body : Self.nativeEditorSnapshot(body)
+      let range = NSRange(
+        location: documentRange.location - bodyUTF16Offset,
+        length: documentRange.length
+      )
+      // Never build the index just for typing. Marked text can have multiple
+      // should-change callbacks for a single replacement, so rebuild lazily.
+      let index = isComposing ? nil : cachedSourceLineIndex?.applying(range, in: body)
+      bodyMarkdown = body
+      cachedSourceLineIndex = index
+    }
+
     var representedText: String
     var documentEnvelope: MarkdownDocumentEnvelope
     var onStatisticsChanged: ((MarkdownEditorStatistics) -> Void)?
@@ -48,6 +71,9 @@ extension MacMarkdownTextView {
     var inlineAttachmentDrawingApplicationTask: Task<Void, Never>?
     var inlineAttachmentDrawingApplicationGeneration: UInt64 = 0
     var syntaxParsedSnapshotCache: MarkdownSyntaxHighlightSnapshot?
+    // A lexical preview advances the displayed revision, but accumulated edits
+    // still refer to the snapshot that was synchronized with the syntax tree.
+    var syntaxPreviewBase: MarkdownSyntaxHighlightSnapshot?
     var syntaxParsedRunIndex: MarkdownSyntaxHighlightRunIndex?
     var syntaxPaintedDocumentRevision: UInt64?
     var paintedSyntaxViewportRange: NSRange?
@@ -78,6 +104,9 @@ extension MacMarkdownTextView {
     var pendingTextEdit: MarkdownTextEdit?
     var pendingTextEditRequiresInference = false
     var isApplyingRepresentedText = false
+    // The native view owns provisional IME text. Keep one stable base through
+    // replacements so the final candidate can be staged as a single edit.
+    var compositionBaseBody: String?
     var lastCommittedText: String
     var lastCommittedSelectedRange: NSRange
     var lastCommittedIsFrontMatterSelection: Bool

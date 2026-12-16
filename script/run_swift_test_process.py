@@ -1423,6 +1423,11 @@ def run_all(root: Path, *, continue_on_failure: bool = False) -> int:
     ]
     print("swift test shards: reading the complete test inventory" if collect_coverage
           else "swift test shards: building and reading the complete test inventory")
+    list_environment = (
+        {**child_environment, "LLVM_PROFILE_FILE": os.devnull}
+        if collect_coverage
+        else child_environment
+    )
     list_process = run_child(
         list_command,
         cwd=root,
@@ -1430,7 +1435,7 @@ def run_all(root: Path, *, continue_on_failure: bool = False) -> int:
         timeout_seconds=list_timeout,
         sample_path=output_directory / "build-list.sample.txt",
         echo_stdout=False,
-        environment=child_environment,
+        environment=list_environment,
     )
     result["inventoryCommand"] = list_command
     result["inventoryDurationSeconds"] = round(list_process.duration_seconds, 3)

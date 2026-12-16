@@ -232,7 +232,7 @@ extension WorkspaceAccessibilityUITests {
     )
     let secondWindow = application.windows.matching(identifier: secondWindowIdentifier).firstMatch
     XCTAssertTrue(secondWindow.waitForExistence(timeout: 10))
-    secondWindow.click()
+    activateWindow(secondWindow)
     select("workspace-sidebar-writing", revealing: "writing-draft-list", in: secondWindow)
     let secondArticle = writingDraftRow(title: "私密客户复盘草稿", in: secondWindow)
     XCTAssertTrue(secondArticle.waitForExistence(timeout: 10))
@@ -252,10 +252,7 @@ extension WorkspaceAccessibilityUITests {
       "The first window must keep its article after the second window changes selection."
     )
 
-    // Capture fixtures use identical window frames. A coordinate click on the
-    // first window would hit the frontmost second window instead. With exactly
-    // two windows, the system's cycle-window command raises the first one.
-    application.typeKey("`", modifierFlags: [.command])
+    activateWindow(firstWindow)
     select("workspace-sidebar-sync", revealing: "repository-workspace", in: firstWindow)
     let preparePublish = firstWindow.descendants(matching: .any)
       .matching(identifier: "workspace-prepare-publish")
@@ -369,25 +366,6 @@ extension WorkspaceAccessibilityUITests {
       XCTAssertTrue(done.waitForExistence(timeout: 5))
       done.click()
       assertDisappears(completion)
-    }
-
-    func activateWindow(_ window: XCUIElement) {
-      application.activate()
-      if application.windows.firstMatch.identifier != window.identifier {
-        let windowTitle = window.title
-        XCTAssertFalse(windowTitle.isEmpty)
-        application.menuBars.menuBarItems["窗口"].click()
-        let menuItem = application.menuItems[windowTitle]
-        XCTAssertTrue(menuItem.waitForExistence(timeout: 5), windowTitle)
-        menuItem.click()
-      }
-      let frontmost = XCTNSPredicateExpectation(
-        predicate: NSPredicate { _, _ in
-          self.application.windows.firstMatch.identifier == window.identifier
-        }, object: application)
-      XCTAssertEqual(
-        XCTWaiter.wait(for: [frontmost], timeout: 5), .completed,
-        "The intended workbench, including its import sheet, must be frontmost.")
     }
 
     let firstWindowID = application.windows.firstMatch.identifier
@@ -852,9 +830,13 @@ extension WorkspaceAccessibilityUITests {
     XCTAssertTrue(scopeDescription.waitForExistence(timeout: 5), scopedSummary.debugDescription)
     let scopedFiles = element(identifier: "publish-worktree-file-list-details")
     XCTAssertTrue(scopedFiles.waitForExistence(timeout: 10))
-    clickScrollableControl(
-      scopedFiles, in: scopedConfirmation.descendants(matching: .scrollView).firstMatch,
-      disclosureLeadingInset: 26)
+    let filesViewport = scopedConfirmation.descendants(matching: .scrollView).firstMatch
+    clickScrollableControl(scopedFiles, in: filesViewport, disclosureLeadingInset: 26)
+    let fileReview = element(identifier: "publish-worktree-file-review")
+    if !fileReview.waitForExistence(timeout: 2), String(describing: scopedFiles.value ?? "") == "0" {
+      // With a smaller control size the native chevron sits closer to the edge.
+      clickScrollableControl(scopedFiles, in: filesViewport)
+    }
     if String(describing: scopedFiles.value ?? "") != "1" {
       let screenshot = XCTAttachment(screenshot: application.screenshot())
       screenshot.name = "publish-files-disclosure-not-expanded"
@@ -866,7 +848,6 @@ extension WorkspaceAccessibilityUITests {
       add(hierarchy)
     }
     XCTAssertEqual(String(describing: scopedFiles.value ?? ""), "1")
-    let fileReview = element(identifier: "publish-worktree-file-review")
     XCTAssertTrue(fileReview.waitForExistence(timeout: 10))
     let articlePath = fileReview.descendants(matching: .any).matching(
       NSPredicate(
@@ -976,8 +957,23 @@ extension WorkspaceAccessibilityUITests {
       NSPredicate(format: "value == %@ OR label == %@", expectedTitle, expectedTitle)
     ).firstMatch
     XCTAssertTrue(title.waitForExistence(timeout: 5), expectedTitle)
-    attachWindowScreenshot(named: "\(name)-confirmation")
     let confirm = element(identifier: "publish-worktree-confirm")
+    let reminder = element(identifier: "publish-worktree-safety-acknowledgement")
+    if name == "publish-this" {
+      // The demo article is future dated. Acknowledgement is mandatory even
+      // when the only destination is the test-owned local repository.
+      XCTAssertTrue(reminder.waitForExistence(timeout: 5))
+      assertUniqueIdentifier("publish-worktree-attention")
+    }
+    if reminder.exists {
+      assertUniqueIdentifier("publish-worktree-safety-acknowledgement")
+      XCTAssertFalse(confirm.isEnabled)
+      XCTAssertEqual(String(describing: reminder.value ?? ""), "0")
+      clickScrollableControl(
+        reminder, in: confirmation.descendants(matching: .scrollView).firstMatch)
+      XCTAssertEqual(String(describing: reminder.value ?? ""), "1")
+    }
+    attachWindowScreenshot(named: "\(name)-confirmation")
     XCTAssertTrue(confirm.isEnabled)
     confirm.click()
     let outcome = element(identifier: "publish-outcome")
@@ -1139,7 +1135,7 @@ extension WorkspaceAccessibilityUITests {
     XCTAssertEqual(optionalToggle.value as? String, "已收起")
     XCTAssertFalse(element(identifier: "publish-drawer-optional-improvements-items").exists)
     for expectedValue in ["已展开", "已收起"] {
-      optionalToggle.click()
+      clickVisibleDrawerControl(optionalToggle)
       XCTAssertEqual(
         XCTWaiter.wait(
           for: [
@@ -1186,7 +1182,7 @@ extension WorkspaceAccessibilityUITests {
       element(identifier: "workspace-inspector-toggle").click()
     }
     XCTAssertTrue(tabs.waitForExistence(timeout: 5))
-    tabs.radioButtons["信息"].click()
+    selectInspectorTab("信息", in: tabs)
     let inspector = element(identifier: "article-inspector")
     XCTAssertTrue(inspector.waitForExistence(timeout: 5))
     let advanced = element(identifier: "article-metadata-advanced")
@@ -1235,40 +1231,17 @@ extension WorkspaceAccessibilityUITests {
         XCTFail("File was unavailable during menu stress iteration \(iteration).")
         return
       }
-      fileMenuItem.click()
-      let fileMenu = fileMenuItem.menus.firstMatch
-      guard fileMenu.waitForExistence(timeout: 5) else {
-        XCTFail("File did not open during menu stress iteration \(iteration).")
-        return
-      }
-      guard
-        let siteRepositoryItem = waitForHittableElement(
-          timeout: 5,
-          query: {
-            application.menuItems.matching(identifier: "Site Repository")
-          })
-      else {
-        XCTFail("Site Repository was unavailable during menu stress iteration \(iteration).")
-        return
-      }
-      siteRepositoryItem.click()
-
-      let siteRepositoryMenu = siteRepositoryItem.menus.firstMatch
-      guard siteRepositoryMenu.waitForExistence(timeout: 5) else {
-        XCTFail("Site Repository did not open during iteration \(iteration).")
-        return
-      }
-      guard
-        let copyCommand = waitForHittableElement(
-          timeout: 5,
-          query: {
-            application.menuItems.matching(identifier: "Copy Suggested Sync Commands")
-          })
-      else {
-        XCTFail("Copy Suggested Sync Commands was unavailable during iteration \(iteration).")
-        return
-      }
-      copyCommand.click()
+      // XCUIElement.click on the leaf opens the complete native menu path.
+      // Opening the parent separately can toggle it closed during traversal.
+      let repository = fileMenuItem.menuItems["Site Repository"].firstMatch
+      XCTAssertTrue(repository.waitForExistence(timeout: 5))
+      clickMenuCommand("Choose Site Repository…", in: repository)
+      let panel = application.sheets.firstMatch
+      XCTAssertTrue(
+        panel.waitForExistence(timeout: 5), "Missing repository picker in iteration \(iteration).")
+      application.typeKey(.escape, modifierFlags: [])
+      assertDisappears(panel)
+      XCTAssertTrue(element(identifier: "repository-workspace").waitForExistence(timeout: 5))
       XCTAssertNotEqual(
         application.state,
         .notRunning,
@@ -1297,28 +1270,7 @@ extension WorkspaceAccessibilityUITests {
         XCTFail("Window was unavailable during recovery iteration \(iteration).")
         return
       }
-      windowMenuItem.click()
-      let windowMenu = windowMenuItem.menus.firstMatch
-      guard windowMenu.waitForExistence(timeout: 5) else {
-        XCTFail("Window did not open during recovery iteration \(iteration).")
-        return
-      }
-      guard
-        let reopenItem = waitForHittableElement(
-          timeout: 5,
-          query: {
-            application.menuItems.matching(identifier: "Show RepoPress Studio")
-          })
-      else {
-        XCTFail("Show RepoPress Studio was unavailable during recovery iteration \(iteration).")
-        return
-      }
-      XCTAssertEqual(
-        windowMenu.menuItems.matching(identifier: "Show RepoPress Studio").count,
-        1,
-        "The recovery command must remain unique."
-      )
-      reopenItem.click()
+      clickMenuCommand("Show RepoPress Studio", in: windowMenuItem)
 
       let reopenDeadline = Date().addingTimeInterval(10)
       while !application.windows.firstMatch.isHittable, Date() < reopenDeadline {

@@ -144,7 +144,7 @@ enum ArticleInspectorTab: String, CaseIterable, Identifiable {
 
   var informationTitle: String {
     switch self {
-    case .metadata: String(localized: "元数据")
+    case .metadata: String(localized: "文章信息")
     case .seo: String(localized: "SEO 与分享")
     case .images: String(localized: "封面与图片")
     case .knowledge: String(localized: "相关资料")

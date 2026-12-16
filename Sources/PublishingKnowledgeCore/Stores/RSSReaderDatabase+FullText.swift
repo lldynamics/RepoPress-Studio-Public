@@ -14,6 +14,64 @@ extension RSSReaderDatabase {
     try withLock { try fullTextRecordUnlocked(articleID: articleID) }
   }
 
+  // SQLite article IDs use binary equality. Keep canonically equivalent IDs
+  // distinct when associating the unordered query rows with ranked headers.
+  func paletteCachedTexts(articleIDs: [String]) throws -> [Data: (sourceURL: URL?, text: String)] {
+    try paletteRows(
+      articleIDs,
+      select: """
+        SELECT article_id, status, source_url, resolved_url, plain_text
+        FROM rss_article_full_text WHERE article_id IN
+        """
+    ) { statement in
+      let (_, status) = try decodeFullTextIdentity(statement)
+      let source = try decodeOptionalURL(statement, index: 2, field: "source_url")
+      _ = try decodeOptionalURL(statement, index: 3, field: "resolved_url")
+      guard status == .ready else { return nil }
+      return (source, text(statement, 4) ?? "")
+    }
+  }
+
+  func paletteFeedBodies(articleIDs: [String]) throws -> [Data: (
+    content: String, snapshot: String?
+  )] {
+    try paletteRows(
+      articleIDs,
+      select: """
+        SELECT id, feed_id, content_html, web_page_snapshot_html
+        FROM rss_articles WHERE id IN
+        """
+    ) { statement in
+      _ = try requiredUUID(statement, 1, field: "rss_articles.feed_id")
+      return (text(statement, 2) ?? "", text(statement, 3))
+    }
+  }
+
+  private func paletteRows<Value>(
+    _ articleIDs: [String], select: String, decode: (OpaquePointer?) throws -> Value?
+  ) throws -> [Data: Value] {
+    guard !articleIDs.isEmpty else { return [:] }
+    return try withCancellableLock {
+      try withCancellationProgressHandler {
+        let placeholders = Array(repeating: "?", count: articleIDs.count).joined(separator: ",")
+        let statement = try prepareUnlocked(select + " (\(placeholders));")
+        defer { sqlite3_finalize(statement) }
+        for (index, id) in articleIDs.enumerated() {
+          bind(id, at: Int32(index + 1), to: statement)
+        }
+        var rows: [Data: Value] = [:]
+        while sqlite3_step(statement) == SQLITE_ROW {
+          try Task.checkCancellation()
+          if let value = try decode(statement), let id = text(statement, 0) {
+            rows[Data(id.utf8)] = value
+          }
+        }
+        try checkStatementCompletion(statement)
+        return rows
+      }
+    }
+  }
+
   private func fullTextRecordUnlocked(articleID: String) throws -> RSSArticleFullTextRecord? {
     let statement = try prepareUnlocked(
       """
@@ -375,8 +433,9 @@ extension RSSReaderDatabase {
     }
   }
 
-  private func decodeFullTextRecord(_ statement: OpaquePointer?) throws -> RSSArticleFullTextRecord
-  {
+  private func decodeFullTextIdentity(_ statement: OpaquePointer?) throws -> (
+    String, RSSArticleFullTextStatus
+  ) {
     guard let articleID = text(statement, 0), !articleID.isEmpty else {
       throw RSSReaderError.persistence(CoreL10n.text("RSS 全文缓存缺少文章 ID"))
     }
@@ -386,6 +445,12 @@ extension RSSReaderDatabase {
       throw RSSReaderError.persistence(CoreL10n.text("RSS 全文缓存包含未知状态"))
     }
 
+    return (articleID, status)
+  }
+
+  private func decodeFullTextRecord(_ statement: OpaquePointer?) throws -> RSSArticleFullTextRecord
+  {
+    let (articleID, status) = try decodeFullTextIdentity(statement)
     return RSSArticleFullTextRecord(
       articleID: articleID,
       status: status,

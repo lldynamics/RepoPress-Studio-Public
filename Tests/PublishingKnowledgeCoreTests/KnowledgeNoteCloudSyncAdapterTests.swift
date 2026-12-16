@@ -719,6 +719,82 @@ final class KnowledgeNoteCloudSyncAdapterTests: XCTestCase {
     XCTAssertTrue(pending.isEmpty)
   }
 
+  func testOfflineBacklogReusesPendingFingerprintsAndRechecksOnlyEditedNote() async throws {
+    let (root, service, adapter) = try makeAdapter()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try await adapter.savePersistentState(
+      .init(boundAccountID: "offline", initialFetchComplete: true))
+    var ids = Set<UUID>()
+    for index in 0..<50 {
+      let attachment = KnowledgeNoteAttachment(
+        fileName: "offline.bin", mimeType: "application/octet-stream",
+        data: Data(repeating: UInt8(index), count: 128 * 1024))
+      let note = try service.createNote(
+        KnowledgeNote(title: "Offline \(index)", markdown: "before", attachments: [attachment]))
+      ids.insert(note.id)
+    }
+    for expectedReads in [50, 0, 0] {
+      let pending = try await adapter.localChangeIDs()
+      let reads = await adapter.lastLocalChangesDiskReadCount
+      XCTAssertEqual(Set(pending), ids)
+      XCTAssertEqual(reads, expectedReads)
+    }
+    let id = try XCTUnwrap(ids.first)
+    var edited = try XCTUnwrap(service.note(documentID: id))
+    edited.markdown = "after"
+    _ = try service.updateNote(edited)
+    let latest = try await adapter.localChangeIDs()
+    let reads = await adapter.lastLocalChangesDiskReadCount
+    XCTAssertEqual(Set(latest), ids)
+    XCTAssertEqual(reads, 1)
+    guard case .upsert(let payload, _, _) = try await adapter.localChange(id: id) else {
+      return XCTFail("A queued edit must still have a current payload.")
+    }
+    XCTAssertEqual(payload.markdown, "after")
+    XCTAssertEqual(payload.attachments.first?.data, edited.attachments.first?.data)
+  }
+
+  func testPendingIDsReuseFingerprintAndDropRestoredTombstone() async throws {
+    let (root, service, adapter) = try makeAdapter()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let note = try service.createNote(KnowledgeNote(title: "Restore", markdown: "Keep"))
+    try await adapter.savePersistentState(
+      .init(boundAccountID: "account", initialFetchComplete: true))
+    for _ in 0..<2 {
+      let ids = try await adapter.localChangeIDs()
+      XCTAssertEqual(ids, [note.id])
+    }
+    let reads = await adapter.lastLocalChangesDiskReadCount
+    XCTAssertEqual(reads, 0)
+    let candidate = try await adapter.localChange(id: note.id)
+    let live = try XCTUnwrap(candidate)
+    await adapter.prepareForSend(live)
+    try await adapter.markSent(id: note.id, revision: live.revision, systemFields: Data([1]))
+    let clean = try await adapter.localChange(id: note.id)
+    XCTAssertNil(clean)
+    try await adapter.performLocalDeletion(ids: [note.id]) {
+      try await service.moveToRecycleBinAsync(documentIDs: [note.id])
+    }
+    let pending = try await adapter.localChangeIDs()
+    XCTAssertEqual(pending, [note.id])
+    guard case .tombstone = try await adapter.localChange(id: note.id) else {
+      return XCTFail("Expected a deletion before restore")
+    }
+    try await service.restoreFromRecycleBinAsync(documentIDs: [note.id])
+    let stale = try await adapter.localChange(id: note.id)
+    XCTAssertNil(stale)
+    try await adapter.performLocalDeletion(ids: [note.id]) {
+      try await service.moveToRecycleBinAsync(documentIDs: [note.id])
+    }
+    try await adapter.restoreLocalDocuments(ids: [note.id], deletedAt: [:])
+    let restored = try await adapter.localChange(id: note.id)
+    XCTAssertNil(restored)
+    _ = try await adapter.localChangeIDs()
+    if case .tombstone = try await adapter.localChange(id: note.id) {
+      XCTFail("Restored note must not be deleted")
+    }
+  }
+
   func testRemoteTombstoneWaitsUntilLocalRecycleMoveCommits() async throws {
     let (root, service, adapter) = try makeAdapter()
     defer { try? FileManager.default.removeItem(at: root) }

@@ -128,7 +128,7 @@ public struct GeneralDraftReuseSourceSnapshot: Codable, Hashable, Sendable {
 /// The draft fields used by editor metadata projections.  Deliberately
 /// excludes the body, derived word count and the content-write timestamp so an
 /// autosave cannot invalidate those projections.
-public struct ArticleDraftMetadataProjection: Equatable, Hashable, Sendable {
+public struct ArticleDraftMetadataProjection: Encodable, Equatable, Hashable, Sendable {
   public let importedFrontMatterDigest: String?
   public let customFrontMatterPresetFields: [String: String]?
   public let id: UUID

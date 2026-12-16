@@ -1,5 +1,41 @@
 import Foundation
 
+/// Desktop and paired browsers use the same review criteria. Ordinary list
+/// requests do not require a task queue projection or a repository digest.
+public enum DraftReviewFilter: String, CaseIterable {
+  case pendingChanges, attention, checkFailed
+
+  public var requiresTaskQueueState: Bool { self != .pendingChanges }
+  public var requiresRepositoryState: Bool { self != .checkFailed }
+
+  public func matches(
+    _ draft: ArticleDraft, taskState: DraftTaskQueueState?,
+    repositoryState: DraftRepositorySyncState?, hasAdditionalRisk: Bool
+  ) -> Bool {
+    guard !draft.isGeneralDraft else { return false }
+    switch self {
+    case .pendingChanges:
+      return repositoryState == .localOnly || repositoryState == .projectSaved
+        || repositoryState == .localChanged
+    case .attention:
+      return taskState?.hasPreflightErrors == true || taskState?.hasPreflightWarnings == true
+        || taskState?.hasImageIssues == true || repositoryState?.hasSyncProblem == true
+        || draft.status == .failed || hasAdditionalRisk
+    case .checkFailed:
+      return taskState?.hasPreflightErrors == true
+    }
+  }
+}
+
+extension WorkbenchStore {
+  public func hasAdditionalDraftRisk(_ id: UUID) -> Bool {
+    if case .failed = siteDraftFileSaveStates[id] { return true }
+    return cachedPreflightResult(for: id)?.issues.contains {
+      $0.severity == .error || ($0.severity == .warning && !$0.isOptionalOptimization)
+    } == true
+  }
+}
+
 public struct DraftTaskQueueState: Equatable {
   public struct Signature: Equatable {
     public var profileID: UUID

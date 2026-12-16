@@ -143,6 +143,7 @@ extension BrowserWorkbenchSession {
       "id": draft.id.uuidString, "title": draft.title, "body": body,
       "version": version(draft, store: store), "siteDraft": draft.draft, "draft": draft.draft,
       "isLocalDraft": draft.isGeneralDraft, "publicationStage": publication.stage.rawValue,
+      "articleState": draft.articleState.rawValue,
       "summary": draft.summary, "tags": draft.tags, "categories": draft.categories,
       "authors": draft.authors,
       "date": draft.date.ISO8601Format(),

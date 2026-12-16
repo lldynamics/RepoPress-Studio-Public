@@ -112,6 +112,43 @@ class VerifyCloudSignatureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "team-identifier mismatches"):
             cloud.verify_repository_signing_identity(fixture)
 
+    def test_verify_honors_custom_root_signing_identity(self) -> None:
+        custom_root = self.root / "custom-repo"
+        config_dir = custom_root / "Packaging"
+        config_dir.mkdir(parents=True)
+        (config_dir / "SigningIdentity.xcconfig").write_text(
+            "\n".join(
+                [
+                    "DEVELOPMENT_TEAM = ABCDE12345",
+                    "REPOPRESS_BUNDLE_IDENTIFIER = com.example.CustomApp",
+                    "REPOPRESS_APP_GROUP_IDENTIFIER = ABCDE12345.group.com.example.CustomApp",
+                    "REPOPRESS_ICLOUD_CONTAINER_IDENTIFIER = iCloud.com.example.CustomApp",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        custom_app = self.root / "CustomApp.app"
+        contents = custom_app / "Contents"
+        contents.mkdir(parents=True)
+        (contents / "Info.plist").write_bytes(
+            plistlib.dumps({"CFBundleIdentifier": "com.example.CustomApp"})
+        )
+        self.rights = {
+            "com.apple.application-identifier": "ABCDE12345.com.example.CustomApp",
+            "com.apple.developer.team-identifier": "ABCDE12345",
+            "com.apple.developer.icloud-container-environment": "Production",
+            "com.apple.developer.aps-environment": "production",
+            "com.apple.developer.icloud-container-identifiers": ["iCloud.com.example.CustomApp"],
+            "com.apple.developer.ubiquity-container-identifiers": ["iCloud.com.example.CustomApp"],
+            "com.apple.developer.icloud-services": ["CloudKit", "CloudDocuments"],
+        }
+        self.profile_data["Entitlements"] = dict(self.rights)
+        with patch.object(cloud, "output", side_effect=self.fake_output):
+            cloud.verify(self.profile, custom_app, "Production", root=custom_root)
+            with self.assertRaisesRegex(ValueError, "application-identifier"):
+                cloud.verify(self.profile, custom_app, "Production", root=cloud.ROOT)
+
 
 if __name__ == "__main__":
     unittest.main()

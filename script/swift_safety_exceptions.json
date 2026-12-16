@@ -283,8 +283,8 @@
     {
       "file": "Sources/PublishingKnowledgeCore/KnowledgePDFOCRService.swift",
       "category": "probeFallback",
-      "contains": "try? request.supportedRecognitionLanguages()",
-      "rationale": "OCR language discovery is advisory; unsupported language metadata causes the caller to use its supported default path."
+      "contains": "try? languages(request)",
+      "rationale": "Only Vision language discovery is optional. If the compatibility revision cannot confirm all preferred languages, keep the system revision. If that lookup also fails, keep its language defaults. Recognition errors still propagate."
     },
     {
       "file": "Sources/PublishingWorkbenchCore/Services/LocalContentImportIndexStore.swift",

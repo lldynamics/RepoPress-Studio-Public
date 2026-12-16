@@ -11,8 +11,38 @@ extension MarkdownCodeRangeScanner {
       [(inline) (pipe_table_cell)] @inline
       """.utf8))
 
-  /// Returns absolute UTF-16 ranges for code examples excluded from link audits.
+  /// Comments are not editable links. A comment marker in a code sample must
+  /// not hide the rest of the article, even when the sample has no closing tag.
   public static func literalRangesForLinkAudit(in markdown: String) -> [NSRange] {
+    let code = linkAuditCodeRanges(in: markdown)
+    guard markdown.contains("<!--") else { return code }
+    let source = markdown as NSString
+    let ordered = code.sorted { $0.location < $1.location }
+    var index = 0
+    var start = 0
+    var ranges = code
+    func next(_ token: String) -> NSRange {
+      source.range(
+        of: token, options: .literal, range: NSRange(location: start, length: source.length - start)
+      )
+    }
+    while start < source.length {
+      let opening = next("<!--")
+      guard opening.location != NSNotFound else { break }
+      while index < ordered.count && NSMaxRange(ordered[index]) <= opening.location { index += 1 }
+      if index < ordered.count, ordered[index].location <= opening.location {
+        start = NSMaxRange(ordered[index])
+        continue
+      }
+      start = NSMaxRange(opening)
+      let closing = next("-->")
+      start = closing.location == NSNotFound ? source.length : NSMaxRange(closing)
+      ranges.append(NSRange(location: opening.location, length: start - opening.location))
+    }
+    return ranges
+  }
+
+  private static func linkAuditCodeRanges(in markdown: String) -> [NSRange] {
     let source = markdown as NSString
     func contains(_ marker: String) -> Bool {
       source.range(of: marker, options: .literal).location != NSNotFound

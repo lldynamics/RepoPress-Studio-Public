@@ -17,7 +17,7 @@ final class WorkspaceCommandPaletteArticleSearchTests: XCTestCase {
     search.update(
       query: "命中", scope: .articles, articleScope: .allDrafts,
       activeProfileID: profileID,
-      inputs: [DraftFullTextSearchInput(draft: draft, bodyMarkdown: draft.bodyMarkdown)],
+      drafts: { [draft] },
       masksPrivateContent: false
     )
     await clock.waitForSleepCount(1)
@@ -31,6 +31,38 @@ final class WorkspaceCommandPaletteArticleSearchTests: XCTestCase {
     XCTAssertFalse(search.isSearching)
   }
 
+  func testOnlySettledQueryReadsVisibleUnmaskedLiveBuffers() async {
+    let clock = ManualClock()
+    let profile = UUID()
+    let visible = makeDraft(profileID: profile, title: "公开", body: "旧正文")
+    let other = makeDraft(profileID: UUID(), title: "站外", body: "旧正文")
+    let hidden = ArticleDraft(siteProfileID: profile, title: "私密", visibility: .private)
+    let search = WorkspaceCommandPaletteArticleSearch(clock: clock)
+    var reads: [UUID] = []
+    var snapshots = 0
+    for (index, query) in ["新", "新正文"].enumerated() {
+      search.update(
+        query: query, scope: .articles, articleScope: .currentSite, activeProfileID: profile,
+        drafts: {
+          snapshots += 1
+          return [visible, other, hidden]
+        },
+        liveBody: { draft in
+          reads.append(draft.id)
+          return "新正文"
+        }, masksPrivateContent: true)
+      await clock.waitForSleepCount(index + 1)
+      XCTAssertEqual(snapshots, 0)
+      XCTAssertTrue(reads.isEmpty)
+    }
+    clock.advance(by: DebounceIntervals.commandPaletteArticles)
+    await search.waitUntilIdle()
+    XCTAssertEqual(snapshots, 1)
+    XCTAssertEqual(reads, [visible.id])
+    XCTAssertEqual(search.protectedPrivateDraftCount, 1)
+    XCTAssertEqual(search.snapshot.displayedHits.map(\.draftID), [visible.id])
+  }
+
   func testLiveBufferSearchPreservesUTF16BodyRange() async throws {
     let profileID = UUID()
     let draft = makeDraft(profileID: profileID, title: "实时正文", body: "旧正文")
@@ -42,7 +74,7 @@ final class WorkspaceCommandPaletteArticleSearchTests: XCTestCase {
       scope: .articles,
       articleScope: .allDrafts,
       activeProfileID: profileID,
-      inputs: [DraftFullTextSearchInput(draft: draft, bodyMarkdown: liveBody)],
+      drafts: { [draft] }, liveBody: { _ in liveBody },
       masksPrivateContent: false
     )
     try await waitForCompletion(search)
@@ -68,7 +100,7 @@ final class WorkspaceCommandPaletteArticleSearchTests: XCTestCase {
       scope: .all,
       articleScope: .allDrafts,
       activeProfileID: profileID,
-      inputs: [DraftFullTextSearchInput(draft: draft, bodyMarkdown: draft.bodyMarkdown)],
+      drafts: { [draft] },
       masksPrivateContent: false
     )
     try await waitForCompletion(search)
@@ -85,7 +117,6 @@ final class WorkspaceCommandPaletteArticleSearchTests: XCTestCase {
       visibility: .private,
       bodyMarkdown: "已保存正文"
     )
-    let input = DraftFullTextSearchInput(draft: privateDraft, bodyMarkdown: "实时机密正文")
     let search = makeImmediateSearch()
 
     search.update(
@@ -93,7 +124,7 @@ final class WorkspaceCommandPaletteArticleSearchTests: XCTestCase {
       scope: .articles,
       articleScope: .allDrafts,
       activeProfileID: profileID,
-      inputs: [input],
+      drafts: { [privateDraft] }, liveBody: { _ in "实时机密正文" },
       masksPrivateContent: true
     )
     try await waitForCompletion(search)
@@ -105,12 +136,36 @@ final class WorkspaceCommandPaletteArticleSearchTests: XCTestCase {
       scope: .articles,
       articleScope: .allDrafts,
       activeProfileID: profileID,
-      inputs: [input],
+      drafts: { [privateDraft] }, liveBody: { _ in "实时机密正文" },
       masksPrivateContent: false
     )
     try await waitForCompletion(search)
     XCTAssertEqual(search.snapshot.displayedHits.map(\.draftID), [privateDraft.id])
     XCTAssertEqual(search.protectedPrivateDraftCount, 0)
+  }
+
+  func testScopedFieldSearchAndExclusionUseLiveTextAndRespectPrivateMasking() async throws {
+    let profileID = UUID()
+    let draft = ArticleDraft(
+      siteProfileID: profileID, title: "周记", tags: ["机密"], visibility: .private,
+      bodyMarkdown: "草稿")
+    let live = "🍎 公开 版本"
+    let search = makeImmediateSearch()
+    func run(_ query: String, masked: Bool) async throws -> [DraftFullTextSearchHit] {
+      search.update(
+        query: query, scope: .articles, articleScope: .allDrafts, activeProfileID: profileID,
+        drafts: { [draft] }, liveBody: { _ in live }, masksPrivateContent: masked)
+      try await waitForCompletion(search)
+      return search.snapshot.displayedHits
+    }
+    let matches = try await run("body:\"公开 版本\" -草稿", masked: false)
+    XCTAssertEqual(matches.map(\.sourceRange), [(live as NSString).range(of: "公开 版本")])
+    let hidden = try await run("body:公开", masked: true)
+    XCTAssertTrue(hidden.isEmpty)
+    let titles = try await run("title:周记 -body:公开 -tag:机密", masked: true)
+    XCTAssertEqual(titles.map(\.field), [.title])
+    let excluded = try await run("title:周记 -body:公开", masked: false)
+    XCTAssertTrue(excluded.isEmpty)
   }
 
   func testArticleScopesFilterTheCapturedInputs() async throws {
@@ -124,9 +179,7 @@ final class WorkspaceCommandPaletteArticleSearchTests: XCTestCase {
       title: "通用草稿",
       bodyMarkdown: "范围命中"
     )
-    let inputs = [currentSite, otherSite, generalDraft].map {
-      DraftFullTextSearchInput(draft: $0, bodyMarkdown: $0.bodyMarkdown)
-    }
+    let drafts = [currentSite, otherSite, generalDraft]
     let search = makeImmediateSearch()
 
     let expectedDraftIDs: [(DraftFullTextSearchScope, Set<UUID>)] = [
@@ -141,7 +194,7 @@ final class WorkspaceCommandPaletteArticleSearchTests: XCTestCase {
         scope: .articles,
         articleScope: articleScope,
         activeProfileID: activeProfileID,
-        inputs: inputs,
+        drafts: { drafts },
         masksPrivateContent: false
       )
       try await waitForCompletion(search)
@@ -152,10 +205,7 @@ final class WorkspaceCommandPaletteArticleSearchTests: XCTestCase {
   func testEmptyQueryAndNonArticleScopeDoNotExecuteSearch() async throws {
     let recorder = SearchRecorder()
     let profileID = UUID()
-    let input = DraftFullTextSearchInput(
-      draft: makeDraft(profileID: profileID, title: "文章", body: "正文"),
-      bodyMarkdown: "正文"
-    )
+    let draft = makeDraft(profileID: profileID, title: "文章", body: "正文")
     let search = WorkspaceCommandPaletteArticleSearch(
       search: { query, _, _ in
         await recorder.record(query)
@@ -166,11 +216,11 @@ final class WorkspaceCommandPaletteArticleSearchTests: XCTestCase {
 
     search.update(
       query: "   ", scope: .all, articleScope: .allDrafts, activeProfileID: profileID,
-      inputs: [input], masksPrivateContent: false
+      drafts: { [draft] }, masksPrivateContent: false
     )
     search.update(
       query: "正文", scope: .resources, articleScope: .allDrafts, activeProfileID: profileID,
-      inputs: [input], masksPrivateContent: false
+      drafts: { [draft] }, masksPrivateContent: false
     )
     let queries = await recorder.queries
     XCTAssertEqual(queries, [])
@@ -185,9 +235,7 @@ final class WorkspaceCommandPaletteArticleSearchTests: XCTestCase {
     let oldHit = makeHit(title: "旧结果")
     let current = makeDraft(profileID: profileID, title: "当前", body: "新结果")
     let other = makeDraft(profileID: otherProfileID, title: "其他", body: "新结果")
-    let inputs = [current, other].map {
-      DraftFullTextSearchInput(draft: $0, bodyMarkdown: $0.bodyMarkdown)
-    }
+    let drafts = [current, other]
     let search = WorkspaceCommandPaletteArticleSearch(
       search: { query, drafts, limit in
         if query == "旧查询" {
@@ -202,12 +250,12 @@ final class WorkspaceCommandPaletteArticleSearchTests: XCTestCase {
     let oldTask = try XCTUnwrap(
       search.update(
         query: "旧查询", scope: .articles, articleScope: .allDrafts, activeProfileID: profileID,
-        inputs: inputs, masksPrivateContent: false
+        drafts: { drafts }, masksPrivateContent: false
       ))
     try await waitForGate(gate)
     search.update(
       query: "新结果", scope: .articles, articleScope: .currentSite, activeProfileID: profileID,
-      inputs: inputs, masksPrivateContent: false
+      drafts: { drafts }, masksPrivateContent: false
     )
     try await waitForCompletion(search)
     XCTAssertEqual(search.snapshot.displayedHits.map(\.draftID), [current.id])
@@ -221,10 +269,7 @@ final class WorkspaceCommandPaletteArticleSearchTests: XCTestCase {
     let profileID = UUID()
     let gate = SearchGate()
     let oldHit = makeHit(title: "取消前结果")
-    let input = DraftFullTextSearchInput(
-      draft: makeDraft(profileID: profileID, title: "文章", body: "正文"),
-      bodyMarkdown: "正文"
-    )
+    let draft = makeDraft(profileID: profileID, title: "文章", body: "正文")
     let search = WorkspaceCommandPaletteArticleSearch(
       search: { _, _, _ in
         await gate.wait()
@@ -236,7 +281,7 @@ final class WorkspaceCommandPaletteArticleSearchTests: XCTestCase {
     let oldTask = try XCTUnwrap(
       search.update(
         query: "正文", scope: .articles, articleScope: .allDrafts, activeProfileID: profileID,
-        inputs: [input], masksPrivateContent: false
+        drafts: { [draft] }, masksPrivateContent: false
       ))
     try await waitForGate(gate)
     search.cancel()

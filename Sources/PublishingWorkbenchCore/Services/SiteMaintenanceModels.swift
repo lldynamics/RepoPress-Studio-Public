@@ -70,6 +70,66 @@ struct SiteRelationScanResult: Sendable {
   var metrics: SiteRelationScanMetrics
 }
 
+public enum SiteLinkSyntaxKind: String, Hashable, Sendable {
+  case markdown
+  case referenceDefinition
+  case wiki
+  case autolink
+  case bareURL
+  case htmlAnchor
+}
+
+public enum SiteLinkResolution: String, Hashable, Sendable {
+  case validInternal
+  case brokenInternal
+  case ambiguousInternal
+  case pendingSlugRedirect
+  case external
+  case sameDocument
+  case ignored
+}
+
+/// One link token with the exact UTF-16 target range needed for a safe,
+/// token-aware replacement. The range covers only the path/URL, not its label,
+/// query or fragment.
+public struct SiteLinkReference: Identifiable, Hashable, Sendable {
+  public var id: String {
+    "\(sourceDraftID.uuidString):\(targetUTF16Range.location):\(targetUTF16Range.length)"
+  }
+
+  public var sourceDraftID: UUID
+  public var sourceTitle: String
+  public var anchorText: String
+  public var target: String
+  public var syntax: SiteLinkSyntaxKind
+  public var targetUTF16Range: NSRange
+  public var normalizedTarget: String?
+  public var resolvedDraftID: UUID?
+  public var resolution: SiteLinkResolution
+
+  public init(
+    sourceDraftID: UUID,
+    sourceTitle: String,
+    anchorText: String,
+    target: String,
+    syntax: SiteLinkSyntaxKind,
+    targetUTF16Range: NSRange,
+    normalizedTarget: String? = nil,
+    resolvedDraftID: UUID? = nil,
+    resolution: SiteLinkResolution
+  ) {
+    self.sourceDraftID = sourceDraftID
+    self.sourceTitle = sourceTitle
+    self.anchorText = anchorText
+    self.target = target
+    self.syntax = syntax
+    self.targetUTF16Range = targetUTF16Range
+    self.normalizedTarget = normalizedTarget
+    self.resolvedDraftID = resolvedDraftID
+    self.resolution = resolution
+  }
+}
+
 public enum SiteLinkAuditSeverity: String, Hashable, Sendable {
   case info
   case warning

@@ -61,7 +61,6 @@ struct WorkspaceTaskSEOSection: View {
   @State private var showsSocialPreview = true
   @State private var showsSiteSEODefaults = false
   @State private var selectedSocialSubtab: SocialPreviewSubtab = .cards
-  @State private var showsRelatedArticles = false
   @State private var showsFrontMatter = false
 
   init(draft: ArticleDraft, store: WorkbenchStore) {
@@ -211,7 +210,6 @@ struct WorkspaceTaskSEOSection: View {
         WorkspaceTaskSEOPreferenceControls(draft: draft, presentation: presentation, store: store)
       }
 
-      relatedArticleSuggestionSection
       InspectorFrontMatterPreviewSection(
         frontMatterPreview: report.frontMatterPreview,
         isExpanded: $showsFrontMatter
@@ -266,65 +264,6 @@ struct WorkspaceTaskSEOSection: View {
     #else
       false
     #endif
-  }
-
-  @ViewBuilder
-  private var relatedArticleSuggestionSection: some View {
-    let suggestions = presentation?.relatedArticleSuggestions ?? []
-    if !suggestions.isEmpty {
-      InspectorDisclosureSection(
-        "关联文章",
-        detail: "\(suggestions.count) 项建议",
-        isExpanded: $showsRelatedArticles
-      ) {
-        VStack(alignment: .leading, spacing: 9) {
-          ForEach(suggestions) { suggestion in
-            VStack(alignment: .leading, spacing: 6) {
-              HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: "point.3.connected.trianglepath.dotted")
-                  .foregroundStyle(.workbenchSecondary)
-                  .frame(width: 16)
-                VStack(alignment: .leading, spacing: 2) {
-                  Text(suggestion.targetTitle)
-                    .font(.workbenchMetadata.weight(.semibold))
-                    .workbenchTruncatedTitle(suggestion.targetTitle)
-                  Text(suggestion.targetPath)
-                    .font(.workbenchMetadata.monospaced())
-                    .foregroundStyle(.workbenchSecondary)
-                    .workbenchTruncatedIdentity(suggestion.targetPath)
-                }
-                Spacer(minLength: 0)
-              }
-
-              Text(suggestion.reason)
-                .font(.workbenchMetadata)
-                .foregroundStyle(.workbenchSecondary)
-                .lineLimit(2)
-
-              if !suggestion.sharedLabels.isEmpty {
-                Text(suggestion.sharedLabels.joined(separator: "、"))
-                  .font(.workbenchMetadata)
-                  .foregroundStyle(.workbenchSecondary)
-                  .lineLimit(1)
-              }
-
-              HStack {
-                Button {
-                  store.selectDraft(suggestion.targetDraftID)
-                } label: {
-                  Label("打开目标", systemImage: "arrow.forward.circle")
-                }
-              }
-              .controlSize(.small)
-            }
-            .padding(WorkbenchSpacing.control)
-            .background(
-              WorkbenchBackgroundStyle.card,
-              in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
-          }
-        }
-      }
-    }
   }
 
   private func socialPreviewDetail(_ snapshot: SEOSocialPreviewSnapshot?) -> String {

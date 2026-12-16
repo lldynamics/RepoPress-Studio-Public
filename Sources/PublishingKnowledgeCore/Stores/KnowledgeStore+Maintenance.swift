@@ -101,6 +101,23 @@ extension KnowledgeStore {
     }
   }
 
+  public func missingPDFPages(documentID: UUID, revisionID: UUID) async throws -> [Int] {
+    try await performKnowledgeLibraryIO { [service] in
+      try service.missingPDFPages(documentID: documentID, revisionID: revisionID)
+    }
+  }
+
+  public func previewPDFPageRepair(
+    documentID: UUID, revisionID: UUID, pages: Set<Int>,
+    progress: @escaping @Sendable (KnowledgeImportProgress) -> Void
+  ) async throws -> KnowledgePDFRepairPreview {
+    let execution = KnowledgeImportExecution(progress: progress)
+    return try await performKnowledgeLibraryIO(priority: .background) { [service] in
+      try service.pdfRepairPreview(
+        documentID: documentID, revisionID: revisionID, pages: pages, execution: execution)
+    }
+  }
+
   public func localContentRepairPreviews(
     documentIDs: Set<UUID>? = nil,
     includingCurrentParserVersion: Bool = false

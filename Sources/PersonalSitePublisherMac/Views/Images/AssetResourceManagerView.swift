@@ -1046,11 +1046,10 @@ struct AssetResourceManagerView: View {
       }
       do {
         let makeService = serviceFactory
-        let result = try await Task.detached(priority: .utility) {
-          try makeService().optimizeAssets(profile: profile, items: items)
+        let (result, origBytes) = try await Task.detached(priority: .utility) {
+          let result = try makeService().optimizeAssets(profile: profile, items: items)
+          return (result, result.originalOptimizedBytes(in: items))
         }.value
-        let origBytes = items.filter { result.optimizedPaths.contains($0.repositoryPath) }
-          .reduce(0) { $0 + $1.byteSize }
         let outcome = AssetResourceManagerPresentation.compressionOutcome(
           optimizedCount: result.optimizedPaths.count, originalOptimizedBytes: origBytes,
           savedBytes: result.savedBytes, skippedCount: result.skippedPaths.count,

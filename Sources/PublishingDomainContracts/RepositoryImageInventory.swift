@@ -102,3 +102,32 @@ public struct RepositoryImageAssetLocation: Hashable, Sendable {
     self.byteSize = byteSize
   }
 }
+
+/// Read-only results for the visible portion of an image inventory.
+package struct RepositoryImageDuplicateReport: Sendable {
+  package struct Group: Identifiable, Sendable {
+    package let id: String
+    package let files: [RepositoryImageAsset]
+    package let extraBytes: Int64
+    package let fingerprint: Data
+
+    package init(first: RepositoryImageAsset, others: [RepositoryImageAsset], fingerprint: Data) {
+      self.id = first.repositoryPath
+      self.files = [first] + others
+      self.extraBytes = first.byteSize * Int64(others.count)
+      self.fingerprint = fingerprint
+    }
+  }
+
+  package let groups: [Group]
+  package let skippedCount: Int
+  package let wasTruncated: Bool
+  package var isIncomplete: Bool { wasTruncated || skippedCount > 0 }
+  package var extraBytes: Int64 { groups.reduce(0) { $0 + $1.extraBytes } }
+
+  package init(groups: [Group], skippedCount: Int, wasTruncated: Bool) {
+    self.groups = groups
+    self.skippedCount = skippedCount
+    self.wasTruncated = wasTruncated
+  }
+}

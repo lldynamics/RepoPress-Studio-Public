@@ -16,15 +16,18 @@ public struct PublishActionFeedback: Hashable, Sendable {
   public let message: String
   public let status: PublishActionMessageStatus
   public let source: PublishActionFeedbackSource
+  public let diagnosis: PublishFailureDiagnosis?
 
   public init(
     message: String,
     status: PublishActionMessageStatus,
-    source: PublishActionFeedbackSource = .general
+    source: PublishActionFeedbackSource = .general,
+    diagnosis: PublishFailureDiagnosis? = nil
   ) {
     self.message = message
     self.status = status
     self.source = source
+    self.diagnosis = status == .warning || status == .failure ? diagnosis : nil
   }
 }
 
@@ -212,7 +215,7 @@ public final class PublishingStore: ObservableObject {
   /// existing `willChange` subject remains for broad editor facades that use
   /// its historical pre-mutation timing; this subject is the narrow, live
   /// projection boundary and is emitted even when those observers are muted.
-  let draftBodyEditorBufferDidChange: PassthroughSubject<UUID, Never>
+  let draftBodyEditorBufferDidChange: AnyPublisher<UUID, Never>
   @Published public internal(set) var automaticallyRefreshPreflightOnEdit: Bool
   @Published public internal(set) var lastSaveStatus: String
   public internal(set) var publishActionMessage: String? {
@@ -341,15 +344,24 @@ public final class PublishingStore: ObservableObject {
     )
     self.profiles = profiles
     self.activeProfileID = activeProfileID
-    let profilesByID = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
-    let normalizedDrafts = drafts.map { draft in
-      var normalized = draft
-      if normalized.isGeneralDraft {
-        normalized.detachFromRepository()
-      } else if let profile = profilesByID[normalized.siteProfileID] {
-        normalized.normalizeRepositoryBinding(for: profile)
+    let repositories = Dictionary(
+      profiles.map { ($0.id, ($0, DraftRepositoryIdentity(profile: $0))) },
+      uniquingKeysWith: { first, _ in first })
+    var normalizedDrafts = drafts
+    for index in drafts.indices {
+      let draft = drafts[index]
+      // Unbound drafts have no repository state to repair. Preserve the
+      // snapshot's array storage when every draft already satisfies this.
+      guard
+        draft.repositoryPath != nil || draft.repositoryBinding != nil
+          || draft.repositorySHA != nil || draft.repositoryImportFingerprint != nil
+          || draft.preservesZolaLeafBundlePath != nil
+      else { continue }
+      if draft.isGeneralDraft {
+        normalizedDrafts[index].detachFromRepository()
+      } else if let (profile, identity) = repositories[draft.siteProfileID] {
+        normalizedDrafts[index].normalizeBinding(for: profile, identity: identity)
       }
-      return normalized
     }
     self.documents = DocumentStore(
       drafts: normalizedDrafts,
@@ -416,18 +428,20 @@ public final class PublishingStore: ObservableObject {
   func setPublishActionMessage(
     _ message: String?,
     status: PublishActionMessageStatus,
-    source: PublishActionFeedbackSource = .general
+    source: PublishActionFeedbackSource = .general,
+    diagnosis: PublishFailureDiagnosis? = nil
   ) {
     publishActionFeedback = message.map {
-      PublishActionFeedback(message: $0, status: status, source: source)
+      PublishActionFeedback(message: $0, status: status, source: source, diagnosis: diagnosis)
     }
   }
 
   func setPublishingActionMessage(
     _ message: String?,
-    status: PublishActionMessageStatus
+    status: PublishActionMessageStatus,
+    diagnosis: PublishFailureDiagnosis? = nil
   ) {
-    setPublishActionMessage(message, status: status, source: .publishing)
+    setPublishActionMessage(message, status: status, source: .publishing, diagnosis: diagnosis)
   }
 
   public var publishDrawerFeedback: PublishActionFeedback? {

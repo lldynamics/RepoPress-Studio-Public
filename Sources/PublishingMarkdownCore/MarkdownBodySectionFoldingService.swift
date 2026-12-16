@@ -29,31 +29,32 @@ public struct MarkdownFoldableSection: Equatable, Sendable {
 }
 
 public enum MarkdownBodySectionFoldingService {
-  private struct RawHeading {
-    let lineStart: Int
+  package struct HeadingLine {
+    package let lineStart: Int
+    package let level: Int
     let contentsEnd: Int
     let lineEnd: Int
-    let level: Int
-    let title: String
     let lineNumber: Int
+    var sectionEnd = 0
+    var foldedLineCount = 0
+
+    package var canFoldBody: Bool { sectionEnd > lineEnd }
   }
 
-  /// Identifies ATX heading sections (`H1...H6`) outside fenced code blocks
-  /// whose body span (`NSMaxRange(headingLineFullRange)..<sectionEnd`) aligns
-  /// cleanly on paragraph boundaries and contains at least one body character.
-  public static func foldableSections(in markdown: String) -> [MarkdownFoldableSection] {
-    let source = markdown as NSString
-    let totalLength = source.length
-    guard totalLength > 0 else { return [] }
-
-    let codeBlockRanges = MarkdownCodeRangeScanner.scan(markdown).blockRanges
-    var rawHeadings: [RawHeading] = []
-    var lineStarts: [Int] = []
-    var cursor = 0
+  /// Retain even empty or bodyless H1...H6 lines. They bound folds and can
+  /// prevent changing a subtree's level without appearing in the H1...H3 outline.
+  package static func headingLines(
+    in source: NSString, range: NSRange, codeBlockRanges: [NSRange]? = nil
+  ) -> [HeadingLine] {
+    guard range.length > 0 else { return [] }
+    let codeBlockRanges = codeBlockRanges ?? MarkdownCodeRangeScanner.blockRanges(in: source)
+    var headings: [HeadingLine] = []
+    var cursor = range.location
+    let end = NSMaxRange(range)
     var lineIndex = 0
     var codeIndex = 0
 
-    while cursor < totalLength {
+    while cursor < end {
       var lineStart = 0
       var lineEnd = 0
       var contentsEnd = 0
@@ -63,7 +64,6 @@ public enum MarkdownBodySectionFoldingService {
         contentsEnd: &contentsEnd,
         for: NSRange(location: cursor, length: 0)
       )
-      lineStarts.append(lineStart)
       lineIndex += 1
 
       while codeIndex < codeBlockRanges.count,
@@ -76,16 +76,15 @@ public enum MarkdownBodySectionFoldingService {
         codeIndex < codeBlockRanges.count
         && NSIntersectionRange(lineRange, codeBlockRanges[codeIndex]).length > 0
 
-      if !isInsideFence,
-        let parsed = parseATXHeading(in: source, lineStart: lineStart, contentsEnd: contentsEnd)
+      if !isInsideFence, lineStart >= range.location,
+        let level = headingLevel(in: source, lineStart: lineStart, contentsEnd: contentsEnd)
       {
-        rawHeadings.append(
-          RawHeading(
+        headings.append(
+          HeadingLine(
             lineStart: lineStart,
+            level: level,
             contentsEnd: contentsEnd,
             lineEnd: lineEnd,
-            level: parsed.level,
-            title: parsed.title,
             lineNumber: lineIndex
           )
         )
@@ -93,21 +92,27 @@ public enum MarkdownBodySectionFoldingService {
       cursor = max(lineEnd, cursor + 1)
     }
 
-    guard !rawHeadings.isEmpty else { return [] }
-    var sections: [MarkdownFoldableSection] = []
-    sections.reserveCapacity(rawHeadings.count)
-
-    for index in rawHeadings.indices {
-      let current = rawHeadings[index]
-      let nextPeerIndex = ((index + 1)..<rawHeadings.count).first {
-        rawHeadings[$0].level <= current.level
+    for index in headings.indices {
+      let current = headings[index]
+      let nextPeerIndex = ((index + 1)..<headings.count).first {
+        headings[$0].level <= current.level
       }
-      let sectionEnd = nextPeerIndex.map { rawHeadings[$0].lineStart } ?? totalLength
-      guard sectionEnd > current.lineEnd else { continue }
+      let endLine = nextPeerIndex.map { headings[$0].lineNumber - 1 } ?? lineIndex
+      headings[index].sectionEnd = nextPeerIndex.map { headings[$0].lineStart } ?? end
+      headings[index].foldedLineCount = max(1, endLine - current.lineNumber)
+    }
+    return headings
+  }
 
-      let endLineNumber = nextPeerIndex.map { rawHeadings[$0].lineNumber - 1 } ?? lineStarts.count
-      let foldedLineCount = max(1, endLineNumber - current.lineNumber)
-
+  /// Identifies ATX heading sections (`H1...H6`) outside fenced code blocks
+  /// whose body span (`NSMaxRange(headingLineFullRange)..<sectionEnd`) aligns
+  /// cleanly on paragraph boundaries and contains at least one body character.
+  public static func foldableSections(in markdown: String) -> [MarkdownFoldableSection] {
+    let source = markdown as NSString
+    let lines = headingLines(in: source, range: NSRange(location: 0, length: source.length))
+    var sections: [MarkdownFoldableSection] = []
+    sections.reserveCapacity(lines.count)
+    for current in lines where current.canFoldBody {
       sections.append(
         MarkdownFoldableSection(
           headingLocation: current.lineStart,
@@ -121,11 +126,11 @@ public enum MarkdownBodySectionFoldingService {
           ),
           collapsibleBodyRange: NSRange(
             location: current.lineEnd,
-            length: sectionEnd - current.lineEnd
+            length: current.sectionEnd - current.lineEnd
           ),
           level: current.level,
-          title: current.title,
-          foldedLineCount: foldedLineCount
+          title: headingTitle(in: source, heading: current),
+          foldedLineCount: current.foldedLineCount
         )
       )
     }
@@ -139,8 +144,17 @@ public enum MarkdownBodySectionFoldingService {
     in markdown: String,
     foldedHeadingLocations: Set<Int>
   ) -> [MarkdownFoldableSection] {
+    resolvedFoldedSections(
+      from: foldableSections(in: markdown), foldedHeadingLocations: foldedHeadingLocations)
+  }
+
+  /// Keep the scan lazy when the last folded heading disappears during an edit.
+  package static func resolvedFoldedSections(
+    from sections: @autoclosure () -> [MarkdownFoldableSection],
+    foldedHeadingLocations: Set<Int>
+  ) -> [MarkdownFoldableSection] {
     guard !foldedHeadingLocations.isEmpty else { return [] }
-    let candidates = foldableSections(in: markdown).filter {
+    let candidates = sections().filter {
       foldedHeadingLocations.contains($0.headingLocation)
     }
     var resolved: [MarkdownFoldableSection] = []
@@ -183,9 +197,23 @@ public enum MarkdownBodySectionFoldingService {
   ) -> Set<Int> {
     guard !foldedHeadingLocations.isEmpty else { return [] }
     if previousMarkdown == updatedMarkdown { return foldedHeadingLocations }
+    return remappedFoldedHeadingLocations(
+      previousMarkdown: previousMarkdown,
+      updatedSections: foldableSections(in: updatedMarkdown),
+      foldedHeadingLocations: foldedHeadingLocations
+    )
+  }
+
+  /// Pass every foldable section of the changed body, including unfolded
+  /// siblings and nested sections, so ambiguous matches remain detectable.
+  package static func remappedFoldedHeadingLocations(
+    previousMarkdown: String,
+    updatedSections newSections: [MarkdownFoldableSection],
+    foldedHeadingLocations: Set<Int>
+  ) -> Set<Int> {
+    guard !foldedHeadingLocations.isEmpty, !newSections.isEmpty else { return [] }
     let oldSections = foldableSections(in: previousMarkdown)
-    let newSections = foldableSections(in: updatedMarkdown)
-    guard !oldSections.isEmpty, !newSections.isEmpty else { return [] }
+    guard !oldSections.isEmpty else { return [] }
 
     let oldKeys = matchKeys(for: oldSections)
     let newKeys = matchKeys(for: newSections)
@@ -233,11 +261,11 @@ public enum MarkdownBodySectionFoldingService {
     return keys
   }
 
-  private static func parseATXHeading(
+  private static func headingLevel(
     in source: NSString,
     lineStart: Int,
     contentsEnd: Int
-  ) -> (level: Int, title: String)? {
+  ) -> Int? {
     var hashCount = 0
     while lineStart + hashCount < contentsEnd,
       hashCount <= 6,
@@ -248,15 +276,16 @@ public enum MarkdownBodySectionFoldingService {
     guard (1...6).contains(hashCount), lineStart + hashCount < contentsEnd else { return nil }
     let separator = source.character(at: lineStart + hashCount)
     guard separator == 0x20 || separator == 0x09 else { return nil }
+    return hashCount
+  }
+
+  private static func headingTitle(in source: NSString, heading: HeadingLine) -> String {
+    let start = heading.lineStart + heading.level
     let rawTitle = source.substring(
-      with: NSRange(
-        location: lineStart + hashCount,
-        length: contentsEnd - (lineStart + hashCount)
-      )
+      with: NSRange(location: start, length: heading.contentsEnd - start)
     )
-    let trimmed = rawTitle.trimmingCharacters(in: .whitespaces)
+    return rawTitle.trimmingCharacters(in: .whitespaces)
       .replacingOccurrences(of: #"[ \t]+#+[ \t]*$"#, with: "", options: .regularExpression)
       .trimmingCharacters(in: .whitespaces)
-    return (hashCount, trimmed)
   }
 }

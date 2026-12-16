@@ -1,6 +1,7 @@
 import CoreFoundation
 import CryptoKit
 import Foundation
+import PublishingBrowserWorkbenchCore
 import PublishingDomainContracts
 import PublishingKnowledgeCore
 import PublishingMarkdownCore
@@ -45,7 +46,7 @@ public final class BrowserWorkbenchSession {
   static let maximumReplaceTargets = 32
   weak var store: WorkbenchStore?
   let profileID: UUID
-  private let recoveryScope: String
+  let recoveryScope: String
   let collectionDefaults: UserDefaults
   let translateReading: (@MainActor (String, String) async throws -> String)?
   var migrationReview:
@@ -123,7 +124,8 @@ public final class BrowserWorkbenchSession {
   }
 
   public func handle(
-    path: String, payload: [String: Any], publicationOwner: String?
+    path: String, payload: [String: Any], publicationOwner: String?,
+    savingDevice: BrowserWorkbenchDeviceProfile? = nil
   ) async throws -> [String: Any] {
     guard let store, store.activeProfileID == profileID else {
       throw BrowserWorkbenchFailure(status: 401, message: "工作区或站点已切换，请重新配对。")
@@ -158,10 +160,16 @@ public final class BrowserWorkbenchSession {
       let includeLocal = wantsIncludeLocal(payload)
       let drafts = visibleWritingDrafts(store, includeLocal: includeLocal)
       let profile = store.activeProfile
+      let review = (payload["reviewFilter"] as? String).flatMap(DraftReviewFilter.init(rawValue:))
+      guard payload["reviewFilter"] == nil || review != nil else { throw Self.invalid }
+      let siteDrafts =
+        review?.requiresTaskQueueState == true ? drafts.filter { !$0.isGeneralDraft } : []
+      let tasks = siteDrafts.isEmpty ? [:] : store.draftTaskQueueStates(for: siteDrafts)
       let rows: [[String: Any]] = drafts.map { draft in
         let location = Self.writingLocation(draft, profile: profile)
         var row: [String: Any] = [
           "id": draft.id.uuidString, "title": draft.title, "siteDraft": draft.draft,
+          "articleState": draft.articleState.rawValue,
           "summary": String(draft.summary.prefix(140)),
           "version": version(draft, store: store),
           "route": Self.previewRoute(draft, profile: profile),
@@ -169,6 +177,15 @@ public final class BrowserWorkbenchSession {
           "date": draft.date.ISO8601Format(), "updatedAt": draft.updatedAt.ISO8601Format(),
           "tags": Array(draft.tags.prefix(5)),
         ]
+        if let review, !draft.isGeneralDraft {
+          let state = review.requiresRepositoryState ? draft.repositorySyncState(for: profile) : nil
+          if review.matches(
+            draft, taskState: tasks[draft.id], repositoryState: state,
+            hasAdditionalRisk: review == .attention && store.hasAdditionalDraftRisk(draft.id))
+          {
+            row["reviewMatch"] = review.rawValue
+          }
+        }
         if includeLocal {
           row["draft"] = draft.draft || draft.isGeneralDraft
           row["localDraft"] = draft.isGeneralDraft
@@ -176,9 +193,10 @@ public final class BrowserWorkbenchSession {
         return row
       }
       let templates = writingTemplates(store)
-      return [
+      var result: [String: Any] = [
         "templates": templates.map { ["id": $0.id, "title": $0.title] },
         "siteID": store.activeProfileID.uuidString, "siteName": store.activeProfile.name,
+        "reviewFilters": DraftReviewFilter.allCases.map(\.rawValue),
         "recoveryScope": recoveryScope,
         "drafts": rows, "areas": enabledAreas.sorted(),
         "editorCapabilities": [
@@ -187,6 +205,10 @@ public final class BrowserWorkbenchSession {
         "tags": Set(drafts.flatMap(\.tags)).sorted(),
         "categories": Set(drafts.flatMap(\.categories)).sorted(),
       ]
+      if let position = writingHandoff(includeLocal: includeLocal) {
+        result["handoff"] = position.browserFields
+      }
+      return result
     case "/api/search-sites":
       try requireEnabled("site")
       try requireEnabled("writing")
@@ -326,8 +348,10 @@ public final class BrowserWorkbenchSession {
       try requireWritable(store)
       let template = writingTemplates(store).first { $0.id == payload["template"] as? String }
       guard payload["template"] == nil || template != nil else { throw Self.invalid }
-      let id = store.createDraftWithoutChangingSelection()
-      var draft = try currentDraft(id, store: store)
+      let localOnly = optionalBoolean(payload["localDraft"])
+      guard payload["localDraft"] == nil || localOnly != nil else { throw Self.invalid }
+      let id = store.createDraftWithoutChangingSelection(localOnly: localOnly == true)
+      var draft = try currentDraft(id, store: store, includeLocal: localOnly == true)
       if title != nil || template != nil {
         if let title { draft.title = title }
         if let template {
@@ -336,7 +360,7 @@ public final class BrowserWorkbenchSession {
         }
         guard store.updateDraftFromEditor(draft) else { throw Self.conflict }
       }
-      return try await persist(id, store: store)
+      return try await persist(id, store: store, includeLocal: localOnly == true)
     case "/api/create-translation":
       return try await createTranslationDraft(payload, store: store)
     case "/api/open":
@@ -458,7 +482,9 @@ public final class BrowserWorkbenchSession {
         ]
       }
       try applyEdit(draft, body: body, store: store) { $0 = edited }
-      return try await persist(draft.id, store: store, includeLocal: allowLocal)
+      let saved = try await persist(draft.id, store: store, includeLocal: allowLocal)
+      recordBrowserHandoff(saved, caret: payload["caret"], device: savingDevice, store: store)
+      return saved
     case "/api/attachment-preview":
       return try await previewAttachment(payload, store: store)
     case "/api/image":

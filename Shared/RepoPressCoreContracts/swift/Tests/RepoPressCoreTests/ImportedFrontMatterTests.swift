@@ -168,7 +168,8 @@ struct ImportedFrontMatterTests {
   }
 
   @Test func yamlBlockListsPreserveCommentsQuotesUnicodeAndCRLF() throws {
-    let raw = "---\r\ntitle: Original\r\nauthors:\r\n  - 'One, two'\r\n\r\n  # keep this comment\r\n  - \"林\"\r\ntags:\r\n  - 'it''s Swift'\r\n---\r"
+    let raw = "---\r\ntitle: Original\r\nauthors:\r\n  - 'One, two'\r\n\r\n"
+      + "  # keep this comment\r\n  - \"林\"\r\ntags:\r\n  - 'it''s Swift'\r\n---\r"
     let original = try #require(ImportedFrontMatter.split(raw).frontMatter)
     #expect(original.strings(for: "authors") == ["One, two", "林"])
     #expect(original.strings(for: "tags") == ["it's Swift"])

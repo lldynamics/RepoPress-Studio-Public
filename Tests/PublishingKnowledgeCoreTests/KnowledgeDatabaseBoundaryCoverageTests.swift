@@ -520,6 +520,85 @@ final class KnowledgeDatabaseBoundaryCoverageTests: XCTestCase {
     XCTAssertEqual(updatedHits.map(\.document.id), [first.document.id])
   }
 
+  func testDynamicEmbeddingDeletesUseUncachedStatementsAndPreserveSelectedModels() throws {
+    let root = try makeRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let database = try KnowledgeDatabase(fileURL: root.appendingPathComponent("library.sqlite"))
+    let first = makeRecord(title: "Alpha")
+    let second = makeRecord(title: "Beta")
+    try commit(first, into: database)
+    try commit(second, into: database)
+
+    func makeEmbedding(_ record: KnowledgeDatabaseImportRecord, model: String)
+      -> KnowledgeChunkEmbedding
+    {
+      KnowledgeChunkEmbedding(
+        chunkID: record.chunks[0].id,
+        revisionID: record.revision.id,
+        vector: KnowledgeSemanticVector(
+          modelIdentifier: model, values: [1, 0], minimumSimilarity: 0))
+    }
+
+    try database.upsertSemanticEmbeddings([
+      makeEmbedding(first, model: "model-keep"),
+      makeEmbedding(first, model: "model-drop"),
+      makeEmbedding(second, model: "model-keep"),
+      makeEmbedding(second, model: "model-drop"),
+    ])
+
+    try database.replaceSemanticEmbeddings(
+      documentIDs: [first.document.id, second.document.id],
+      embeddings: [],
+      preservingModelIdentifiers: ["model-keep"]
+    )
+    let afterDelete = try database.semanticEmbeddingChunkIDsByModelIdentifier()
+    XCTAssertEqual(afterDelete["model-keep"]?.count, 2)
+    XCTAssertNil(afterDelete["model-drop"])
+
+    try database.replaceAllSemanticEmbeddings(
+      [makeEmbedding(first, model: "model-new")],
+      preservingModelIdentifiers: ["model-keep"]
+    )
+    let afterReplace = try database.semanticEmbeddingChunkIDsByModelIdentifier()
+    XCTAssertEqual(afterReplace["model-keep"]?.count, 2)
+    XCTAssertEqual(afterReplace["model-new"]?.count, 1)
+  }
+
+  func testMixedCJKSearchPropagatesTaskCancellationInsteadOfSwallowingIt() async throws {
+    let root = try makeRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let database = try KnowledgeDatabase(fileURL: root.appendingPathComponent("library.sqlite"))
+    let record = makeRecordWithContent(
+      title: "中文知识条目",
+      content: "Swift 并发和中文搜索示例"
+    )
+    try commit(record, into: database)
+    let ftsResults = try database.search(
+      query: "Swift",
+      limit: 10,
+      onlyRemoteAIAllowed: false
+    )
+    XCTAssertFalse(ftsResults.isEmpty)
+
+    let cancelledTask = Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      return try database.preferredMixedCJKSearchResults(
+        ftsResults: ftsResults,
+        query: "Swift 未命中中文词",
+        limit: 10,
+        onlyRemoteAIAllowed: false,
+        documentIDs: nil
+      )
+    }
+
+    do {
+      _ = try await cancelledTask.value
+      XCTFail("Expected CancellationError to propagate from preferredMixedCJKSearchResults")
+    } catch is CancellationError {
+      // Expected: cancelled mixed-CJK narrowing must propagate CancellationError.
+    }
+  }
+
   private func makeRecordWithContent(title: String, content: String)
     -> KnowledgeDatabaseImportRecord
   {

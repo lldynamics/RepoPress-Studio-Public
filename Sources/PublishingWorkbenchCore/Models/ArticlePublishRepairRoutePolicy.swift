@@ -4,6 +4,9 @@ import PublishingDomainContracts
 
 extension PublishReadinessTarget {
   public static func preflight(_ issue: PreflightIssue) -> Self {
+    if issue.structuredField == .body, let range = issue.bodyRange {
+      return .body(query: issue.relatedValue, range: range)
+    }
     let bodyQuery =
       issue.structuredField == .body && issue.category == .unregisteredBodyImage
       ? issue.relatedValue

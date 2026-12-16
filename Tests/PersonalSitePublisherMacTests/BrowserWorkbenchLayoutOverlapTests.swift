@@ -544,4 +544,125 @@ extension BrowserWorkbenchDraftsTests {
     try await act("document.querySelector('[data-site-editor-mode=edit]')?.click()")
     try await wait("document.querySelector('.site-page-surface')?.dataset.mode === 'edit'")
   }
+
+  func testMobileInsertBlockAndAccessibilityAcrossPhoneAndTabletViewports() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let project = root.appendingPathComponent("site")
+    let files = FileManager.default
+    defer { try? files.removeItem(at: root) }
+    try files.createDirectory(
+      at: project.appendingPathComponent("content"), withIntermediateDirectories: true)
+    try Data("---\ntitle: Mobile Draft\n---\n\nInitial mobile paragraph.\n".utf8).write(
+      to: project.appendingPathComponent("content/mobile-draft.md"))
+
+    let store = try projectFixture(at: root, project: project)
+    let rssURL = root.appendingPathComponent("reader.json")
+    let suite = "MobileA11yTests." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let reader = RSSReaderStore(fileURL: rssURL, userDefaults: defaults)
+    let session = store.makeBrowserWorkbenchSession(
+      rssStore: reader,
+      visibleAreas: { WorkspaceModuleVisibility.load(defaults: defaults).browserAreas })
+    let server = BrowserWorkbenchServer()
+    try await server.start(remoteOrigin: nil) { try await session.handle(path: $0, payload: $1) }
+    defer { server.stop() }
+
+    let configuration = WKWebViewConfiguration()
+    configuration.websiteDataStore = .nonPersistent()
+    configuration.userContentController.addUserScript(
+      WKUserScript(
+        source: "Object.defineProperty(navigator,'language',{value:'zh-CN'})",
+        injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    let page = WKWebView(
+      frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: configuration)
+    let window = NSWindow(
+      contentRect: page.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    window.contentView = page
+    window.setFrameOrigin(NSPoint(x: -2000, y: 0))
+    window.orderFront(nil)
+    defer { window.orderOut(nil) }
+    page.load(URLRequest(url: try server.localPairingURL()))
+
+    func wait(_ condition: String, line: UInt = #line) async throws {
+      do {
+        try await page.waitForWorkbench("Boolean(" + condition + ")")
+      } catch {
+        let state = try? await page.evaluateJavaScript(
+          "JSON.stringify({area: document.body.dataset.area, drafts: document.querySelectorAll('#drafts button').length, body: document.querySelector('#body')?.value?.slice(0,80), dlg: !!document.querySelector('#insert-block-dialog[open]'), siteToggle: document.querySelector('.site-workspace .library-sidebar-toggle')?.getAttribute('aria-expanded'), siteClass: document.querySelector('.site-workspace')?.className, scrimHidden: document.querySelector('.site-workspace .drawer-scrim')?.hidden})"
+        )
+        XCTFail("Expected " + condition + " · " + (state as? String ?? ""), line: line)
+        throw error
+      }
+    }
+
+    // 1. iPhone viewport (390x844): open article, open visual insert-block dialog, verify ARIA + overflow + table insertion
+    try await wait("document.querySelectorAll('#drafts button').length >= 1")
+    _ = try await page.evaluateJavaScript("document.querySelector('#drafts button').click(); true")
+    try await wait(
+      "document.querySelector('#body')?.value.includes('Original') && !document.querySelector('#insert-block-btn')?.disabled"
+    )
+    _ = try await page.evaluateJavaScript(
+      "document.querySelector('#insert-block-btn').click(); true")
+    try await wait("!!document.querySelector('#insert-block-dialog[open]')")
+
+    let rawDialogCheck = try await page.evaluateJavaScript(
+      """
+      (() => {
+        const dlg = document.querySelector('#insert-block-dialog[open]');
+        const labelId = dlg.getAttribute('aria-labelledby');
+        const titleEl = labelId ? document.getElementById(labelId) : null;
+        const tabs = dlg.querySelectorAll('[role=tab]');
+        const rect = dlg.getBoundingClientRect();
+        return {
+          hasTitle: Boolean(titleEl && titleEl.textContent.trim().length > 0),
+          tabCount: tabs.length,
+          fitsViewport: rect.width <= window.innerWidth + 1,
+          noHorizontalOverflow: document.documentElement.scrollWidth <= window.innerWidth + 1
+        };
+      })()
+      """)
+    let dialogCheck = try XCTUnwrap(rawDialogCheck as? [String: Any])
+    XCTAssertEqual(dialogCheck["hasTitle"] as? Bool, true)
+    XCTAssertEqual(dialogCheck["tabCount"] as? Int, 5)
+    XCTAssertEqual(dialogCheck["fitsViewport"] as? Bool, true)
+    XCTAssertEqual(dialogCheck["noHorizontalOverflow"] as? Bool, true)
+
+    // Click primary insert button and verify Markdown table was inserted cleanly
+    _ = try await page.evaluateJavaScript(
+      "document.querySelector('#insert-block-dialog button.primary').click(); true")
+    try await wait(
+      "!document.querySelector('#insert-block-dialog') && document.querySelector('#body').value.includes('| 列 1 | 列 2 | 列 3 |')"
+    )
+
+    // 2. iPad portrait viewport (744x940): verify Site & Library drawer aria-expanded sync + zero horizontal overflow
+    window.setContentSize(NSSize(width: 744, height: 940))
+    page.frame = NSRect(x: 0, y: 0, width: 744, height: 940)
+    // Save/reset dirty state so switching area doesn't prompt
+    _ = try await page.evaluateJavaScript(
+      "window.confirm = () => true; document.querySelector('#site-nav').click(); true")
+    try await wait(
+      "document.body.dataset.area === 'site' && !!document.querySelector('.site-workspace .library-sidebar-toggle')"
+    )
+    let siteAriaInitial =
+      try await page.evaluateJavaScript(
+        "document.querySelector('.site-workspace .library-sidebar-toggle').getAttribute('aria-expanded')"
+      ) as? String
+    XCTAssertEqual(siteAriaInitial, "false")
+    _ = try await page.evaluateJavaScript(
+      "document.querySelector('.site-workspace .library-sidebar-toggle').click(); true")
+    try await wait(
+      "document.querySelector('.site-workspace .library-sidebar-toggle').getAttribute('aria-expanded') === 'true'"
+    )
+    _ = try await page.evaluateJavaScript(
+      "document.querySelector('.site-workspace .drawer-scrim').click(); true")
+    try await wait(
+      "document.querySelector('.site-workspace .library-sidebar-toggle').getAttribute('aria-expanded') === 'false'"
+    )
+    let siteOverflow =
+      try await page.evaluateJavaScript(
+        "document.documentElement.scrollWidth <= window.innerWidth + 1"
+      ) as? Bool
+    XCTAssertEqual(siteOverflow, true)
+  }
 }

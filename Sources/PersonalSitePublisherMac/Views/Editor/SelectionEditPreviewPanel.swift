@@ -43,6 +43,11 @@ struct SelectionEditPreviewPresentation {
       && !preview.trimmedReplacementText.isEmpty
   }
 
+  var rewriteReview: AIRewriteReview? {
+    guard supportsWordDiff, preview.canApply else { return nil }
+    return AIRewriteReview(before: preview.originalText, after: preview.trimmedReplacementText)
+  }
+
   var wordDiffSummary: MarkdownWordDiffSummary? {
     guard supportsWordDiff else { return nil }
     return MarkdownWordDiffService.compare(
@@ -136,6 +141,7 @@ struct SelectionEditPreviewPanel: View {
       }
 
       previewBody(presentation: presentation, primaryAction: primaryAction)
+        .reviewingAIRewrite(presentation.rewriteReview)
 
       if preview.canRefineSelection, onRefine != nil {
         quickRefinementSection

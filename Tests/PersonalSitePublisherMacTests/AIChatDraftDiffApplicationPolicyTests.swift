@@ -221,6 +221,57 @@ final class AIChatDraftDiffApplicationPolicyTests: XCTestCase {
     XCTAssertNotNil(changed.diffStatsLabel)
   }
 
+  func testReviewUsesOnlyApplicableReplacementAndMatchesTheTrimmedPreview() {
+    var preview = makeSelectionEditPreview(kind: .rewriteSelection, response: "  16GB  ")
+    let presentation = SelectionEditPreviewPresentation(preview: preview)
+    XCTAssertEqual(
+      presentation.rewriteReview, AIRewriteReview(before: preview.originalText, after: "16GB"))
+    XCTAssertEqual(presentation.primaryAction, .apply(isEnabled: true))
+    preview.application = .insertAfterRange
+    XCTAssertNil(SelectionEditPreviewPresentation(preview: preview).rewriteReview)
+    preview.application = .replaceRange
+    preview.isTruncated = true
+    XCTAssertNil(SelectionEditPreviewPresentation(preview: preview).rewriteReview)
+    preview.isTruncated = false
+    preview.kind = .privacyReview
+    XCTAssertNil(SelectionEditPreviewPresentation(preview: preview).rewriteReview)
+  }
+
+  func testWholeBodyReviewDistinguishesReplacementFromAppend() {
+    let original = makeDraft()
+    var updated = original
+    updated.bodyMarkdown += "\n\n16GB"
+    let append = AIChatDraftDiffPreview(
+      originalDraft: original, updatedDraft: updated, citations: [])
+    XCTAssertNil(append.rewriteReview)
+    updated.bodyMarkdown = "16GB"
+    let replacement = AIChatDraftDiffPreview(
+      originalDraft: original, updatedDraft: updated, citations: [],
+      applicationKind: .structuredEdit)
+    XCTAssertEqual(
+      replacement.rewriteReview, AIRewriteReview(before: original.bodyMarkdown, after: "16GB"))
+  }
+
+  func testSelectionReviewOpensComparisonWithoutApplyingChanges() async throws {
+    var preview = makeSelectionEditPreview(kind: .rewriteSelection, response: "32GB")
+    preview.sourceBodyMarkdown = "16GB"
+    preview.originalText = "16GB"
+    preview.range = NSRange(location: 0, length: 4)
+    var didApply = false
+    let panel = SelectionEditPreviewPanel(
+      preview: preview, onApply: { _ in didApply = true }, onDiscard: {})
+    let ui = EditorAccessibilityFixture(panel, width: 720, height: 490)
+    defer { ui.tearDown() }
+    try await ui.wait { ui.element(identifier: "ai-rewrite-review-details") != nil }
+    XCTAssertTrue(
+      ui.element(identifier: "ai-selection-preview-apply")?.isAccessibilityEnabled() == true)
+    try ui.press(identifier: "ai-rewrite-review-details")
+    try await ui.wait {
+      ui.element(identifier: "ai-rewrite-review-comparison", includePopovers: true) != nil
+    }
+    XCTAssertFalse(didApply)
+  }
+
   func testSelectionEditPreviewPanelAndContextBudgetBarExposeControls() async throws {
     let preview = AIPublishingSelectionEditPreview(
       draftID: UUID(),

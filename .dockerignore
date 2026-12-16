@@ -2,6 +2,8 @@
 # Tests/, or macOS-only binaries to the daemon.
 *
 
+!LICENSE
+!TRADEMARKS.md
 !Sources/
 Sources/*
 !Sources/RepoPressWorkbenchServer/
@@ -20,4 +22,6 @@ Sources/PersonalSitePublisherMac/Resources/*
 !Sources/PersonalSitePublisherMac/Resources/BlockPreview/
 Sources/PersonalSitePublisherMac/Resources/BlockPreview/*
 !Sources/PersonalSitePublisherMac/Resources/BlockPreview/katex.min.js
+!Sources/PersonalSitePublisherMac/Resources/BlockPreview/katex-LICENSE.txt
 !Sources/PersonalSitePublisherMac/Resources/BlockPreview/mermaid.min.js
+!Sources/PersonalSitePublisherMac/Resources/BlockPreview/mermaid-LICENSE.txt

@@ -110,9 +110,11 @@ extension PublishingStore {
     } catch {
       guard remoteRepositoryMutationIsCurrent(operation, store: store) else { return nil }
       let failureMessage = CoreL10n.format("继续创建 PR/MR 失败：%@", error.localizedDescription)
-      setPublishingActionMessage(failureMessage, status: .failure)
+      let diagnosis = PublishFailureDiagnosis.classify(error) ?? .verifyRemoteChanges
+      setPublishingActionMessage(failureMessage, status: .failure, diagnosis: diagnosis)
       if let index = releaseRecords.firstIndex(where: { $0.id == record.id }) {
         releaseRecords[index].summary = failureMessage
+        releaseRecords[index].failureDiagnosis = diagnosis
       }
       store.save()
       return nil
@@ -544,7 +546,7 @@ extension PublishingStore {
             detail: message
           )
         )
-        setPublishingActionMessage(message, status: .warning)
+        setPublishingActionMessage(message, status: .warning, diagnosis: .compareVersions)
         store.save()
         return nil
       }
@@ -573,7 +575,7 @@ extension PublishingStore {
         package: package,
         profile: profile,
         mode: mode,
-        errorMessage: message,
+        errorMessage: message, diagnosis: .classify(error),
         changedPaths: partialFailure?.changedPaths,
         commitSHA: partialFailure?.commitSHA
       )
@@ -584,7 +586,8 @@ extension PublishingStore {
       if !deferDraftLifecycleMutation {
         markRemotePublishFailure(packages: [package], error: error)
       }
-      setPublishingActionMessage(message, status: .failure)
+      setPublishingActionMessage(
+        message, status: .failure, diagnosis: releaseRecord.failureDiagnosis)
       if store.shouldRefreshDeploymentStatusAfterRemoteOperation(releaseRecord) {
         await store.refreshDeploymentStatus(for: releaseRecord, updatesMessage: false)
       }

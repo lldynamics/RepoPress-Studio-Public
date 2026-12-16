@@ -1,3 +1,4 @@
+import PublishingKnowledgeCore
 import PublishingWorkbenchCore
 import SwiftUI
 
@@ -389,6 +390,169 @@ struct KnowledgeLibraryMetadataSummaryView: View {
         }
         .font(.workbenchSupporting)
         .padding(.top, WorkbenchSpacing.tight)
+      }
+    }
+  }
+}
+
+struct KnowledgePDFPageRepairView: View {
+  @ObservedObject var knowledge: KnowledgeStore
+  let revision: KnowledgeDocumentRevision
+  @State private var missing: [Int]?
+  @State private var selection = Set<Int>()
+  @State private var preview: KnowledgePDFRepairPreview?
+  @State private var errorMessage: String?
+  @State private var work: Task<Void, Never>?
+  @State private var progress: KnowledgeImportProgress?
+  @State private var cancelling = false
+  @State private var requestID = UUID()
+  private static let limit = KnowledgeImportOptions().maximumPDFOCRPageCount
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+      HStack {
+        Label("扫描 PDF 补识别", systemImage: "text.viewfinder")
+          .font(.workbenchHeadline)
+        Spacer()
+        Button("检查未识别页") { start(pages: nil) }
+          .disabled(work != nil || knowledge.isBusy)
+      }
+      if let missing {
+        if missing.isEmpty {
+          Text("所有页面都已有可检索文字。")
+        } else {
+          pagePicker(missing)
+            .disabled(work != nil || knowledge.isBusy)
+        }
+      }
+      if work != nil {
+        HStack {
+          ProgressView()
+            .controlSize(.small)
+          Text(
+            KnowledgeImportAnalysisPresentation.detail(progress: progress, isCancelling: cancelling)
+          )
+          Button("取消") {
+            cancelling = true
+            work?.cancel()
+          }
+          .disabled(cancelling)
+        }
+      }
+      if let preview { result(preview) }
+      if let errorMessage {
+        Label(errorMessage, systemImage: "exclamationmark.triangle")
+          .foregroundStyle(WorkbenchTheme.warning)
+          .textSelection(.enabled)
+      }
+    }
+    .padding(WorkbenchSpacing.content)
+    .background(
+      WorkbenchBackgroundStyle.card,
+      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.panel)
+    )
+    .onDisappear { work?.cancel() }
+    .accessibilityIdentifier("knowledge-pdf-page-repair")
+  }
+
+  private func pagePicker(_ pages: [Int]) -> some View {
+    VStack(alignment: .leading) {
+      Text("仅在本机识别所选页。空白页也可能出现在列表中。")
+        .foregroundStyle(.workbenchSecondary)
+      ScrollView {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), alignment: .leading)]) {
+          ForEach(pages, id: \.self) { page in
+            Toggle(
+              "第 \(page.formatted()) 页",
+              isOn: Binding(
+                get: { selection.contains(page) },
+                set: { selected in
+                  preview = nil
+                  if selected { selection.insert(page) } else { selection.remove(page) }
+                })
+            )
+            .disabled(selection.count >= Self.limit && !selection.contains(page))
+          }
+        }
+      }
+      .frame(minHeight: 60, maxHeight: 150)
+      HStack {
+        Button("清除选择") {
+          preview = nil
+          selection.removeAll()
+        }
+        Text(
+          String(
+            format: String(localized: "已选 %@ 页，每次最多 %@ 页"),
+            selection.count.formatted(), Self.limit.formatted())
+        )
+        .font(.workbenchMetadata)
+        Spacer()
+        Button("识别所选页并预览") { start(pages: selection) }
+          .disabled(selection.isEmpty)
+      }
+    }
+  }
+
+  private func result(_ repair: KnowledgePDFRepairPreview) -> some View {
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+      if !repair.stillMissing.isEmpty {
+        Label("仍未识别的页码", systemImage: "exclamationmark.triangle")
+          .foregroundStyle(WorkbenchTheme.warning)
+        Text(repair.stillMissing.map(String.init).joined(separator: ", "))
+          .textSelection(.enabled)
+      }
+      ForEach(repair.recovered, id: \.locator) { section in
+        DisclosureGroup(section.locator ?? "") {
+          Text(section.text).textSelection(.enabled)
+        }
+      }
+      if !repair.recovered.isEmpty {
+        Text("只补入识别成功的页面，原始 PDF 和旧版本都会保留。")
+        Button("保存为新版本") {
+          Task {
+            if !(await knowledge.applySourceRefresh(repair.refresh)) {
+              errorMessage = knowledge.lastError
+            }
+          }
+        }
+        .workbenchProminentActionStyle()
+        .disabled(knowledge.isBusy)
+      }
+    }
+  }
+
+  private func start(pages: Set<Int>?) {
+    let id = UUID()
+    requestID = id
+    errorMessage = nil
+    progress = nil
+    preview = nil
+    cancelling = false
+    work = Task { @MainActor in
+      defer { work = nil }
+      do {
+        if let pages {
+          let result = try await knowledge.previewPDFPageRepair(
+            documentID: revision.documentID, revisionID: revision.id, pages: pages
+          ) { update in
+            Task { @MainActor in
+              if requestID == id && work != nil { progress = update }
+            }
+          }
+          try Task.checkCancellation()
+          preview = result
+        } else {
+          let numbers = try await knowledge.missingPDFPages(
+            documentID: revision.documentID, revisionID: revision.id)
+          try Task.checkCancellation()
+          missing = numbers
+          selection = Set(numbers.prefix(Self.limit))
+        }
+      } catch is CancellationError {
+        return
+      } catch {
+        if !Task.isCancelled { errorMessage = error.localizedDescription }
       }
     }
   }

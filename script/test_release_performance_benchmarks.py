@@ -249,6 +249,9 @@ def test_markdown_shell_uses_custom_swift_and_reuses_build() -> None:
             "SWIFT_BIN": str(fake_swift),
             "SWIFT_BUILD_HOME": str(root / "swift-home"),
             "FAKE_SWIFT_LOG": str(log),
+            # This exercises command reuse with a fake compiler, including
+            # in an exported source tree without repository metadata.
+            "PERFORMANCE_BENCHMARK_COMMIT": "1" * 40,
             "MARKDOWN_VIEWPORT_BENCHMARK_OUTPUT": str(root / "viewport.json"),
         })
         environment.pop("PERFORMANCE_BENCHMARK_TOOLCHAIN", None)

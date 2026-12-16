@@ -119,7 +119,7 @@ extension WorkspaceAccessibilityUITests {
     showPublishChecks()
     XCTAssertTrue(element(identifier: "workspace-inspector-tabs").waitForExistence(timeout: 10))
     let tabs = element(identifier: "workspace-inspector-tabs")
-    tabs.radioButtons["信息"].click()
+    selectInspectorTab("信息", in: tabs)
     XCTAssertTrue(element(identifier: "article-inspector").waitForExistence(timeout: 10))
 
     showPublishChecks()
@@ -284,6 +284,11 @@ extension WorkspaceAccessibilityUITests {
     let settingsWindow = currentSettingsWindow()
     let windowCount = application.windows.count
     select("settings-tab-ai", revealing: "ai-settings")
+    // The fixture has no configured provider credentials. Its shared
+    // connections are presented under the incomplete configurations filter.
+    let incomplete = element(identifier: "settings-ai-manage-incomplete-connections")
+    XCTAssertTrue(incomplete.waitForExistence(timeout: 5))
+    incomplete.click()
     assertIdentifierExists("settings-ai-managed-connection-picker", in: settingsWindow)
 
     let search = element(identifier: "settings-search-field")
@@ -320,7 +325,7 @@ extension WorkspaceAccessibilityUITests {
     select("settings-tab-ai", revealing: "ai-settings")
 
     let address = element(identifier: "settings-ai-base-url")
-    let model = element(identifier: "settings-ai-model")
+    let model = element(identifier: "settings-ai-selected-model")
     XCTAssertTrue(address.waitForExistence(timeout: 10))
     XCTAssertTrue(model.waitForExistence(timeout: 10))
     let originalAddress = try XCTUnwrap(address.value as? String)
@@ -344,7 +349,9 @@ extension WorkspaceAccessibilityUITests {
     XCTAssertTrue(confirmation.waitForExistence(timeout: 10))
     element(identifier: "settings-ai-reconfigure-confirm").click()
     assertDisappears(confirmation, timeout: 5)
-    XCTAssertNotEqual(model.value as? String, originalModel)
+    let updatedModel = try XCTUnwrap(model.value as? String)
+    XCTAssertFalse(updatedModel.isEmpty)
+    XCTAssertNotEqual(updatedModel, originalModel)
     XCTAssertFalse(address.exists, "Official endpoint controls should start collapsed.")
 
     let advanced = element(identifier: "settings-ai-provider-advanced")
@@ -437,9 +444,9 @@ extension WorkspaceAccessibilityUITests {
 
       // Deliberately open only the task container and use its dedicated close
       // control. Never touch backup, restore, cleanup, or migration actions.
-      element(identifier: task.button)
-        .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        .tap()
+      let button = element(identifier: task.button)
+      XCTAssertTrue(button.isHittable)
+      button.click()
 
       XCTAssertTrue(
         application.sheets.firstMatch.waitForExistence(timeout: 10),
@@ -448,9 +455,9 @@ extension WorkspaceAccessibilityUITests {
       assertUniqueIdentifier(task.root)
       assertUniqueIdentifier(task.close)
 
-      element(identifier: task.close)
-        .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        .tap()
+      let close = element(identifier: task.close)
+      XCTAssertTrue(close.isHittable)
+      close.click()
       assertIdentifierDisappears(task.root)
       assertIdentifierExists("data-management-settings", in: settingsWindow)
       forceAccessibilityTraversal(in: settingsWindow)

@@ -585,3 +585,170 @@ final class SiteMaintenanceServiceTests: XCTestCase {
     return directory.appendingPathComponent("workbench.json")
   }
 }
+
+final class ArticleLinkRecommendationTests: XCTestCase {
+  private var profile: SiteProfile {
+    var profile = SiteProfile.defaultProfile
+    profile.markdownPathPattern = "content/posts/{slug}.md"
+    profile.deploymentSiteURL = "https://example.com"
+    return profile
+  }
+
+  private func article(_ slug: String, title: String? = nil) -> ArticleDraft {
+    ArticleDraft(
+      siteProfileID: profile.id, title: title ?? slug, slug: slug, tags: ["Swift"],
+      draft: false, status: .published)
+  }
+
+  private func recommendations(
+    _ source: ArticleDraft, _ others: [ArticleDraft], body: String = ""
+  ) throws -> [ArticleLinkRecommendation] {
+    try SiteMaintenanceService().articleLinkRecommendations(
+      sourceID: source.id, body: body, drafts: [source] + others, profile: profile)
+  }
+
+  func testDraftUsesSharedLabelsAndLiveTitleOrAliasMentionsWithoutCodeExamples() throws {
+    let source = ArticleDraft(
+      siteProfileID: profile.id, title: "新草稿", slug: "source",
+      tags: [" Swift ", "SWIFT"], categories: ["Café"], bodyMarkdown: "旧正文")
+    var strongest = article("guide", title: "部署指南")
+    strongest.categories = ["cafe"]
+    var alias = article("pipeline", title: "构建工具")
+    alias.tags = []
+    alias.aliases = ["构建流水线"]
+    var code = article("code", title: "指令示例")
+    code.tags = []
+    let tagOnly = article("notes")
+    let results = try recommendations(
+      source, [code, alias, tagOnly, strongest],
+      body: "部署指南与构建流水线。\n\n`指令示例`\n\n```\n指令示例\n```")
+    XCTAssertEqual(results.map(\.id), [strongest.id, tagOnly.id, alias.id])
+    XCTAssertEqual(results.first?.sharedLabels, ["Swift", "Café"])
+    XCTAssertEqual(results.first?.mentionedName, "部署指南")
+    XCTAssertEqual(results.last?.mentionedName, "构建流水线")
+    XCTAssertNil(results.first { $0.id == tagOnly.id }?.mentionedName)
+  }
+
+  func testExcludesCurrentArticleOtherSitesUnpublishedPrivateAndInvalidOrAmbiguousRoutes() throws {
+    let source = article("source")
+    var hidden = article("hidden")
+    hidden.visibility = .private
+    var privatePath = article("archived")
+    privatePath.repositoryPath = "Private/archived.md"
+    var foreign = article("foreign")
+    foreign.assignToSite(UUID())
+    var local = article("local")
+    local.assignToGeneralDraft()
+    var pending = article("pending")
+    pending.status = .ready
+    var draft = article("draft")
+    draft.draft = true
+    var unsafe = article("invalid")
+    unsafe.permalink = "/posts/%2e%2e/"
+    var external = article("external")
+    external.permalink = "https://example.org/another-site/"
+    var root = article("root")
+    root.permalink = "/"
+    let eligible = article("eligible")
+    let others = [
+      hidden, privatePath, foreign, local, pending, draft, unsafe, external, root,
+      article("", title: "没有路径"), article("duplicate"), article("duplicate"), eligible,
+    ]
+    XCTAssertEqual(try recommendations(source, others).map(\.id), [eligible.id])
+    for excluded in [hidden, privatePath, local, foreign] {
+      XCTAssertTrue(try recommendations(excluded, [eligible]).isEmpty)
+    }
+  }
+
+  func testSuppressesExistingLinksByRouteAliasWikiZolaSourceAndReference() throws {
+    let source = article("source")
+    var target = article("target", title: "目标文章")
+    target.aliases = ["/old/", "曾用标题"]
+    for markdown in [
+      "[link](/posts/target/#part)", "[link](target.md)", "[link](@/posts/target.md#part)",
+      "[link](/old/)", "[[曾用标题|别名]]", "[[目标文章#小节]]",
+      "[link][ref]\n\n[ref]: /posts/target/", "<a href=\"/posts/target/\">link</a>",
+      "[link](https://example.com/posts/target/?preview=1)",
+    ] {
+      XCTAssertTrue(try recommendations(source, [target], body: markdown).isEmpty, markdown)
+    }
+    for notLinked in [
+      "`[link](/posts/target/)`", "![img](/posts/target/)", "https://elsewhere.com/posts/target/",
+    ] {
+      XCTAssertEqual(try recommendations(source, [target], body: notLinked).map(\.id), [target.id])
+    }
+  }
+
+  func testCopiedMarkdownEscapesTitleAndRouteAndDisappearsOncePasted() throws {
+    let source = article("source")
+    var target = article("target", title: "读 [示例]\n与指南")
+    target.permalink = "/notes/指引 (2)/"
+    let result = try XCTUnwrap(recommendations(source, [target]).first)
+    XCTAssertTrue(result.markdownLink.hasPrefix("[读 &#91;示例&#93; 与指南](/notes/"))
+    XCTAssertTrue(result.markdownLink.hasSuffix("%20%282%29/)"))
+    XCTAssertTrue(try recommendations(source, [target], body: result.markdownLink).isEmpty)
+  }
+
+  func testLimitAndTieOrderAreIndependentOfDraftListOrder() throws {
+    let source = article("source")
+    let targets = (1...7).map { article("target-\($0)") }
+    let result = try recommendations(source, targets)
+    XCTAssertEqual(result.map(\.id), targets.prefix(5).map(\.id))
+    XCTAssertEqual(result, try recommendations(source, Array(targets.reversed())))
+  }
+
+  @MainActor
+  func testLiveBufferIsReadWithoutCommittingAndOldActionsExpireSynchronously() async throws {
+    let store = try TestWorkbenchFactory.makeStore()
+    var source = article("source")
+    var target = article("target", title: "构建指南")
+    source.assignToSite(store.activeProfileID)
+    target.assignToSite(store.activeProfileID)
+    source.tags = []
+    source.bodyMarkdown = "磁盘正文"
+    store.setDrafts([source, target])
+    let controller = ArticleLinkRecommendationController(store: store, sourceID: source.id)
+    let staged = try XCTUnwrap(
+      store.stageDraftBody(
+        "参见构建指南。", for: source.id, baseRevision: 0, notifyEditorObservers: false))
+    await controller.refresh()
+    let item = try XCTUnwrap(controller.suggestions?.first)
+    XCTAssertEqual(store.draft(for: source.id)?.bodyMarkdown, "磁盘正文")
+    XCTAssertEqual(store.draftBodyEditorBuffer(for: source.id), staged.buffer)
+    XCTAssertEqual(controller.validatedSuggestion(item, selectedDraftID: source.id), item)
+    XCTAssertNil(controller.validatedSuggestion(item, selectedDraftID: target.id))
+
+    store.stageDraftBody(
+      item.markdownLink, for: source.id, baseRevision: staged.buffer.revision,
+      notifyEditorObservers: false)
+    XCTAssertNil(controller.validatedSuggestion(item, selectedDraftID: source.id))
+    await controller.refresh()
+    XCTAssertEqual(controller.suggestions, [])
+  }
+
+  @MainActor
+  func testTargetPrivacyAndProfileChangesInvalidateRecommendations() async throws {
+    let store = try TestWorkbenchFactory.makeStore()
+    var source = article("source")
+    var target = article("target")
+    source.assignToSite(store.activeProfileID)
+    target.assignToSite(store.activeProfileID)
+    store.setDrafts([source, target])
+    let controller = ArticleLinkRecommendationController(store: store, sourceID: source.id)
+    await controller.refresh()
+    let item = try XCTUnwrap(controller.suggestions?.first)
+    target.visibility = .private
+    store.setDrafts([source, target])
+    XCTAssertNil(controller.validatedSuggestion(item, selectedDraftID: source.id))
+    await controller.refresh()
+    XCTAssertEqual(controller.suggestions, [])
+    target.visibility = .public
+    store.setDrafts([source, target])
+    await controller.refresh()
+    XCTAssertEqual(controller.suggestions, [item])
+    _ = store.createProfile(named: "其他站点")
+    XCTAssertNil(controller.validatedSuggestion(item, selectedDraftID: source.id))
+    await controller.refresh()
+    XCTAssertEqual(controller.suggestions, [])
+  }
+}

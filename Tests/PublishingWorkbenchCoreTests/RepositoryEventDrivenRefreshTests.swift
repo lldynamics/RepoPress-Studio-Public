@@ -1,4 +1,5 @@
 import Combine
+import CoreServices
 import Foundation
 import XCTest
 import os
@@ -686,3 +687,185 @@ private final class LockedRepositoryEventState: Sendable {
     }
   }
 #endif
+
+final class RepositoryContentChangeBatchTests: XCTestCase {
+  func testLimitCountsUniquePathsAcrossBatchesAndDrainsInOrder() {
+    var batch = RepositoryContentChangeBatch()
+    let paths = (0..<RepositoryContentChangeBatch.pathLimit).map { "posts/\($0).md" }
+    batch.merge(Array(paths.reversed()))
+    batch.merge(paths)
+    XCTAssertEqual(batch.paths.count, paths.count)
+    XCTAssertFalse(batch.requiresFullScan)
+    XCTAssertEqual(batch.drain(), paths.sorted())
+    XCTAssertTrue(batch.isEmpty)
+
+    batch.merge(paths)
+    batch.merge(["posts/new.md"])
+    XCTAssertTrue(batch.requiresFullScan)
+    XCTAssertTrue(batch.paths.isEmpty)
+    batch.merge(paths)
+    XCTAssertTrue(batch.paths.isEmpty)
+    XCTAssertNil(batch.drain())
+    XCTAssertTrue(batch.isEmpty)
+    batch.merge(["next.md"])
+    XCTAssertEqual(batch.drain(), ["next.md"])
+  }
+
+  func testLargeCallbackStopsClassifyingAsSoonAsFullDiscoveryIsRequired() {
+    var batch = RepositoryContentChangeBatch()
+    var classified = 0
+    let changed = batch.collect(count: 100_000) { index in
+      classified += 1
+      return .paths(["posts/\(index).md"])
+    }
+    XCTAssertTrue(changed)
+    XCTAssertEqual(classified, RepositoryContentChangeBatch.pathLimit + 1)
+    XCTAssertTrue(batch.paths.isEmpty)
+    XCTAssertTrue(batch.requiresFullScan)
+    XCTAssertFalse(batch.collect(count: 50) { _ in .ignore })
+    XCTAssertTrue(
+      batch.collect(count: 100_000) { index in
+        XCTAssertLessThanOrEqual(index, 1)
+        return index == 0 ? .ignore : .paths(["last.md"])
+      })
+    XCTAssertNil(batch.drain())
+  }
+
+  func testDroppedEventsSupersedePathsEvenOutsideWatchedPrefixes() {
+    for flags: RepositoryContentChangeEventFlags in [
+      .mustScanSubDirs, .userDropped, .kernelDropped, .eventIdsWrapped, .rootChanged,
+    ] {
+      var batch = RepositoryContentChangeBatch()
+      batch.merge(["draft.md"])
+      let changed = batch.collect(count: 10_000) { index in
+        XCTAssertEqual(index, 0)
+        return .classify(flags: flags, relativePath: nil, allowedPrefixes: ["content"])
+      }
+      XCTAssertTrue(changed)
+      XCTAssertTrue(batch.paths.isEmpty)
+      XCTAssertNil(batch.drain())
+      XCTAssertTrue(batch.isEmpty)
+    }
+  }
+
+  func testAttachStreamIfCurrentHandlesStaleGenerationStartFailureAndNormalStop() throws {
+    let dummyStream = try XCTUnwrap(FSEventStreamRef(bitPattern: 0x1000))
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "repo-monitor-lifecycle-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    func makeContext() -> UnsafeMutablePointer<FSEventStreamContext> {
+      let ptr = UnsafeMutablePointer<FSEventStreamContext>.allocate(capacity: 1)
+      ptr.initialize(
+        to: FSEventStreamContext(
+          version: 0,
+          info: nil,
+          retain: nil,
+          release: nil,
+          copyDescription: nil
+        )
+      )
+      return ptr
+    }
+
+    // 1. Stale generation must release unscheduled stream directly without calling invalidate.
+    let staleLog = OSAllocatedUnfairLock(initialState: [String]())
+    let staleMonitor = RepositoryContentChangeMonitor(
+      debounceInterval: 0,
+      streamDriver: .init(
+        setDispatchQueue: { _, _ in staleLog.withLock { $0.append("setDispatchQueue") } },
+        start: { _ in
+          staleLog.withLock { $0.append("start") }
+          return true
+        },
+        stop: { _ in staleLog.withLock { $0.append("stop") } },
+        invalidate: { _ in staleLog.withLock { $0.append("invalidate") } },
+        release: { _ in staleLog.withLock { $0.append("release") } }
+      ),
+      onChange: { _ in }
+    )
+    staleMonitor.attachStreamIfCurrent(dummyStream, context: makeContext(), generation: 99)
+    XCTAssertEqual(staleLog.withLock { $0 }, ["release"])
+
+    // 2. Start failure must invalidate and release immediately without retaining stream for stop.
+    let failedLog = OSAllocatedUnfairLock(initialState: [String]())
+    let failedReleased = expectation(description: "failed stream released immediately")
+    let failedMonitor = RepositoryContentChangeMonitor(
+      debounceInterval: 0,
+      streamDriver: .init(
+        setDispatchQueue: { stream, queue in
+          failedLog.withLock { $0.append("setDispatchQueue") }
+          FSEventStreamSetDispatchQueue(stream, queue)
+        },
+        start: { _ in
+          failedLog.withLock { $0.append("start") }
+          return false
+        },
+        stop: { stream in
+          failedLog.withLock { $0.append("stop") }
+          FSEventStreamStop(stream)
+        },
+        invalidate: { stream in
+          failedLog.withLock { $0.append("invalidate") }
+          FSEventStreamInvalidate(stream)
+        },
+        release: { stream in
+          failedLog.withLock { $0.append("release") }
+          FSEventStreamRelease(stream)
+          failedReleased.fulfill()
+        }
+      ),
+      onChange: { _ in }
+    )
+    failedMonitor.reconfigure(repositoryRootPath: root.path, watchedPath: root.path)
+    wait(for: [failedReleased], timeout: 2)
+    failedMonitor.stop()
+    XCTAssertEqual(
+      failedLog.withLock { $0 },
+      ["setDispatchQueue", "start", "invalidate", "release"]
+    )
+
+    // 3. Normal start retains stream and stop() runs stop -> invalidate -> release.
+    let startedLog = OSAllocatedUnfairLock(initialState: [String]())
+    let started = expectation(description: "active stream started")
+    let released = expectation(description: "active stream released on stop")
+    let activeMonitor = RepositoryContentChangeMonitor(
+      debounceInterval: 0,
+      streamDriver: .init(
+        setDispatchQueue: { stream, queue in
+          startedLog.withLock { $0.append("setDispatchQueue") }
+          FSEventStreamSetDispatchQueue(stream, queue)
+        },
+        start: { stream in
+          startedLog.withLock { $0.append("start") }
+          let ok = FSEventStreamStart(stream)
+          started.fulfill()
+          return ok
+        },
+        stop: { stream in
+          startedLog.withLock { $0.append("stop") }
+          FSEventStreamStop(stream)
+        },
+        invalidate: { stream in
+          startedLog.withLock { $0.append("invalidate") }
+          FSEventStreamInvalidate(stream)
+        },
+        release: { stream in
+          startedLog.withLock { $0.append("release") }
+          FSEventStreamRelease(stream)
+          released.fulfill()
+        }
+      ),
+      onChange: { _ in }
+    )
+    activeMonitor.reconfigure(repositoryRootPath: root.path, watchedPath: root.path)
+    wait(for: [started], timeout: 2)
+    activeMonitor.stop()
+    wait(for: [released], timeout: 2)
+    XCTAssertEqual(
+      startedLog.withLock { $0 },
+      ["setDispatchQueue", "start", "stop", "invalidate", "release"]
+    )
+  }
+}

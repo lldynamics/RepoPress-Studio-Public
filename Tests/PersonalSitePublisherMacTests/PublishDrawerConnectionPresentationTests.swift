@@ -701,3 +701,29 @@ final class ArticlePublicationStatusPresentationTests: XCTestCase {
     )
   }
 }
+
+extension PublishDrawerConnectionPresentationTests {
+  func testEditorialLocationRequiresCurrentDraftAndMatchingRange() {
+    let id = UUID()
+    let context = DraftExecutionContext(draftID: id, profileID: UUID(), bodyRevision: 5)
+    let range = NSRange(location: 48, length: 4)
+    let issue = PreflightIssue(
+      severity: .warning, title: "编辑标记", message: "第 3 行", field: "body", relatedValue: "TODO",
+      ruleID: ContentHealthRuleID.editorialMarker.rawValue, bodyRange: range)
+    let row = PublishDrawerReadinessIssue.preflight(issue, draftID: id, prefix: "preflight")
+    XCTAssertTrue(row.isOptionalOptimization)
+    XCTAssertEqual(row.target, .body(query: "TODO", range: range))
+    XCTAssertTrue(row.canNavigate(using: .init(context: context, issues: [issue])))
+    XCTAssertFalse(row.canNavigate(using: nil))
+    var moved = issue
+    moved.bodyRange = NSRange(location: 88, length: 4)
+    XCTAssertFalse(row.canNavigate(using: .init(context: context, issues: [moved])))
+    let other = DraftExecutionContext(
+      draftID: UUID(), profileID: context.profileID, bodyRevision: 5)
+    XCTAssertFalse(row.canNavigate(using: .init(context: other, issues: [issue])))
+    let generic = PreflightIssue(severity: .error, title: "标题", message: "", field: "title")
+    XCTAssertTrue(
+      PublishDrawerReadinessIssue.preflight(generic, draftID: id, prefix: "preflight")
+        .canNavigate(using: nil))
+  }
+}

@@ -42,6 +42,12 @@ struct KnowledgeSourceHistoryView: View {
       ScrollView {
         VStack(alignment: .leading, spacing: 18) {
           sourceSummary
+          if document?.kind == .pdf, let revision = currentRevision,
+            revision.originalStorageReference != nil
+          {
+            KnowledgePDFPageRepairView(knowledge: knowledge, revision: revision)
+              .id(revision.id)
+          }
           if let refreshPreview { refreshComparison(refreshPreview) }
           if let localRepairPreview { localRepairComparison(localRepairPreview) }
           Divider()
@@ -58,6 +64,9 @@ struct KnowledgeSourceHistoryView: View {
     }
     .frame(minWidth: 760, idealWidth: 920, minHeight: 620, idealHeight: 760)
     .task(id: document?.currentRevisionID) {
+      if refreshPreview?.currentRevision.id != document?.currentRevisionID {
+        refreshPreview = nil
+      }
       await loadHistory()
     }
     .task {

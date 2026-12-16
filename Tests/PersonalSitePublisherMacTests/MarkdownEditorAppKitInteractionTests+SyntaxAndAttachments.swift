@@ -527,6 +527,7 @@ final class MarkdownEditorAppKitInteractionSyntaxAndAttachmentTests:
     XCTAssertNotNil(coordinator.pendingTextBindingValue)
     XCTAssertEqual(coordinator.bodyMarkdown, editedBodyA)
     XCTAssertEqual(coordinator.bodyUTF16Offset, initialOffsetA)
+    XCTAssertEqual(coordinator.sourceLineIndex.lastScannedUTF16Count, inserted.utf16.count)
     XCTAssertEqual(
       coordinator.sourceLineIndex.utf16Offset(forSourceLine: 4),
       (editedBodyA as NSString).length
@@ -544,6 +545,7 @@ final class MarkdownEditorAppKitInteractionSyntaxAndAttachmentTests:
     XCTAssertEqual(coordinator.currentDocumentID, docA)
     XCTAssertEqual(coordinator.bodyMarkdown, editedBodyA)
     XCTAssertEqual(coordinator.bodyUTF16Offset, initialOffsetA)
+    XCTAssertEqual(coordinator.sourceLineIndex.lastScannedUTF16Count, inserted.utf16.count)
     XCTAssertEqual(
       coordinator.sourceLineIndex.utf16Offset(forSourceLine: 4),
       (editedBodyA as NSString).length
@@ -564,6 +566,7 @@ final class MarkdownEditorAppKitInteractionSyntaxAndAttachmentTests:
     XCTAssertEqual(coordinator.currentDocumentID, docB)
     XCTAssertEqual(coordinator.bodyMarkdown, bodyB)
     XCTAssertEqual(coordinator.bodyUTF16Offset, offsetB)
+    XCTAssertEqual(coordinator.sourceLineIndex.lastScannedUTF16Count, bodyB.utf16.count)
     XCTAssertEqual(
       coordinator.sourceLineIndex.utf16Offset(forSourceLine: 3),
       ("alpha\nbeta\n" as NSString).length

@@ -15,9 +15,9 @@ enum DraftListFilter: String, CaseIterable, Identifiable {
 
   var id: String { rawValue }
 
-  static let primaryFilters: [DraftListFilter] = [.all, .pendingChanges, .draft, .attention]
+  static let primaryFilters: [DraftListFilter] = [.all, .draft, .ready, .published]
   static let overflowFilters: [DraftListFilter] = [
-    .ready, .published, .localOnly, .privateArticles, .checkFailed,
+    .pendingChanges, .attention, .localOnly, .privateArticles, .checkFailed,
   ]
 
   var quickFilterTitle: String {
@@ -52,14 +52,8 @@ enum DraftListFilter: String, CaseIterable, Identifiable {
     }
   }
 
-  var requiresTaskQueueState: Bool {
-    switch self {
-    case .checkFailed, .attention:
-      return true
-    case .all, .pendingChanges, .draft, .ready, .published, .localOnly, .privateArticles:
-      return false
-    }
-  }
+  var reviewFilter: DraftReviewFilter? { DraftReviewFilter(rawValue: rawValue) }
+  var requiresTaskQueueState: Bool { reviewFilter?.requiresTaskQueueState == true }
 
   func matches(
     _ draft: ArticleDraft,
@@ -70,19 +64,12 @@ enum DraftListFilter: String, CaseIterable, Identifiable {
     switch self {
     case .all:
       return true
-    case .pendingChanges:
-      guard !draft.isGeneralDraft else { return false }
-      return repositoryState == .localOnly || repositoryState == .projectSaved
-        || repositoryState == .localChanged
-    case .attention:
-      guard !draft.isGeneralDraft else { return false }
-      return taskState?.hasPreflightErrors == true || taskState?.hasPreflightWarnings == true
-        || taskState?.hasImageIssues == true || repositoryState?.hasSyncProblem == true
-        || draft.status == .failed || hasAdditionalRisk
+    case .pendingChanges, .attention, .checkFailed:
+      return reviewFilter?.matches(
+        draft, taskState: taskState, repositoryState: repositoryState,
+        hasAdditionalRisk: hasAdditionalRisk) == true
     case .draft:
       return draft.articleState == .draft
-    case .checkFailed:
-      return taskState?.hasPreflightErrors == true
     case .ready:
       return draft.articleState == .ready
     case .published:
@@ -410,7 +397,7 @@ struct WritingDraftRow: View {
       titleText
       statusAndMetadataLine
     }
-    .padding(.vertical, WorkbenchSpacing.tight)
+    .padding(.vertical, WorkbenchSpacing.control)
     .help(presentation.help)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(presentation.help)
@@ -460,7 +447,7 @@ extension WritingDraftRow {
 
   private var titleText: some View {
     Text(presentation.title)
-      .font(.workbenchBody.weight(.medium))
+      .font(.workbenchTitle3.weight(.semibold))
       .workbenchTruncatedIdentity(
         presentation.title,
         lineLimit: 2,

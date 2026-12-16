@@ -114,22 +114,9 @@ extension WorkbenchHeadlessService {
     to replacement: inout ArticleDraft,
     in snapshot: WorkbenchSnapshot
   ) {
-    guard
-      let profile = snapshot.profiles.first(where: { $0.id == previous.siteProfileID }),
-      previous.slug != replacement.slug,
-      !previous.isGeneralDraft
+    guard let profile = snapshot.profiles.first(where: { $0.id == previous.siteProfileID })
     else { return }
-    let resolver = SiteArticleURLResolver()
-    let oldRoute = resolver.relativeWebPath(
-      from: profile.markdownPath(for: previous), profile: profile,
-      permalink: previous.permalink)
-    let newRoute = resolver.relativeWebPath(
-      from: profile.markdownPath(for: replacement), profile: profile,
-      permalink: replacement.permalink)
-    if oldRoute != newRoute {
-      replacement.recordPendingSlugRedirectPath(oldRoute)
-      replacement.pendingSlugRedirectPaths.removeAll { $0 == newRoute }
-    }
+    SlugChangeRedirectService.recordRouteChange(from: previous, to: &replacement, profile: profile)
   }
 
   func commitUpdatedSnapshot(

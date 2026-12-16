@@ -133,9 +133,28 @@ window.RepoPressAreas.register('site', async ctx => {
   const columns = element('div', '', 'area-columns site-body');
   const listing = element('section', '', 'area-list library-sidebar site-sidebar');
   const detail = element('section', '', 'area-detail site-main-pane');
+  const drawerScrim = element('div', '', 'drawer-scrim');
+  drawerScrim.hidden = true;
+  drawerScrim.addEventListener('click', () => {
+    root.classList.remove('sidebar-open');
+    drawerScrim.hidden = true;
+  });
+  const syncSiteScrim = () => {
+    const open = root.classList.contains('sidebar-open');
+    sidebarToggle.setAttribute('aria-expanded', String(open));
+    drawerScrim.hidden = !(open && window.innerWidth >= 651 && window.innerWidth <= 959);
+  };
+  syncSiteScrim();
+  const siteScrimObserver = new MutationObserver(syncSiteScrim);
+  siteScrimObserver.observe(root, { attributes: true, attributeFilter: ['class'] });
+  window.addEventListener('resize', syncSiteScrim);
+  ctx.onLeave?.(() => {
+    siteScrimObserver.disconnect();
+    window.removeEventListener('resize', syncSiteScrim);
+  });
   listing.setAttribute('aria-label', ui("站点页面"));
   detail.setAttribute('aria-label', ui("站点信息与页面编辑"));
-  columns.append(listing, detail);
+  columns.append(listing, detail, drawerScrim);
   root.append(toolbar, columns);
 
   function markDirty(value) { dirty = value; setDirty(value); }
@@ -462,8 +481,70 @@ window.RepoPressAreas.register('site', async ctx => {
     ctx.showDetail();
   }
 
+  async function showDevices() {
+    const data = await api('devices', {});
+    if (!isCurrent()) return;
+    activeSection = 'devices';
+    current = null;
+    markDirty(false);
+    selectRow(null);
+    const card = element('section', '', 'library-card');
+    const devices = Array.isArray(data.devices) ? data.devices : [];
+    const headerRow = element('div', '', 'area-actions');
+    const refreshBtn = button(ui("刷新列表"), () => run(showDevices));
+    headerRow.append(refreshBtn);
+    if (data.canRevoke && devices.some(d => !d.isCurrent)) {
+      const revokeOthersBtn = button(ui("断开其他所有设备"), () => run(async () => {
+        if (!window.confirm(ui("断开除当前设备以外的所有会话与已记住设备？"))) return;
+        const res = await api('device-revoke', { allOthers: true, confirmed: true });
+        await showDevices();
+        notice(ui("已断开 ") + (res.revoked || 0) + ui(" 个其他设备会话。"));
+      }));
+      headerRow.append(revokeOthersBtn);
+    }
+    card.append(headerRow);
+    if (!data.canRevoke) {
+      card.append(element('p', ui("当前为明文局域网 HTTP 连接，仅可查看设备；吊销其他设备需使用 HTTPS 或本机回环连接。"), 'muted'));
+    }
+    if (!devices.length) {
+      card.append(element('p', ui("暂无活动会话或已记住设备。"), 'area-empty'));
+    } else {
+      const ul = element('ul', '', 'writing-tool-list');
+      for (const dev of devices) {
+        const li = element('li', '', 'writing-tool-row');
+        const info = element('div', '');
+        const title = element('strong', (dev.name || ui("未命名设备")) + ' (' + dev.id + ')');
+        const badges = [
+          dev.isCurrent ? ui("当前设备") : '',
+          dev.online ? ui("在线") : ui("离线"),
+          dev.remembered ? ui("已记住") : ui("临时会话"),
+          dev.plainHTTP ? 'HTTP' : 'HTTPS'
+        ].filter(Boolean).join(' · ');
+        const meta = element('small', badges + ' · ' + ui("最近活跃 ") + new Date(dev.lastSeenAt).toLocaleString(), 'muted');
+        info.append(title, document.createElement('br'), meta);
+        li.append(info);
+        if (data.canRevoke && !dev.isCurrent) {
+          const revokeBtn = button(ui("吊销"), () => run(async () => {
+            if (!window.confirm(ui("吊销设备「") + (dev.name || dev.id) + ui("」的访问授权？"))) return;
+            await api('device-revoke', { id: dev.id, confirmed: true });
+            await showDevices();
+            notice(ui("已吊销该设备授权。"));
+          }));
+          li.append(revokeBtn);
+        }
+        ul.append(li);
+      }
+      card.append(ul);
+    }
+    detail.replaceChildren(element('h3', ui("设备与会话")), card);
+    ctx.showDetail();
+  }
+
   async function showStorageAndBackup() {
-    const data = await api('site/storage', {});
+    const [data, backupsData] = await Promise.all([
+      api('site/storage', {}),
+      api('site/backups', {}).catch(() => null)
+    ]);
     if (!isCurrent()) return;
     activeSection = 'storage';
     current = null;
@@ -476,6 +557,7 @@ window.RepoPressAreas.register('site', async ctx => {
       dl.append(element('dt', ui(row.label)), element('dd', formatBytes(row.bytes) + ' (' + row.files + ui(" 个文件") + ')'));
     }
     card.append(dl);
+    const sections = [element('h3', ui("存储占用与备份")), card];
     if ((data.volumes || []).length) {
       const volCard = element('section', '', 'library-card');
       volCard.append(element('h4', ui("磁盘卷可用空间")));
@@ -490,9 +572,13 @@ window.RepoPressAreas.register('site', async ctx => {
           meter
         );
       }
+      sections.push(volCard);
+    }
+    if (overview?.capabilities?.workspaceBackup) {
       const backupCard = element('section', '', 'library-card');
       backupCard.append(
         element('h4', ui("在线数据库备份")),
+        element('p', ui("上限 512 MiB。站点文章、图片、回收文件和配置需要另做完整冷备。"), 'muted'),
         element('p', ui("导出包含 SQLite 在线一致性快照（资料库、RSS、高亮、草稿、模板、写作风格、操作日志）及 SHA-256 校验清单的 ZIP 包，不包含 API 密钥与设备凭据。"), 'muted'),
         button(ui("导出在线数据库备份 (.zip)"), () => run(async () => {
           if (!window.confirm(ui('导出包含所有站点的工作台数据库？'))) return;
@@ -505,11 +591,52 @@ window.RepoPressAreas.register('site', async ctx => {
           notice(ui("已导出备份：") + a.download + ' (' + formatBytes(blob.size) + ')');
         }))
       );
-      detail.replaceChildren(element('h3', ui("存储占用与备份")), card, volCard);
-      if (overview?.capabilities?.workspaceBackup) detail.append(backupCard);
-    } else {
-      detail.replaceChildren(element('h3', ui("存储占用与备份")), card);
+      sections.push(backupCard);
     }
+    if (backupsData) {
+      const schedCard = element('section', '', 'library-card');
+      schedCard.append(element('h4', ui("定时自动备份与本地快照")));
+      const sched = backupsData.schedule || {};
+      const statusText = sched.enabled
+        ? (ui("已启用定时备份：每 ") + sched.intervalHours + ui(" 小时自动快照，最多保留 ") + sched.maxRetained + ui(" 份。"))
+        : ui("未开启定时自动备份（可在宿主机 workbench.json 中设置 backupSchedule 启用）。");
+      schedCard.append(element('p', statusText, 'muted'));
+      if (backupsData.lastRun?.exportedAt) {
+        schedCard.append(element('p', ui("最近一次快照：") + new Date(backupsData.lastRun.exportedAt).toLocaleString() + ' · ' + backupsData.lastRun.filename, 'muted'));
+      }
+      if (backupsData.canRunBackup) {
+        schedCard.append(button(ui("立即创建本地快照"), () => run(async () => {
+          if (!window.confirm(ui("立即在 NAS 数据目录创建一份本地 SQLite 备份快照？"))) return;
+          const created = await api('site/backup-run', { confirmed: true });
+          await showStorageAndBackup();
+          notice(ui("已创建本地快照：") + created.filename);
+        })));
+      } else if (sched.enabled) {
+        schedCard.append(element('p', ui("在 workbench.json 启用 allowWorkspaceBackup 后可在浏览器手动创建或下载快照。"), 'muted'));
+      }
+      const items = Array.isArray(backupsData.items) ? backupsData.items : [];
+      if (items.length) {
+        const ul = element('ul', '', 'writing-tool-list');
+        for (const item of items) {
+          const li = element('li', '', 'writing-tool-row');
+          li.append(element('span', item.filename + ' · ' + formatBytes(item.size)));
+          if (backupsData.canRunBackup) {
+            li.append(button(ui("下载"), () => run(async () => {
+              const blob = await api('site/backup-download', { filename: item.filename, confirmed: true, download: true });
+              const a = document.createElement('a');
+              a.href = URL.createObjectURL(blob);
+              a.download = item.filename;
+              a.click();
+              setTimeout(() => URL.revokeObjectURL(a.href), 20000);
+            })));
+          }
+          ul.append(li);
+        }
+        schedCard.append(ul);
+      }
+      sections.push(schedCard);
+    }
+    detail.replaceChildren(...sections);
     ctx.showDetail();
   }
 
@@ -641,9 +768,43 @@ window.RepoPressAreas.register('site', async ctx => {
     const countText = element('p', '', 'muted health-result-count');
     filterCard.append(filters, sevPills, countText);
 
+    const isLinuxHost = document.documentElement.dataset.workbenchHost === 'linux';
     const issuesHost = element('div', '', 'health-issues-host');
+    const linkAuditHost = element('div', '', 'health-link-audit-host');
     const footerActions = element('div', '', 'area-actions');
     footerActions.append(button(ui("重新体检"), () => { if (canLeave()) run(showHealth); }));
+    if (isLinuxHost) {
+      footerActions.append(button(ui("外链死链巡检"), () => run(async () => {
+        if (!window.confirm(ui("向文章中的外部 HTTPS/HTTP 链接发送探测请求检查死链（最多检查前 40 条外链）？"))) return;
+        notice(ui("正在探测文章外链状态…"));
+        const audit = await api('site/link-audit', { checkExternal: true, confirmed: true, maxExternal: 40 });
+        if (!isCurrent()) return;
+        const auditCard = element('section', '', 'library-card');
+        auditCard.append(
+          element('h4', ui("外链死链巡检结果")),
+          element('p', ui("共发现 ") + audit.externalTotal + ui(" 条外部链接，已探测 ") + audit.externalChecked + ui(" 条，异常 ") + audit.brokenExternal.length + ui(" 条。"), 'muted')
+        );
+        if (!audit.brokenExternal.length) {
+          auditCard.append(element('p', ui("已探测的外链均可正常访问。"), 'muted'));
+        } else {
+          const ul = element('ul', '', 'writing-tool-list');
+          for (const item of audit.brokenExternal) {
+            const li = element('li', '', 'writing-tool-row');
+            const info = element('div', '');
+            const statusText = item.status ? ('HTTP ' + item.status) : (item.error || ui("无法访问"));
+            info.append(element('strong', item.url), document.createElement('br'), element('small', statusText + ' · ' + (item.articles || []).map(a => a.title + ' (L' + a.line + ')').join('、'), 'muted'));
+            li.append(info);
+            if (item.articles?.[0]?.id) {
+              li.append(button(ui("打开文章"), () => ctx.openWriting(item.articles[0].id)));
+            }
+            ul.append(li);
+          }
+          auditCard.append(ul);
+        }
+        linkAuditHost.replaceChildren(auditCard);
+        notice('');
+      })));
+    }
 
     function renderIssues() {
       const q = healthQuery.trim().toLocaleLowerCase();
@@ -720,6 +881,15 @@ window.RepoPressAreas.register('site', async ctx => {
               jump.className = 'health-jump';
               row.append(jump);
             }
+            if (isLinuxHost && issue.suppressible && issue.fingerprint) {
+              const muteBtn = button(ui("忽略此项"), () => run(async () => {
+                await api('site/health-suppress', { action: 'suppress', category: issue.category, fingerprint: issue.fingerprint });
+                await showHealth(false);
+                notice(ui("已忽略该体检项（正文修改后将自动重新检查）。"));
+              }));
+              muteBtn.className = 'text-button';
+              row.append(muteBtn);
+            }
             list.append(row);
           }
           section.append(list);
@@ -733,7 +903,31 @@ window.RepoPressAreas.register('site', async ctx => {
       healthQuery = searchInput.value;
       renderIssues();
     });
-    detail.replaceChildren(heading, summary, filterCard, issuesHost, footerActions);
+    const suppressedList = Array.isArray(report.suppressedIssues) ? report.suppressedIssues : [];
+    const suppressedNodes = [];
+    if (isLinuxHost && suppressedList.length) {
+      const supDetails = element('details', '', 'library-card');
+      supDetails.append(element('summary', ui("已忽略的体检项") + ' (' + suppressedList.length + ')'));
+      const supUl = element('ul', '', 'writing-tool-list');
+      for (const item of suppressedList) {
+        const li = element('li', '', 'writing-tool-row');
+        li.append(
+          element('span', (item.draftTitle ? item.draftTitle + ' · ' : '') + (item.title ? ui(item.title) : ui("检查项"))),
+          button(ui("恢复显示"), () => run(async () => {
+            await api('site/health-suppress', { action: 'restore', fingerprint: item.fingerprint });
+            await showHealth(false);
+          }))
+        );
+        supUl.append(li);
+      }
+      supDetails.append(supUl, button(ui("全部恢复"), () => run(async () => {
+        await api('site/health-suppress', { action: 'clear' });
+        await showHealth(false);
+        notice(ui("已恢复全部已忽略的体检项。"));
+      })));
+      suppressedNodes.push(supDetails);
+    }
+    detail.replaceChildren(heading, summary, filterCard, issuesHost, linkAuditHost, ...suppressedNodes, footerActions);
     renderIssues();
     if (navigate) ctx.showDetail();
   }
@@ -916,6 +1110,172 @@ window.RepoPressAreas.register('site', async ctx => {
     });
   }
 
+  function showWorkspaceExchange() {
+    activeSection = 'exchange';
+    current = null;
+    selectRow(null);
+    markDirty(false);
+
+    const exportCard = element('section', '', 'library-card area-form');
+    exportCard.append(
+      element('h4', ui("导出 .rpworkspaceexchange（兼容 Mac / iOS）")),
+      element('p', ui("导出当前站点的文章、本地草稿与内嵌图片为标准 v2 交换包（含 SHA-256 完整性摘要，不含密码与凭据）。"), 'muted')
+    );
+    const incSite = element('input'); incSite.type = 'checkbox'; incSite.checked = true;
+    const incLocal = element('input'); incLocal.type = 'checkbox'; incLocal.checked = true;
+    const incAtt = element('input'); incAtt.type = 'checkbox'; incAtt.checked = true;
+    const makeCheck = (cb, text) => {
+      const lb = element('label', '', 'inline-check');
+      lb.append(cb, document.createTextNode(' ' + text));
+      return lb;
+    };
+    exportCard.append(
+      makeCheck(incSite, ui("包含站点文章")),
+      makeCheck(incLocal, ui("包含仅本地草稿")),
+      makeCheck(incAtt, ui("内嵌可读取的图片附件"))
+    );
+    const exportBtn = button(ui("导出跨设备交换包"), () => run(async () => {
+      if (!incSite.checked && !incLocal.checked) {
+        notice(ui("请至少勾选站点文章或本地草稿。"));
+        return;
+      }
+      notice(ui("正在生成跨设备交换包…"));
+      const res = await api('site/exchange-export', {
+        includeSite: incSite.checked,
+        includeLocal: incLocal.checked,
+        includeAttachments: incAtt.checked
+      });
+      const blob = new Blob([res.content], { type: 'application/json;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = res.filename || 'workspace.rpworkspaceexchange';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 15000);
+      notice(ui("已导出交换包：") + res.filename + '（' + res.manifest.itemCounts.drafts + ui(" 篇）"));
+    }));
+    exportBtn.className = 'primary';
+    exportCard.append(exportBtn);
+
+    const importCard = element('section', '', 'library-card area-form');
+    importCard.append(
+      element('h4', ui("导入并对比 .rpworkspaceexchange")),
+      element('p', ui("选择 Mac 或 iOS 导出的交换包，先校验 SHA-256 与现有文章差异，再按勾选非破坏性追加导入。"), 'muted')
+    );
+    const fileInput = element('input');
+    fileInput.type = 'file';
+    fileInput.accept = '.rpworkspaceexchange,.json,application/json';
+    const destSel = element('select');
+    destSel.append(
+      new Option(ui("导入为仅本地草稿（推荐，不改动站点文件）"), 'localDraft'),
+      new Option(ui("导入为站点未发布草稿（含图片附件）"), 'siteDraft')
+    );
+    const destLabel = element('label', ui("导入目标"));
+    destLabel.append(destSel);
+    const review = element('div', '', 'area-form');
+    let cachedText = '';
+
+    const statusLabels = {
+      new: ui("新增"),
+      identical: ui("内容相同"),
+      modified: ui("有差异"),
+      'slug-conflict': ui("路径冲突")
+    };
+    const fieldLabels = {
+      title: ui("标题"),
+      summary: ui("摘要"),
+      slug: ui("网址别名"),
+      tags: ui("标签"),
+      categories: ui("分类"),
+      authors: ui("作者"),
+      visibility: ui("私密状态"),
+      bodyMarkdown: ui("正文")
+    };
+
+    const previewBtn = button(ui("校验并对比交换包"), () => run(async () => {
+      const f = fileInput.files?.[0];
+      if (!f) { notice(ui("请先选择一个 .rpworkspaceexchange 文件。")); return; }
+      if (f.size > 8 * 1024 * 1024) { notice(ui("交换包不能超过 8 MiB。")); return; }
+      cachedText = await f.text();
+      notice(ui("正在校验摘要与对比现有文章…"));
+      const plan = await api('site/exchange-preview', { data: cachedText });
+      review.replaceChildren();
+      const s = plan.summary || {};
+      review.append(element('p',
+        ui("校验通过（v") + plan.manifest.version + ui("）· 共 ") + s.total + ui(" 篇：新增 ") + s.newCount
+        + ui(" · 差异 ") + s.modifiedCount + ui(" · 冲突 ") + s.conflictCount + ui(" · 相同 ") + s.identicalCount
+        + (s.attachmentCount ? ' · ' + s.attachmentCount + ui(" 个附件") : '')
+      ));
+
+      const rowsBox = element('div', '', 'writing-tool-list');
+      const controls = [];
+      for (const item of (plan.items || [])) {
+        const row = element('div', '', 'writing-tool-row');
+        row.style.flexDirection = 'column';
+        row.style.alignItems = 'stretch';
+        row.style.gap = '4px';
+        const head = element('label', '', 'inline-check');
+        const cb = element('input');
+        cb.type = 'checkbox';
+        cb.checked = Boolean(item.recommendedImport);
+        const badge = '[' + (statusLabels[item.status] || item.status) + '] ';
+        head.append(cb, document.createTextNode(' ' + badge + item.title + (item.visibility === 'private' ? ' · ' + ui("私密") : '')));
+        row.append(head);
+
+        const metaParts = [];
+        if (item.sourceProfileName) metaParts.push(ui("来源：") + item.sourceProfileName);
+        if (item.attachmentCount) metaParts.push(item.attachmentCount + ui(" 个附件"));
+        if (item.targetWordCount) metaParts.push(ui("目标字数：") + item.targetWordCount + ui(" 字"));
+        if (item.privateMasked) metaParts.push(ui("私密文章不展示正文差异"));
+        else if (item.changedFields?.length) {
+          metaParts.push(ui("差异字段：") + item.changedFields.map(k => fieldLabels[k] || k).join('、'));
+        }
+        if (item.matchedLocalTitle) metaParts.push(ui("本机对应：") + item.matchedLocalTitle);
+        if (metaParts.length) row.append(element('div', metaParts.join(' · '), 'muted'));
+
+        let slugInput = null;
+        if (item.status === 'slug-conflict' || item.slug) {
+          const slugRow = element('label', ui("目标 Slug "), 'inline-check');
+          slugInput = element('input');
+          slugInput.type = 'text';
+          slugInput.value = item.status === 'slug-conflict' ? (item.slug + '-import') : item.slug;
+          slugRow.append(slugInput);
+          row.append(slugRow);
+        }
+        controls.push({ cb, item, slugInput });
+        rowsBox.append(row);
+      }
+
+      const confirmBtn = button(ui("确认导入所选草稿"), () => run(async () => {
+        const chosen = controls.filter(c => c.cb.checked);
+        if (!chosen.length) { notice(ui("请先勾选要导入的草稿。")); return; }
+        const selectedDraftIDs = chosen.map(c => c.item.id);
+        const slugOverrides = {};
+        for (const c of chosen) {
+          if (c.slugInput && c.slugInput.value.trim()) slugOverrides[c.item.id] = c.slugInput.value.trim();
+        }
+        const imported = await api('site/exchange-import', {
+          data: cachedText,
+          selectedDraftIDs,
+          destination: destSel.value,
+          slugOverrides,
+          confirmed: true
+        });
+        review.replaceChildren(element('p',
+          ui("导入完成：已追加 ") + (imported.imported || []).length + ui(" 篇草稿")
+          + (imported.attachmentsWritten ? ui("，写入 ") + imported.attachmentsWritten + ui(" 个图片附件") : '') + '。'
+        ));
+        notice(ui("跨设备交换包导入完成。"));
+      }));
+      confirmBtn.className = 'primary';
+      review.append(rowsBox, confirmBtn);
+      notice('');
+    }));
+
+    importCard.append(fileInput, destLabel, previewBtn, review);
+    detail.replaceChildren(element('h2', ui("跨设备工作区交换（.rpworkspaceexchange）")), exportCard, importCard);
+    ctx.showDetail();
+  }
+
   async function showConflicts() {
     const list = await api('site/conflicts');
     activeSection = 'conflicts';
@@ -928,13 +1288,21 @@ window.RepoPressAreas.register('site', async ctx => {
       for (const path of list.paths) pathActions.append(button(path, () => run(async () => {
         const conflict = await api('site/conflict-open', {path});
         const body = element('textarea'); body.rows=12; body.value=conflict.final ?? '';
-        body.oninput=()=>markDirty(true);
+        const markerHint = element('p', ui('请先处理剩余的 Git 冲突标记。'));
+        const refreshResolution = (edited = true) => {
+          let text = body.value;
+          for (const example of conflict.examples ?? []) text = text.replace(example.replace(/\r\n?/gu, '\n'), '\n');
+          stageBtn.disabled = /^(?:<{7,}|>{7,}|\|{7,})(?:[ \t]|\r?$)/mu.test(text);
+          markerHint.hidden = !stageBtn.disabled;
+          if (edited) markDirty(true);
+        };
+        body.oninput = () => refreshResolution();
         const finalLabel=element('label', ui("最终文本")); finalLabel.append(body);
         const versions=element('div', '', 'conflict-versions');
         for (const [key,title] of [['base', ui("共同基线")], ['ours', ui("本地版本")], ['theirs', ui("对方版本")]]) {
           const box=element('details', '', 'library-card');
           box.append(element('summary', title), element('pre', conflict[key] ?? ui("该版本没有这个文件。"), 'area-reading-text'));
-          if (conflict[key] != null) box.append(button(ui("采用")+title, () => {body.value=conflict[key]; markDirty(true);}));
+          if (conflict[key] != null) box.append(button(ui("采用")+title, () => {body.value=conflict[key]; refreshResolution();}));
           versions.append(box);
         }
         if (conflict.fields && conflict.blocks) {
@@ -944,7 +1312,7 @@ window.RepoPressAreas.register('site', async ctx => {
           const choices = {fields:Object.create(null), blocks:Object.create(null)};
           const compose = button(ui("生成合并结果"), () => run(async () => {
             const result = await api('site/conflict-compose', {path, version:conflict.version, ...choices});
-            body.value = result.text; markDirty(true);
+            body.value = result.text; refreshResolution();
           }));
           for (const item of rows) {
             const group=element('fieldset'), picker=element('select');
@@ -952,7 +1320,7 @@ window.RepoPressAreas.register('site', async ctx => {
             for (const [id,label] of [['base', ui("共同基线")], ['local', ui("本地版本")], ['remote', ui("对方版本")]])
               group.append(element('strong', label), element('pre', item[id], 'area-reading-text'));
             picker.append(new Option(ui("选择版本"), ''), new Option(ui("本地版本"), 'local'), new Option(ui("对方版本"), 'remote'));
-            if (item.kind==='blocks') picker.append(new Option(ui("两段都保留"), 'both'));
+            if (item.kind==='blocks' && !item.metadata) picker.append(new Option(ui("两段都保留"), 'both'));
             picker.setAttribute('aria-label', item.label);
             picker.onchange=() => {choices[item.kind][item.id]=picker.value; compose.disabled=rows.some(r=>!choices[r.kind][r.id]);};
             group.append(picker); section.append(group);
@@ -968,6 +1336,8 @@ window.RepoPressAreas.register('site', async ctx => {
         finalCard.append(finalLabel);
         const resolveActions = element('div', '', 'area-actions');
         const stageBtn = button(ui("暂存解决结果"), () => resolve(false));
+        refreshResolution(false);
+        finalCard.append(markerHint);
         stageBtn.className = 'primary';
         resolveActions.append(stageBtn);
         if (conflict.canDelete) resolveActions.append(button(ui("删除文件并暂存"), () => resolve(true)));
@@ -1003,6 +1373,8 @@ window.RepoPressAreas.register('site', async ctx => {
     }));
     views.append(navBtn(ui("内容迁移"), 'migration', () => { if (canLeave()) showMigration(); }));
     if (isLinuxHost) {
+      views.append(navBtn(ui("跨设备交换包"), 'exchange', () => { if (canLeave()) showWorkspaceExchange(); }));
+      views.append(navBtn(ui("设备与会话"), 'devices', () => { if (canLeave()) run(showDevices); }));
       views.append(navBtn(ui("存储占用与备份"), 'storage', () => { if (canLeave()) run(showStorageAndBackup); }));
       views.append(navBtn(ui("操作日志"), 'operations', () => { if (canLeave()) run(showOperations); }));
     }
@@ -1066,6 +1438,7 @@ window.RepoPressAreas.register('site', async ctx => {
     if (!background || !sameSite || activeSection === 'overview' ||
         (activeSection === 'page' && !overview.pages.some(page => page.id === current?.id))) {
       showOverview();
+      if (!background && window.innerWidth <= 650) ctx.showDetail();
     } else if (activeSection === 'health') {
       await showHealth(false);
     } else if (activeSection === 'history') {
@@ -1316,8 +1689,12 @@ window.RepoPressAreas.register('site', async ctx => {
     await refresh();
     if (ctx.section === 'health' && isCurrent()) {
       await showHealth();
-    } else if (ctx.section === 'history' && ctx.documentID && isCurrent()) {
-      await showHistory(true, ctx.documentID);
+    } else if (ctx.section === 'history' && isCurrent()) {
+      await showHistory(true, ctx.documentID || null);
+    } else if (ctx.section === 'settings' && isCurrent()) {
+      showSettings();
+    } else if (ctx.section === 'migration' && isCurrent()) {
+      showMigration();
     }
   });
   if (ctx.section === 'history' && activeSection === 'history' && isCurrent()) {

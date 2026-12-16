@@ -137,6 +137,28 @@ final class MarkdownEditorColumnLayoutTests: XCTestCase {
     XCTAssertNil(fixture.scrollView.window)
   }
 
+  func testInspectorWidthChangeRepaintsCardsEvenWithTheSameTextInset() async throws {
+    let fixture = try makeNativeFixture(width: 990)
+    let scroll = fixture.scrollView
+    let text = fixture.textView
+    let inset = text.textContainerInset
+    let repainted = expectation(description: "Card geometry follows the committed column width")
+    repainted.assertForOverFulfill = true
+    var widths: [CGFloat] = []
+    scroll.onTextColumnReflow = {
+      widths.append(text.textContainer?.containerSize.width ?? 0)
+      repainted.fulfill()
+    }
+    defer { scroll.onTextColumnReflow = nil }
+    scroll.setFrameSize(NSSize(width: 670, height: 400))
+    scroll.layout()
+    scroll.completeDeferredFrameReflow()
+    scroll.layout()
+    XCTAssertEqual(text.textContainerInset, inset)
+    await fulfillment(of: [repainted], timeout: 2)
+    XCTAssertEqual(widths, [638])
+  }
+
   func testNativeColumnGeometryPublishesCoalescedFinalWidthWithoutAWindow() async throws {
     let fixture = try makeNativeFixture(width: 1000)
     var delivered: [MarkdownEditorColumnGeometry] = []

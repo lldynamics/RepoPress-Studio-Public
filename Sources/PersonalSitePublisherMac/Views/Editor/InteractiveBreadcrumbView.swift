@@ -1,14 +1,15 @@
 import AppKit
 import SwiftUI
 
-/// One truncated path in the metadata row; the menu retains the former
-/// breadcrumb's copy, parent-path and Finder operations at every width.
+/// Keep file commands beside the title without repeating the inspector path.
 struct InteractiveBreadcrumbView: View {
   let markdownPath: String
   let fileURL: URL?
 
   var body: some View {
     Menu {
+      Text(verbatim: markdownPath)
+      Divider()
       breadcrumbActions
       if !parentPaths.isEmpty {
         Divider()
@@ -21,11 +22,10 @@ struct InteractiveBreadcrumbView: View {
         }
       }
     } label: {
-      Text(verbatim: markdownPath)
-        .font(.workbenchMetadata.monospaced())
+      Image(systemName: "folder")
+        .font(.workbenchBody)
         .foregroundStyle(.workbenchSecondary)
-        .lineLimit(1)
-        .truncationMode(.middle)
+        .frame(width: 28, height: 28)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("显示完整路径和操作")
         .accessibilityValue(markdownPath)

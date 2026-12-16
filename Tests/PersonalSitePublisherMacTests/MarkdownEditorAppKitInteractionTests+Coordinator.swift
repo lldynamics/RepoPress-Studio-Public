@@ -9,6 +9,38 @@ import XCTest
 @MainActor
 final class MarkdownEditorAppKitInteractionCoordinatorTests: MarkdownEditorAppKitInteractionTestCase
 {
+  func testLiteralBodyChangesSurviveBindingFlushAndTheNextEdit() {
+    var text = "Café"
+    var live = [String]()
+    var committed = [String]()
+    let coordinator = MacMarkdownTextView.Coordinator(
+      text: Binding(get: { text }, set: { text = $0 }),
+      bodyMarkdown: text, bodyUTF16Offset: 0,
+      selectedRange: .constant(.init(location: 0, length: 0)),
+      isFrontMatterSelection: .constant(false),
+      comfortConfiguration: MarkdownEditorComfortConfiguration(), diagnostics: [],
+      onStatisticsChanged: { _ in }, onPasteMessage: { _ in },
+      onLiveBodyChange: { previous, updated in
+        XCTAssertEqual(Array(previous.utf8), Array((live.last ?? "Café").utf8))
+        live.append(updated)
+      },
+      onScrollPositionChanged: { _ in }, onDroppedFiles: { _ in }
+    )
+    coordinator.onDocumentTextCommitted = { _, next in committed.append(next) }
+    let view = NSTextView()
+    for value in ["Cafe\u{301}", "Cafe\u{301}!", "Café!"] {
+      view.string = value
+      coordinator.textDidChange(Notification(name: NSText.didChangeNotification, object: view))
+      coordinator.flushPendingBindingWrites(notifyingDocumentCommit: true)
+      XCTAssertEqual(Array(text.utf8), Array(value.utf8))
+      XCTAssertEqual(live.last.map { Array($0.utf8) }, Array(value.utf8))
+      XCTAssertEqual(committed.last.map { Array($0.utf8) }, Array(value.utf8))
+    }
+    XCTAssertEqual(live.count, 3)
+    XCTAssertEqual(committed.count, 3)
+    XCTAssertTrue(coordinator.updateRepresentedText("Cafe\u{301}!"))
+  }
+
   func testEquivalentAppKitSelectionDoesNotRepublishSwiftUIBindings() {
     var text = "正文"
     var selectedRange = NSRange(location: 0, length: 0)
@@ -200,7 +232,10 @@ final class MarkdownEditorAppKitInteractionCoordinatorTests: MarkdownEditorAppKi
       Notification(name: NSText.didChangeNotification, object: textView)
     )
 
-    XCTAssertEqual(liveBodyChanges.last?.1, "n正文")
+    XCTAssertEqual(coordinator.bodyMarkdown, "n正文")
+    coordinator.flushPendingBindingWrites(notifyingDocumentCommit: true)
+    XCTAssertTrue(liveBodyChanges.isEmpty)
+    XCTAssertFalse(coordinator.updateRepresentedText("正文"))
     XCTAssertEqual(text, "正文")
     XCTAssertEqual(textWriteCount, 0)
 
@@ -298,6 +333,8 @@ final class MarkdownEditorAppKitInteractionCoordinatorTests: MarkdownEditorAppKi
 
     XCTAssertTrue(textView.hasMarkedText())
     XCTAssertEqual(textView.string, "ni正文")
+    XCTAssertEqual(coordinator.bodyMarkdown, "ni正文")
+    XCTAssertTrue(liveBodyChanges.isEmpty)
     XCTAssertEqual(textView.markedRange(), NSRange(location: 0, length: 2))
     XCTAssertEqual(textView.selectedRange(), NSRange(location: 2, length: 0))
 
@@ -312,8 +349,10 @@ final class MarkdownEditorAppKitInteractionCoordinatorTests: MarkdownEditorAppKi
     XCTAssertEqual(textView.selectedRange(), NSRange(location: 1, length: 0))
     XCTAssertEqual(
       liveBodyChanges.map { $0.1 },
-      ["(正文", "ni正文", "你正文"]
+      ["你正文"]
     )
+
+    XCTAssertEqual(liveBodyChanges.first?.0, "正文")
 
     // A SwiftUI update carrying the old body/caret must not overwrite the
     // live committed NSTextView state before the trailing binding flush.
@@ -642,6 +681,50 @@ final class MarkdownEditorAppKitInteractionCoordinatorTests: MarkdownEditorAppKi
 
     XCTAssertEqual(text, "正文")
     XCTAssertEqual(textWriteCount, 0)
+  }
+
+  func testLongDocumentEchoesKeepNativeEditsUntilAnExternalReplacement() {
+    let prefix = String(repeating: "正文🚀\r\n", count: 12_000)
+    let committed = prefix + "甲"
+    let coordinator = makeCoordinator(
+      source: committed, bodyMarkdown: committed, bodyUTF16Offset: 0)
+    let storage = NSMutableAttributedString(string: committed)
+    let tail = NSRange(location: prefix.utf16.count, length: 1)
+    for replacement in ["乙", "甲", "丙"] {
+      storage.replaceCharacters(in: tail, with: replacement)
+      coordinator.enqueueTextBindingWrite(storage.string)
+      coordinator.enqueueSelectionBindingWrite(range: tail, isFrontMatterSelection: false)
+      XCTAssertFalse(coordinator.updateRepresentedText(committed))
+      XCTAssertFalse(coordinator.updateRepresentedText(prefix + replacement))
+      XCTAssertEqual(coordinator.pendingTextBindingValue, storage.string)
+      XCTAssertEqual(coordinator.pendingSelectedRangeBindingValue, tail)
+    }
+
+    let external = prefix + "丁"
+    XCTAssertTrue(coordinator.updateRepresentedText(external))
+    coordinator.flushPendingBindingWrites()
+    XCTAssertEqual(coordinator.representedText, external)
+    XCTAssertEqual(coordinator.text, committed)
+    XCTAssertEqual(coordinator.selectedRange, NSRange(location: 0, length: 0))
+  }
+
+  func testComposerBodyComparisonPreservesUnicodeAndRequiresTheWholeBody() {
+    let prefix = "---\ntitle: 🚀\n---\n"
+    let offset = prefix.utf16.count
+    let body = String(repeating: "中文🚀\r\n", count: 12_000) + "é"
+    let document = prefix + body
+    func matches(_ value: String, at position: Int) -> Bool {
+      MacMarkdownComposerView.documentBodyMatches(value, in: document, atUTF16Offset: position)
+    }
+    XCTAssertTrue(matches(body, at: offset))
+    XCTAssertFalse(matches(body.decomposedStringWithCanonicalMapping, at: offset))
+    XCTAssertTrue(matches(body.precomposedStringWithCanonicalMapping, at: offset))
+    XCTAssertFalse(matches(String(body.dropLast()) + "è", at: offset))
+    XCTAssertFalse(matches("é", at: offset))
+    XCTAssertFalse(matches("", at: offset))
+    XCTAssertTrue(matches("", at: document.utf16.count))
+    XCTAssertFalse(matches(body, at: -1))
+    XCTAssertFalse(matches("", at: document.utf16.count + 1))
   }
 
   func testStaleSwiftUISelectionEchoDoesNotReplaceNewerAppKitCaret() {
@@ -988,6 +1071,26 @@ final class MarkdownEditorAppKitInteractionCoordinatorTests: MarkdownEditorAppKi
       )
     )
     XCTAssertEqual(textView.string, "正文")
+  }
+
+  func testLiveBodyUsesActualCommittedReplacementAfterUnicodeFrontMatter() throws {
+    let header = "---\r\ntitle: 🌲\r\n---\r\n\r\n"
+    let body = "👩🏽‍💻\r\ne\u{301}草稿\r\n"
+    let previous = header + body
+    let range = (previous as NSString).range(of: "草稿")
+    let edit = MarkdownTextEdit(previousText: previous, replacedRange: range)
+    for replacement in ["", "已完成🌱", "草稿\r\n下一行"] {
+      let expected = body.replacingOccurrences(of: "草稿", with: replacement)
+      let result = try XCTUnwrap(
+        MacMarkdownTextView.Coordinator.bodyMarkdown(
+          byApplying: edit, to: body, bodyUTF16Offset: header.utf16.count,
+          updatedDocument: header + expected))
+      XCTAssertTrue(result.utf8.elementsEqual(expected.utf8))
+    }
+    XCTAssertNil(
+      MacMarkdownTextView.Coordinator.bodyMarkdown(
+        byApplying: edit, to: body.replacingOccurrences(of: "草稿", with: "过期"),
+        bodyUTF16Offset: header.utf16.count, updatedDocument: previous))
   }
 
   func testBodyEditKeepsExistingFrontMatterBoundary() {

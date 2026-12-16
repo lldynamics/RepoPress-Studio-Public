@@ -49,6 +49,21 @@ struct MarkdownInlineAttachmentDrawing: Equatable {
       && lhs.image === rhs.image
       && lhs.isImageLoading == rhs.isImageLoading
   }
+
+  func withFrame(_ frame: NSRect) -> Self {
+    Self(
+      key: key,
+      content: content,
+      documentRange: documentRange,
+      sourceText: sourceText,
+      frame: frame,
+      renderingAttributesSnapshots: renderingAttributesSnapshots,
+      originalParagraphStyle: originalParagraphStyle,
+      minimumLineHeight: minimumLineHeight,
+      image: image,
+      isImageLoading: isImageLoading
+    )
+  }
 }
 
 /// The layout reservation outlives an on-screen drawing.  Attachment cards are

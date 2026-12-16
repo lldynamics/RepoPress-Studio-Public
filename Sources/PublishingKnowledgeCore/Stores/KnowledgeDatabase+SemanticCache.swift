@@ -112,7 +112,7 @@ extension KnowledgeDatabase {
             let placeholders = Array(repeating: "?", count: preservingModelIdentifiers.count)
               .joined(
                 separator: ", ")
-            try withCachedStatementUnlocked(
+            try withUncachedStatementUnlocked(
               "DELETE FROM knowledge_chunk_embeddings WHERE model_id NOT IN (\(placeholders));"
             ) { statement in
               for (offset, identifier) in preservingModelIdentifiers.sorted().enumerated() {

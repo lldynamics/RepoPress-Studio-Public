@@ -1,3 +1,5 @@
+import { checkRemoteReceipts, recoverAbandonedReceipts, reviewedIndex } from './publication-recovery.mjs';
+import { editorialPreflight, extractMarkdownImages } from './editor-helpers.mjs';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -74,10 +76,31 @@ function writeAtomically(filePath, text) {
   }
 }
 
+// Ignore only complete examples already present verbatim on both sides. A real
+// conflict inside a code fence still needs to be resolved.
+function sharedConflictExamples(ours, theirs) {
+  const examples = [];
+  const fences = /^(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\1[ \t]*\r?$/gmu;
+  let remaining = theirs ?? '';
+  for (const [block] of (ours ?? '').matchAll(fences)) {
+    if (!/^<{7,}/mu.test(block) || !remaining.includes(block)) continue;
+    examples.push(block);
+    remaining = remaining.replace(block, '');
+  }
+  return examples;
+}
+
+function maskExamples(text, examples) {
+  for (const example of examples) text = text.replace(example, () => example.replace(/[^\n]/gu, ' '));
+  return text;
+}
+
 function parseConflictBlocks(workingText, oursBody, theirsBody) {
   const blocks = [];
   const lines = String(workingText || '').split('\n');
   let idx = 0;
+  const fence = /^(?:---|\+\+\+)$/u.test(lines[0]?.trim()) ? lines[0].trim() : null;
+  const headerEnd = fence ? lines.findIndex((line, i) => i > 0 && line.trim() === fence) : -1;
   let blockNo = 0;
   while (idx < lines.length) {
     if (lines[idx].startsWith('<<<<<<<')) {
@@ -100,6 +123,7 @@ function parseConflictBlocks(workingText, oursBody, theirsBody) {
       blocks.push({
         id: `block-${blockNo}`,
         label: `${startLine}–${endLine}`,
+        metadata: startLine <= headerEnd,
         base: baseLines.join('\n'),
         local: localLines.join('\n'),
         remote: remoteLines.join('\n')
@@ -140,6 +164,16 @@ export class GitService {
     this._mutexTail = Promise.resolve();
   }
 
+  reconcilePublicationReceipts(receiptID = null) {
+    return this.withMutex(() => this.reconcileUnderLock(receiptID));
+  }
+
+  async reconcileUnderLock(receiptID = null) {
+    if (!this.database) return;
+    recoverAbandonedReceipts(this.database.db, this.siteConfig.id);
+    if (this.hasIsolatedGitRepo()) await checkRemoteReceipts(this, receiptID);
+  }
+
   withMutex(fn) {
     const run = this._mutexTail.then(fn, fn);
     this._mutexTail = run.then(() => undefined, () => undefined);
@@ -157,18 +191,110 @@ export class GitService {
     return { ...this.statusState };
   }
 
+  // Reuse only a previously validated branch while the repository and HEAD
+  // fingerprints are unchanged. Linked worktrees keep using Git's own resolver.
+  async writingBranch() {
+    const gitDir = join(this.repoRoot, '.git');
+    const stamp = () => {
+      const dir = lstatSync(gitDir, { bigint: true });
+      if (!dir.isDirectory()) return null;
+      const head = lstatSync(join(gitDir, 'HEAD'), { bigint: true });
+      return head.isFile() ? [dir.dev, dir.ino, head.ino, head.size, head.mtimeNs, head.ctimeNs].join(':') : null;
+    };
+    const before = stamp();
+    if (before && this.branchCache?.stamp === before) return this.branchCache.branch;
+    const branch = await this.currentBranch({ requireAttached: true, timeout: 1500 });
+    if (before && stamp() === before) this.branchCache = { stamp: before, branch };
+    return branch;
+  }
+
+  // A push receipt covers the entire committed tree, even when the plan was
+  // prepared for one file. Never infer a push from HEAD or a clean worktree.
+  async writingPublication() {
+    if (!this.database || !this.hasIsolatedGitRepo()) return null;
+    const db = this.database.db;
+    if (!db.prepare("SELECT 1 FROM publish_receipts WHERE site_id=? AND phase='pushed' LIMIT 1")
+      .get(this.siteConfig.id)) return null;
+    try {
+      const branch = await this.writingBranch();
+      const row = db.prepare(`SELECT r.commit_sha, f.verified_sha FROM publish_receipts r
+        LEFT JOIN publish_followup f ON f.receipt_id=r.id
+        WHERE r.site_id=? AND r.branch=? AND r.phase='pushed' ORDER BY r.rowid DESC LIMIT 1`)
+        .get(this.siteConfig.id, branch);
+      const commit = row?.commit_sha;
+      if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(commit)) return null;
+      if (this.pushedTree?.commit !== commit) {
+        const root = pathRelative(this.repoRoot, this.markdownStore.root) || '.';
+        const tree = await this.runGit(['--literal-pathspecs', 'ls-tree', '-r', '-z', commit, '--', root],
+          { timeout: 4000, localOnly: true });
+        const blobs = new Map();
+        for (const line of tree.stdout.split('\0')) {
+          const entry = /^100(?:644|755) blob ([0-9a-f]+)\t(.+\.md)$/iu.exec(line);
+          if (!entry) continue;
+          const id = this.articleIDFromRepoRelative(entry[2]);
+          if (id) blobs.set(id, entry[1]);
+        }
+        this.pushedTree = { commit, blobs };
+      }
+      return { blobs: this.pushedTree.blobs, deployed: row.verified_sha === commit };
+    } catch {
+      // A detached branch, unavailable Git or missing objects must not block writing.
+      return null;
+    }
+  }
+
+  async reviewWritingList(rows, filter) {
+    const cache = new Map();
+    const context = [this.hasIsolatedGitRepo(), this.siteConfig.capabilities.allowGitPush].join(':');
+    for (const [index, row] of rows.entries()) {
+      if (row.localDraft || typeof row.siteDraft !== 'boolean') continue;
+      if (index && index % 16 === 0) await new Promise(resolve => setImmediate(resolve));
+      const stamp = this.markdownStore.reviewStamp(row.id);
+      let entry = this.reviewCache?.get(row.id);
+      if (!stamp || stamp !== entry?.stamp || context !== entry.context) {
+        let doc;
+        try { doc = this.markdownStore.open(row.id); } catch { /* Report unavailable article below. */ }
+        const { errorCount, warningCount } = this.articleReview({ id: row.id }, doc);
+        // Media can change independently of the Markdown file. Never cache its validation.
+        entry = { stamp, context, errorCount, warningCount,
+          reusable: Boolean(doc && !doc.coverAttachmentID && !doc.figures.length) };
+      }
+      if (entry.reusable && stamp) cache.set(row.id, entry);
+      const { errorCount, warningCount } = entry;
+      if (errorCount || (filter === 'attention' && warningCount)) row.reviewMatch = filter;
+    }
+    this.reviewCache = cache;
+  }
+
   hasIsolatedGitRepo() {
     if (!this.repoRoot) return false;
     return existsSync(join(this.repoRoot, '.git'));
   }
 
-  async runGit(args, { timeout = 60_000, allowFailure = false, indexFile } = {}) {
+  async runGit(args, { timeout = 60_000, allowFailure = false, indexFile, localOnly = false } = {}) {
     if (!this.hasIsolatedGitRepo()) {
       throw new WorkbenchError(400, 'This site does not have a local .git repository.');
     }
     const env = buildSafeGitEnv(this.repoRoot);
+    if (localOnly) env.GIT_NO_LAZY_FETCH = '1';
     if (indexFile) env.GIT_INDEX_FILE = indexFile;
-    const fullArgs = ['-c', 'core.quotepath=false', ...args];
+    // Neutralize dangerous repository-local .git/config execution hooks (fsmonitor,
+    // hooksPath, ext:: protocol, pager, and untrusted core.sshCommand) while still
+    // honoring explicit operator-supplied GIT_SSH / GIT_SSH_COMMAND env variables.
+    const safetyArgs = [
+      '-c', 'core.quotepath=false',
+      '-c', 'core.fsmonitor=false',
+      '-c', 'core.hooksPath=/dev/null',
+      '-c', 'core.pager=cat',
+      '-c', 'protocol.ext.allow=never'
+    ];
+    if (env.GIT_SSH === undefined && env.GIT_SSH_COMMAND === undefined) {
+      safetyArgs.push('-c', 'core.sshCommand=ssh');
+    }
+    if (localOnly) {
+      safetyArgs.push('-c', 'credential.helper=');
+    }
+    const fullArgs = [...safetyArgs, ...args];
     try {
       const { stdout, stderr } = await execFileAsync(this.gitBin, fullArgs, {
         cwd: this.repoRoot,
@@ -191,21 +317,21 @@ export class GitService {
     }
   }
 
-  async assertRepoRootIntegrity() {
+  async assertRepoRootIntegrity(timeout) {
     if (!this.hasIsolatedGitRepo()) {
       throw new WorkbenchError(400, 'This site does not have a local .git repository.');
     }
-    const top = await this.runGit(['rev-parse', '--show-toplevel']);
+    const top = await this.runGit(['rev-parse', '--show-toplevel'], { timeout });
     const resolvedTop = realpathSync(top.stdout.trim());
     if (resolvedTop !== this.repoRoot) {
       throw new WorkbenchError(403, 'Git repository root does not match the declared site directory.');
     }
   }
 
-  async currentBranch({ requireAttached = false } = {}) {
+  async currentBranch({ requireAttached = false, timeout } = {}) {
     if (!this.hasIsolatedGitRepo()) return '';
-    await this.assertRepoRootIntegrity();
-    const res = await this.runGit(['symbolic-ref', '--short', 'HEAD'], { allowFailure: true });
+    await this.assertRepoRootIntegrity(timeout);
+    const res = await this.runGit(['symbolic-ref', '--short', 'HEAD'], { allowFailure: true, timeout });
     if (res.ok && res.stdout.trim()) return res.stdout.trim();
     if (requireAttached) {
       throw new WorkbenchError(409, 'Repository is in a detached HEAD state. Checkout a branch before publishing.');
@@ -240,18 +366,22 @@ export class GitService {
   }
 
   async preflightArticle(payload = {}) {
+    let doc;
+    if (payload.id) {
+      try { doc = this.markdownStore.open(payload.id, { localDraft: Boolean(payload.localDraft) }); }
+      catch { /* Surface the same article error as the writing list. */ }
+    }
+    return this.articleReview(payload, doc);
+  }
+
+  articleReview(payload, doc) {
     const issues = [];
     const draftID = payload.id || '';
-    let doc = null;
-    if (draftID) {
-      try {
-        doc = this.markdownStore.open(draftID, { localDraft: Boolean(payload.localDraft) });
-      } catch {
-        issues.push({
-          severity: 'error', source: 'article', field: 'body',
-          title: '文章不可用', message: '无法读取当前文章，请刷新后重试。', draftID
-        });
-      }
+    if (draftID && !doc) {
+      issues.push({
+        severity: 'error', source: 'article', field: 'body',
+        title: '文章不可用', message: '无法读取当前文章，请刷新后重试。', draftID
+      });
     }
 
     const title = payload.title ?? doc?.title ?? '';
@@ -307,19 +437,22 @@ export class GitService {
           severity: 'error', source: 'article', field: 'body', draftID,
           title: '正文为空', message: '请填写正文内容后再发布。'
         });
+      } else {
+        issues.push(...editorialPreflight(String(body), draftID));
       }
       if (!isLocalDraft && this.mediaStore) {
         const rel = Buffer.from(draftID, 'base64url').toString('utf8');
-        const imgRe = /!\[([^\]]*)\]\(([^\s)]+)(?:\s+"[^"]*")?\)/gu;
-        let m;
-        while ((m = imgRe.exec(body)) !== null) {
-          const rawSrc = m[2];
+        const images = extractMarkdownImages(body);
+        const cover = payload.coverAttachmentID ?? doc.coverAttachmentID;
+        if (cover) images.push({ rawPath: cover, cover: true });
+        for (const image of images) {
+          const rawSrc = image.rawPath;
           if (/^[a-z][a-z0-9+.-]*:|^\/\//iu.test(rawSrc)) continue;
           if (!this.mediaStore.resolveImageReference(rawSrc, rel)) {
             issues.push({
-              severity: 'error', source: 'article', field: 'body', draftID,
-              title: '存在失效图片引用', message: `未找到本地图片：${rawSrc}`,
-              range: { location: m.index, length: m[0].length }
+              severity: 'error', source: 'article', field: image.cover ? 'coverAttachmentID' : 'body', draftID,
+              title: image.cover ? '封面图片不存在' : '存在失效图片引用', message: `未找到本地图片：${rawSrc}`,
+              ...(!image.cover && { range: { location: image.location, length: image.fullMatch.length } })
             });
           }
         }
@@ -450,11 +583,21 @@ export class GitService {
       const tree = (await this.runGit(['write-tree'], { indexFile })).stdout.trim();
       const diff = await this.runGit(['diff', '--cached', '--name-only', '--no-renames', '-z', ...(head ? [head] : [])], { indexFile });
       const paths = diff.stdout.split('\0').filter(Boolean);
-      const snapshot = { branch, head, tree, remoteHead, originDigest: sha256(url), mergeHeads };
+      const indexDigest = await reviewedIndex(this, files, mergeHeads, tree);
+      const snapshot = { branch, head, tree, remoteHead, originDigest: sha256(url), mergeHeads, indexDigest };
       return await action({ snapshot, paths, indexFile, dir, url });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+
+  requirePublishable(doc) {
+    const review = this.articleReview({ id: doc.id }, doc);
+    if (!review.canPublish) {
+      throw new WorkbenchError(422, review.issues.filter(issue => issue.severity === 'error')
+        .slice(0, 3).map(issue => issue.message).join(' '));
+    }
+    return review;
   }
 
   async prepareSinglePublish({ id, version, tabID = '' }) {
@@ -462,11 +605,12 @@ export class GitService {
       const doc = this.markdownStore.open(id);
       if (doc.isLocalDraft || doc.siteDraft) throw new WorkbenchError(400, 'Mark the site article as ready before publishing.');
       if (doc.version !== version) throw new WorkbenchError(409, 'The article changed. Reload before preparing publish.');
+      const review = this.requirePublishable(doc);
       const articlePath = this.articleRepoRelativePath(id);
       const files = new Set([articlePath]);
       if (this.mediaStore) {
         const relative = Buffer.from(id, 'base64url').toString('utf8');
-        const images = [...doc.body.matchAll(/!\[[^\]]*\]\(([^\s)]+)(?:\s+"[^"]*")?\)/gu)].map(match => match[1]);
+        const images = extractMarkdownImages(doc.body).map(ref => ref.rawPath);
         if (doc.coverAttachmentID) images.push(doc.coverAttachmentID);
         for (const image of images) {
           const path = this.mediaStore.resolveImageReference(image, relative);
@@ -474,12 +618,13 @@ export class GitService {
         }
       }
       return this.preparePublishPlan({ id, version, title: doc.title, articlePath, scope: [...files], tabID,
-        warnings: doc.summary ? [] : ['文章缺少摘要（summary）。'] });
+        warnings: review.issues.filter(issue => issue.severity === 'warning').map(issue => issue.message) });
     });
   }
 
   async preparePublishPlan({ id = '', version = '', title, articlePath = '', scope = null, tabID, warnings = [] }) {
     if (!this.database) throw new WorkbenchError(503, 'Publishing requires a configured database.');
+    await this.reconcileUnderLock();
     return this.withPublishSnapshot(scope, async ({ snapshot, paths, indexFile, url }) => {
       const outgoing = url ? await this.outgoingCommits(snapshot.head, snapshot.remoteHead) : [];
       if (!url) warnings.push('仓库未配置 origin 远端，确认后仅会创建本地提交。');
@@ -524,7 +669,11 @@ export class GitService {
       throw new WorkbenchError(409, 'The publish plan does not match this operation.');
     }
     if (JSON.parse(row.warnings_json).length && !acknowledgeWarnings) throw new WorkbenchError(400, 'Acknowledge publish warnings.');
-    if (!wholeSite && this.markdownStore.open(id).version !== version) throw new WorkbenchError(409, 'The article changed. Prepare again.');
+    if (!wholeSite) {
+      const doc = this.markdownStore.open(id);
+      if (doc.version !== version) throw new WorkbenchError(409, 'The article changed. Prepare again.');
+      this.requirePublishable(doc);
+    }
     const { scope } = saved;
     return this.withPublishSnapshot(scope, async ({ snapshot, paths, indexFile, dir, url }) => {
       if (JSON.stringify(snapshot) !== JSON.stringify(saved.snapshot)) throw new WorkbenchError(409, 'The publish contents or destination changed. Prepare again.');
@@ -533,14 +682,14 @@ export class GitService {
       }
       const now = new Date().toISOString();
       db.prepare(`INSERT INTO publish_receipts (id, site_id, article_id, title, kind, phase, status, commit_sha, branch,
-        files_json, needs_attention, error_message, created_at, updated_at) VALUES (?,?,?,?,?,'waiting',?,'',?,?,0,'',?,?)`)
+        files_json, needs_attention, error_message, created_at, updated_at, origin_digest) VALUES (?,?,?,?,?,'waiting',?,'',?,?,0,'',?,?,?)`)
         .run(plan, this.siteConfig.id, id || null, row.title, wholeSite ? '全站发布' : '单篇发布', '正在提交…',
-          snapshot.branch, JSON.stringify(paths), now, now);
+          snapshot.branch, JSON.stringify(paths), now, now, snapshot.originDigest);
       let commit = snapshot.head;
       let hasLocalCommit = false;
       const report = (phase, status, detail = '') => {
         db.prepare('UPDATE publish_receipts SET phase=?,status=?,commit_sha=?,needs_attention=?,error_message=?,updated_at=? WHERE id=?')
-          .run(phase, status, commit, detail ? 1 : 0, detail, new Date().toISOString(), plan);
+          .run(phase, status, hasLocalCommit ? commit : '', detail ? 1 : 0, detail, new Date().toISOString(), plan);
         this.emitStatus({ running: false, phase, message: detail || status });
       };
       this.emitStatus({ running: true, phase: 'committing', message: '正在提交…' });
@@ -551,6 +700,11 @@ export class GitService {
         }
         if (!commit) throw new WorkbenchError(409, 'There are no changes to commit.');
         hasLocalCommit = true;
+        // Persist the full SHA before any network request or follow-up operation.
+        db.prepare(`UPDATE publish_receipts SET phase=?,status=?,commit_sha=?,needs_attention=?,updated_at=?
+          WHERE id=? AND site_id=?`).run(url ? 'verificationRequired' : 'committedLocally',
+          url ? '提交已创建，推送待核对' : '仅保存在本地仓库', commit, url ? 1 : 0,
+          new Date().toISOString(), plan, this.siteConfig.id);
         if (snapshot.head && snapshot.head !== commit && !snapshot.mergeHeads.length) {
           db.prepare('INSERT OR IGNORE INTO publish_followup(receipt_id,reversible) VALUES (?,1)').run(plan);
         }
@@ -589,6 +743,9 @@ export class GitService {
     }
     let installed = false;
     try {
+      if (await reviewedIndex(this, scope, snapshot.mergeHeads, snapshot.tree) !== snapshot.indexDigest) {
+        throw new WorkbenchError(409, '暂存区在预览后发生变化，请重新检查。');
+      }
       const reconciled = join(dir, 'reconciled-index');
       if (scope && existsSync(realIndex)) copyFileSync(realIndex, reconciled);
       if (scope) {
@@ -647,7 +804,7 @@ export class GitService {
     return this.withMutex(async () => {
       const db = this.database.db;
       const row = db.prepare(`SELECT r.branch,r.commit_sha FROM publish_receipts r JOIN publish_followup f ON r.id=f.receipt_id
-        WHERE r.site_id=? AND r.id=? AND f.reversible=1 AND f.rollback_sha IS NULL`).get(this.siteConfig.id,id);
+        WHERE r.site_id=? AND r.id=? AND r.phase IN ('pushed','committedLocally') AND f.reversible=1 AND f.rollback_sha IS NULL`).get(this.siteConfig.id,id);
       if (!row || await this.currentBranch({ requireAttached:true }) !== row.branch ||
           (await this.runGit(['rev-parse','HEAD'])).stdout.trim() !== row.commit_sha ||
           (await this.runGit(['status','--porcelain=v1','--untracked-files=all'])).stdout) {
@@ -685,7 +842,7 @@ export class GitService {
       const extra = details.get(row.id);
       return {
         id: row.id,
-        draftID: row.article_id || null,
+        draftID: row.article_id?.startsWith('recycled:') ? null : row.article_id || null,
         title: row.title,
         kind: row.kind,
         status: row.error_message ? `${row.status} · ${row.error_message}` : row.status,
@@ -695,7 +852,8 @@ export class GitService {
         canCheck: Boolean(this.siteConfig.deploymentReceiptURL && row.phase === 'pushed'),
         deploymentMatches: extra?.verified_sha ? extra.verified_sha === row.commit_sha : null,
         checkedAt: extra?.checked_at, rollbackCommit: extra?.rollback_sha,
-        canRollback: Boolean(extra?.reversible && !extra?.rollback_sha),
+        canRollback: Boolean(row.commit_sha && ['pushed', 'committedLocally'].includes(row.phase)
+          && extra?.reversible && !extra?.rollback_sha),
         diagnostics: []
       };
     });
@@ -821,6 +979,7 @@ export class GitService {
     const final = existsSync(full) ? readFileSync(full, 'utf8') : (ours ?? theirs ?? '');
     const version = sha256(JSON.stringify([base, ours, theirs, final]));
 
+    const examples = sharedConflictExamples(ours, theirs);
     let fields = null;
     let blocks = null;
     if (ours !== null && theirs !== null) {
@@ -829,10 +988,11 @@ export class GitService {
       const pTheirs = parseMarkdownDocument(theirs.replace(/\r\n?/gu, '\n'), repoRel, { structured: true });
       if (pOurs.structured && pTheirs.structured) {
         fields = [];
-        for (const [key, label] of [['title', '标题'], ['summary', '摘要'], ['slug', '网址别名'], ['date', '日期'], ['tags', '标签'], ['categories', '分类'], ['siteDraft', '草稿状态']]) {
+        for (const [key, label] of [['title', '标题'], ['summary', '摘要'], ['slug', '网址别名'], ['date', '日期'], ['tags', '标签'], ['categories', '分类'], ['authors', '作者'], ['coverAttachmentID', '封面'], ['isPrivate', '私密状态'], ['siteDraft', '草稿状态']]) {
           const lv = JSON.stringify(pOurs.meta[key]);
           const rv = JSON.stringify(pTheirs.meta[key]);
-          if (lv !== rv) {
+          const baseline = JSON.stringify(pBase?.meta[key]);
+          if (lv !== rv && (!pBase?.structured || (lv !== baseline && rv !== baseline))) {
             fields.push({
               id: key,
               label,
@@ -842,7 +1002,7 @@ export class GitService {
             });
           }
         }
-        blocks = parseConflictBlocks(final, pOurs.body, pTheirs.body);
+        blocks = parseConflictBlocks(maskExamples(final, examples), pOurs.body, pTheirs.body);
       }
     }
 
@@ -855,6 +1015,7 @@ export class GitService {
       final,
       fields,
       blocks,
+      examples,
       canDelete: ours === null || theirs === null
     };
   }
@@ -877,12 +1038,13 @@ export class GitService {
 
     // Compose conflict markers inside body
     const lines = opened.final.split('\n');
+    const markers = maskExamples(opened.final, opened.examples).split('\n');
     const out = [];
     let idx = 0;
     let blockNo = 0;
     let hadMarkers = false;
     while (idx < lines.length) {
-      if (lines[idx].startsWith('<<<<<<<')) {
+      if (markers[idx].startsWith('<<<<<<<')) {
         hadMarkers = true;
         blockNo++;
         idx++;
@@ -896,7 +1058,10 @@ export class GitService {
           else if (section === 'remote') remoteLines.push(lines[idx]);
           idx++;
         }
-        const pick = blockChoices?.[`block-${blockNo}`] || 'local';
+        const block = opened.blocks?.[blockNo - 1];
+        const choice = blockChoices?.[`block-${blockNo}`] || 'local';
+        // Duplicating a header key makes the combined front matter invalid.
+        const pick = block?.metadata && choice === 'both' ? 'local' : choice;
         if (pick === 'remote') out.push(...remoteLines);
         else if (pick === 'both') out.push(...localLines, ...remoteLines);
         else out.push(...localLines);
@@ -906,11 +1071,14 @@ export class GitService {
       idx++;
     }
 
+    let merged = pOurs;
     let composedBody;
     if (hadMarkers) {
       const mergedWhole = out.join('\n');
       const parsedMerged = parseMarkdownDocument(mergedWhole, repoRel, { structured: true });
-      composedBody = parsedMerged.structured ? parsedMerged.body : pOurs.body;
+      if (!parsedMerged.structured) throw new WorkbenchError(409, 'Resolve the front matter manually.');
+      merged = parsedMerged;
+      composedBody = parsedMerged.body;
     } else {
       const pick = blockChoices?.['block-1'] || 'local';
       composedBody = pick === 'remote'
@@ -918,7 +1086,7 @@ export class GitService {
         : (pick === 'both' ? `${pOurs.body}\n\n${pTheirs.body}` : pOurs.body);
     }
 
-    const text = serializeMarkdownDocument(pOurs, { ...updates, body: composedBody }, {
+    const text = serializeMarkdownDocument(merged, { ...updates, body: composedBody }, {
       defaultFormat: this.siteConfig.frontMatterFormat
     });
     return { text };
@@ -940,6 +1108,10 @@ export class GitService {
     }
     if (Buffer.byteLength(text) > 1024 * 1024) {
       throw new WorkbenchError(413, 'Resolved file exceeds 1 MiB.');
+    }
+    const normalizedExamples = opened.examples.map(example => example.replace(/\r\n?/gu, '\n'));
+    if (/^(?:<{7,}|>{7,}|\|{7,})(?:[ \t]|\r?$)/mu.test(maskExamples(text.replace(/\r\n?/gu, '\n'), normalizedExamples))) {
+      throw new WorkbenchError(409, 'Remove unresolved Git conflict markers before staging.');
     }
     writeAtomically(full, text);
     await this.runGit(['add', '--', repoRel]);

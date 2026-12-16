@@ -20,6 +20,9 @@ MANIFEST = ROOT / "script" / "release_checks.json"
 EXCLUDED_QUICK_IDS = {
     "typography-tests",
     "build-version-tests",
+    "cloud-signature-tests",
+    "build-cache-manager-tests",
+    "article-version-stamp-tests",
     "swift-format-lint-tests",
     "swift-safety-tests",
     "swift-module-boundaries-tests",
@@ -41,6 +44,7 @@ REQUIRED_QUICK_PRODUCT_IDS = {
     "ui-product-contract",
     "repository-source-boundary",
     "shared-repopress-source-lock",
+    "signing-identity-consistency",
     "localization",
     "typography",
     "build-version",
@@ -99,6 +103,22 @@ def test_tooling_dependency_selection(checks, policy):
         "script/check_localization_gate.sh": {"localization-tests"},
         "script/sync_ui_localizations.py": {"localization-tests"},
         "script/test_sync_ui_localizations.py": {"localization-tests"},
+        "script/verify_cloud_signature.py": {
+            "cloud-signature-tests",
+            "direct-release-package-tests",
+        },
+        "script/test_verify_cloud_signature.py": {
+            "cloud-signature-tests",
+            "direct-release-package-tests",
+        },
+        "script/manage_build_cache.py": {
+            "build-cache-manager-tests",
+            "swift-coverage-tests",
+            "swift-tests-sharding-tests",
+        },
+        "script/test_manage_build_cache.py": {"build-cache-manager-tests"},
+        "script/stamp_article_version.py": {"article-version-stamp-tests"},
+        "script/test_stamp_article_version.py": {"article-version-stamp-tests"},
     }
     assert {path: set(value) for path, value in policy.items()} == expected
     for path, selected in expected.items():

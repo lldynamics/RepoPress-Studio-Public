@@ -11,8 +11,9 @@ private struct ArticlePreflightRefreshModifier: ViewModifier {
   let isEnabled: Bool
 
   func body(content: Content) -> some View {
-    content.task(id: isEnabled ? draftID.flatMap(store.draftPreflightRefreshIdentity(for:)) : nil) {
-      guard isEnabled, let draftID,
+    let identity = isEnabled ? draftID.flatMap(store.draftPreflightRefreshIdentity(for:)) : nil
+    content.task(id: identity) {
+      guard let identity, let draftID,
         store.draft(for: draftID)?.isGeneralDraft == false
       else { return }
       do {
@@ -21,6 +22,8 @@ private struct ArticlePreflightRefreshModifier: ViewModifier {
       } catch {
         return
       }
+      // A live edit can invalidate this waiter before the next UI refresh.
+      guard store.draftPreflightRefreshIdentity(for: draftID) == identity else { return }
       _ = await store.ensurePreflight(for: draftID)
     }
   }

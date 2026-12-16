@@ -260,62 +260,58 @@ struct WorkspaceExchangeRestorePreviewSheet: View {
     case existing(UUID)
   }
 
-  private var sourceProfileIDs: [UUID] {
-    var ids = preview.package.payload.drafts.compactMap { draft in
-      draft.scope == "site" ? draft.sourceProfileID : nil
-    }
-    ids += preview.package.payload.profiles.map(\.id)
-    return Array(Set(ids)).sorted { $0.uuidString < $1.uuidString }
-  }
+  private let sourceProfileIDs: [UUID]
+  private let profileByID: [UUID: WorkspaceExchangeProfile]
 
-  private var profileByID: [UUID: WorkspaceExchangeProfile] {
-    Dictionary(uniqueKeysWithValues: preview.package.payload.profiles.map { ($0.id, $0) })
+  init(
+    preview: WorkspaceExchangePreview, store: WorkbenchStore, onImported: @escaping (Int) -> Void
+  ) {
+    self.preview = preview
+    self.store = store
+    self.onImported = onImported
+    let payload = preview.package.payload
+    profileByID = Dictionary(uniqueKeysWithValues: payload.profiles.map { ($0.id, $0) })
+    let ids = payload.drafts.lazy.filter { $0.scope == "site" }.compactMap(\.sourceProfileID)
+    sourceProfileIDs = Set(ids).union(profileByID.keys).sorted { $0.uuidString < $1.uuidString }
   }
 
   private var mappingsAreComplete: Bool {
-    sourceProfileIDs.allSatisfy { id in
+    let destinations = Set(store.profiles.map(\.id))
+    return sourceProfileIDs.allSatisfy { id in
       guard let choice = choices[id] else { return false }
       switch choice {
       case .choose: return false
       case .importAsNew: return profileByID[id] != nil
-      case .existing(let destinationID): return store.profiles.contains { $0.id == destinationID }
+      case .existing(let destinationID): return destinations.contains(destinationID)
       }
     }
   }
 
   private var selectedMappings: [UUID: WorkspaceExchangeProfileMapping] {
-    Dictionary(
-      uniqueKeysWithValues: choices.compactMap {
-        sourceID, choice -> (UUID, WorkspaceExchangeProfileMapping)? in
-        switch choice {
-        case .choose: nil
-        case .importAsNew: (sourceID, .importAsNewProfile)
-        case .existing(let destinationID): (sourceID, .existing(destinationID))
-        }
-      })
-  }
-
-  private var pathValidation: (conflicts: [WorkspaceExchangePublishPathConflict], error: String?) {
-    guard mappingsAreComplete else { return ([], nil) }
-    do {
-      var selectedPackage = preview.package
-      selectedPackage.payload.drafts.removeAll { skippedDraftIDs.contains($0.id) }
-      return (
-        try WorkspaceExchangePathConflictService.conflicts(
-          package: selectedPackage,
-          profileMappings: selectedMappings,
-          slugOverrides: slugOverrides.filter { !skippedDraftIDs.contains($0.key) },
-          existingProfiles: store.profiles,
-          existingDrafts: store.drafts
-        ), nil
-      )
-    } catch {
-      return ([], error.localizedDescription)
+    choices.compactMapValues { choice in
+      switch choice {
+      case .choose: nil
+      case .importAsNew: .importAsNewProfile
+      case .existing(let destinationID): .existing(destinationID)
+      }
     }
   }
 
+  @State private var review: PathReview?
+
+  private var reviewInput: ReviewInput? {
+    guard mappingsAreComplete else { return nil }
+    return ReviewInput(
+      previewID: preview.id, mappings: selectedMappings, slugs: slugOverrides,
+      skipped: skippedDraftIDs, profiles: store.profiles,
+      revision: store.draftListPresentationRevision)
+  }
+
   var body: some View {
-    let validation = pathValidation
+    let input = reviewInput
+    let current = input != nil && review?.input == input
+    let conflicts = review?.conflicts ?? [:]
+    let reviewError = review?.error
     return VStack(alignment: .leading, spacing: 16) {
       Text("跨端交换文件预览")
         .font(.workbenchTitle2.weight(.semibold))
@@ -360,11 +356,9 @@ struct WorkspaceExchangeRestorePreviewSheet: View {
 
       comparisonSection
 
-      let conflictsByDraftID = Dictionary(
-        uniqueKeysWithValues: validation.conflicts.map { ($0.sourceDraftID, $0) })
       let editableDrafts = preview.package.payload.drafts.filter { draft in
         !skippedDraftIDs.contains(draft.id)
-          && (conflictsByDraftID[draft.id] != nil || slugOverrides[draft.id] != nil)
+          && (conflicts[draft.id] != nil || slugOverrides[draft.id] != nil)
       }
       if !editableDrafts.isEmpty {
         Text("调整重复的发布路径")
@@ -375,16 +369,16 @@ struct WorkspaceExchangeRestorePreviewSheet: View {
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 12) {
             ForEach(editableDrafts, id: \.id) { draft in
-              let conflict = conflictsByDraftID[draft.id]
+              let conflict = conflicts[draft.id]
               VStack(alignment: .leading, spacing: 4) {
                 Text(draft.title.isEmpty ? String(localized: "未命名文章") : draft.title)
                   .font(.workbenchMetadata.weight(.semibold))
-                if let conflict {
+                if current, let conflict {
                   Text("\(conflict.destinationProfileName) · \(conflict.path)")
                     .font(.workbenchMetadata.monospaced())
                     .foregroundStyle(WorkbenchTheme.warning)
                     .textSelection(.enabled)
-                } else {
+                } else if current && reviewError == nil {
                   Text("发布路径冲突已解决")
                     .font(.workbenchMetadata)
                     .foregroundStyle(.workbenchSecondary)
@@ -407,7 +401,7 @@ struct WorkspaceExchangeRestorePreviewSheet: View {
         .frame(maxHeight: 220)
       }
 
-      if let validationError = validation.error {
+      if current, let validationError = reviewError {
         AccessibleStatusMessage(message: validationError, severity: .error)
           .textSelection(.enabled)
       }
@@ -424,20 +418,25 @@ struct WorkspaceExchangeRestorePreviewSheet: View {
         Button {
           importPackage()
         } label: {
-          if isImporting {
+          if isImporting || (input != nil && !current) {
             ProgressView().controlSize(.small)
           } else {
             Text("导入为新草稿")
           }
         }
         .keyboardShortcut(.defaultAction)
-        .disabled(
-          isImporting || !mappingsAreComplete || !validation.conflicts.isEmpty
-            || validation.error != nil)
+        .disabled(isImporting || !current || !conflicts.isEmpty || reviewError != nil)
       }
     }
     .padding(WorkbenchSpacing.spacious)
     .frame(minWidth: 620, minHeight: 480)
+    .task(id: input) {
+      guard let input else { return }
+      let result = await PathReview.evaluate(
+        input: input, package: preview.package, drafts: store.drafts)
+      guard !Task.isCancelled, input == reviewInput else { return }
+      review = result
+    }
   }
 
   private var comparisonSection: some View {
@@ -574,20 +573,19 @@ struct WorkspaceExchangeRestorePreviewSheet: View {
   }
 
   private func importPackage() {
-    guard mappingsAreComplete else { return }
-    let validation = pathValidation
-    guard validation.conflicts.isEmpty, validation.error == nil else { return }
+    guard !isImporting, let input = reviewInput, let review, input == review.input,
+      review.conflicts.isEmpty, review.error == nil
+    else { return }
     isImporting = true
     errorMessage = nil
-    let mappings = selectedMappings
     Task {
       defer { isImporting = false }
       do {
         let count = try await store.importWorkspaceExchange(
           preview,
-          profileMappings: mappings,
-          slugOverrides: slugOverrides,
-          skippedDraftIDs: skippedDraftIDs
+          profileMappings: input.mappings,
+          slugOverrides: input.slugs,
+          skippedDraftIDs: input.skipped
         )
         onImported(count)
         dismiss()
