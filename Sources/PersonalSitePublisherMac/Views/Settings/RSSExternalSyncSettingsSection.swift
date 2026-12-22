@@ -1,111 +1,24 @@
 import Foundation
 import PublishingKnowledgeCore
-import Security
 import SwiftUI
-
-struct RSSExternalSyncTokenStorage {
-  var copyMatching: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus =
-    SecItemCopyMatching
-  var update: (CFDictionary, CFDictionary) -> OSStatus = SecItemUpdate
-  var add: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemAdd
-  var delete: (CFDictionary) -> OSStatus = SecItemDelete
-
-  private let service = "com.jinfang.PersonalSitePublisherMac.rss-sync"
-  private let account = "rss-external-sync-primary"
-  private let bindingMarker = "RepoPress RSS credential v1\n"
-
-  private struct Binding: Codable {
-    let protocolKind: RSSExternalSyncProtocol
-    let endpoint: URL
-    let token: String
-  }
-
-  private func endpoint(for configuration: RSSExternalSyncConfiguration) -> URL? {
-    RSSExternalSyncService.validatedBaseURL(
-      from: configuration.serverURLString,
-      allowsLoopbackHTTP: configuration.allowsLoopbackHTTP
-    )
-  }
-
-  func hasToken() -> Bool {
-    let query: [CFString: Any] = [
-      kSecClass: kSecClassGenericPassword,
-      kSecAttrService: service,
-      kSecAttrAccount: account,
-      kSecReturnAttributes: true,
-      kSecMatchLimit: kSecMatchLimitOne,
-    ]
-    return copyMatching(query as CFDictionary, nil) == errSecSuccess
-  }
-
-  func loadToken(for configuration: RSSExternalSyncConfiguration) -> String? {
-    guard let endpoint = endpoint(for: configuration) else { return nil }
-    let query: [CFString: Any] = [
-      kSecClass: kSecClassGenericPassword,
-      kSecAttrService: service,
-      kSecAttrAccount: account,
-      kSecReturnData: true,
-      kSecMatchLimit: kSecMatchLimitOne,
-    ]
-    var item: CFTypeRef?
-    guard copyMatching(query as CFDictionary, &item) == errSecSuccess,
-      let data = item as? Data
-    else { return nil }
-    guard data.starts(with: bindingMarker.utf8),
-      let binding = try? JSONDecoder().decode(
-        Binding.self, from: Data(data.dropFirst(bindingMarker.utf8.count))
-      ),
-      binding.protocolKind == configuration.protocolKind,
-      binding.endpoint == endpoint
-    else { return nil }
-    return binding.token
-  }
-
-  func saveToken(_ token: String, for configuration: RSSExternalSyncConfiguration) -> Bool {
-    guard let endpoint = endpoint(for: configuration),
-      let binding = try? JSONEncoder().encode(
-        Binding(protocolKind: configuration.protocolKind, endpoint: endpoint, token: token)
-      )
-    else { return false }
-    let data = Data(bindingMarker.utf8) + binding
-    let baseQuery: [CFString: Any] = [
-      kSecClass: kSecClassGenericPassword,
-      kSecAttrService: service,
-      kSecAttrAccount: account,
-    ]
-    let updateStatus = update(
-      baseQuery as CFDictionary, [kSecValueData: data] as CFDictionary)
-    if updateStatus == errSecSuccess { return true }
-    var addQuery = baseQuery
-    addQuery[kSecValueData] = data
-    return add(addQuery as CFDictionary, nil) == errSecSuccess
-  }
-
-  func deleteToken() -> Bool {
-    let query: [CFString: Any] = [
-      kSecClass: kSecClassGenericPassword,
-      kSecAttrService: service,
-      kSecAttrAccount: account,
-    ]
-    let status = delete(query as CFDictionary)
-    return status == errSecSuccess || status == errSecItemNotFound
-  }
-}
 
 @MainActor
 struct RSSExternalSyncSettingsSection: View {
   @ObservedObject var store: RSSReaderStore
   private let defaults: UserDefaults
+  private let service: RSSExternalSyncService
   private let tokens: RSSExternalSyncTokenStorage
   @State private var configuration: RSSExternalSyncConfiguration
 
   init(
     store: RSSReaderStore, defaults: UserDefaults = .standard,
-    tokens: RSSExternalSyncTokenStorage = RSSExternalSyncTokenStorage()
+    tokens: RSSExternalSyncTokenStorage = .shared,
+    service: RSSExternalSyncService = RSSExternalSyncService()
   ) {
     self.store = store
     self.defaults = defaults
     self.tokens = tokens
+    self.service = service
     _configuration = State(initialValue: RSSExternalSyncConfiguration.load(defaults: defaults))
   }
 
@@ -273,8 +186,14 @@ struct RSSExternalSyncSettingsSection: View {
   }
 
   private func refreshTokenStatus() {
-    hasStoredToken = tokens.hasToken()
-    hasMatchingToken = tokens.loadToken(for: configuration) != nil
+    let current = configuration
+    hasMatchingToken = false
+    Task {
+      let status = await tokens.status(for: current)
+      guard current == configuration else { return }
+      hasStoredToken = status.stored
+      hasMatchingToken = status.matching
+    }
   }
 
   private func saveToken() {
@@ -289,27 +208,35 @@ struct RSSExternalSyncSettingsSection: View {
       statusIsError = true
       return
     }
-    if tokens.saveToken(trimmed, for: configuration) {
-      tokenInput = ""
-      refreshTokenStatus()
-      statusMessage = String(localized: "同步令牌已保存到系统钥匙串。")
-      statusIsError = false
-    } else {
-      statusMessage = String(localized: "无法写入系统钥匙串，请检查权限后重试。")
-      statusIsError = true
+    let current = configuration
+    Task {
+      let saved = await tokens.saveToken(trimmed, for: current)
+      if saved {
+        if current == configuration
+          && tokenInput.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+        {
+          tokenInput = ""
+        }
+        refreshTokenStatus()
+        statusMessage = String(localized: "同步令牌已保存到系统钥匙串。")
+      } else {
+        statusMessage = String(localized: "无法写入系统钥匙串，请检查权限后重试。")
+      }
+      statusIsError = !saved
     }
   }
 
   private func clearToken() {
-    if tokens.deleteToken() {
-      tokenInput = ""
-      hasStoredToken = false
-      hasMatchingToken = false
-      statusMessage = String(localized: "已清除外部 RSS 同步令牌。")
-      statusIsError = false
-    } else {
-      statusMessage = String(localized: "无法清除系统钥匙串中的同步令牌。")
-      statusIsError = true
+    Task {
+      let deleted = await tokens.deleteToken()
+      if deleted {
+        tokenInput = ""
+        refreshTokenStatus()
+        statusMessage = String(localized: "已清除外部 RSS 同步令牌。")
+      } else {
+        statusMessage = String(localized: "无法清除系统钥匙串中的同步令牌。")
+      }
+      statusIsError = !deleted
     }
   }
 
@@ -318,19 +245,39 @@ struct RSSExternalSyncSettingsSection: View {
     persistConfiguration()
     let activeConfig = configuration
     let inline = tokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !inline.isEmpty, tokens.saveToken(inline, for: activeConfig) {
-      tokenInput = ""
-      refreshTokenStatus()
-    }
-    let resolvedToken =
-      inline.isEmpty ? (tokens.loadToken(for: activeConfig) ?? "") : inline
-
     isSyncing = true
     statusMessage = nil
     statusIsError = false
     Task {
+      let resolvedToken: String
+      if inline.isEmpty {
+        resolvedToken = await tokens.loadToken(for: activeConfig) ?? ""
+      } else {
+        guard
+          RSSExternalSyncService.validatedBaseURL(
+            from: activeConfig.serverURLString, allowsLoopbackHTTP: activeConfig.allowsLoopbackHTTP
+          ) != nil
+        else {
+          isSyncing = false
+          statusIsError = true
+          statusMessage = RSSExternalSyncError.invalidServerURL.localizedDescription
+          return
+        }
+        guard await tokens.saveToken(inline, for: activeConfig) else {
+          isSyncing = false
+          statusIsError = true
+          statusMessage = String(localized: "无法写入系统钥匙串，请检查权限后重试。")
+          return
+        }
+        resolvedToken = inline
+        if activeConfig == configuration
+          && tokenInput.trimmingCharacters(in: .whitespacesAndNewlines) == inline
+        {
+          tokenInput = ""
+        }
+        refreshTokenStatus()
+      }
       do {
-        let service = RSSExternalSyncService()
         let result = try await service.pull(configuration: activeConfig, token: resolvedToken)
         let summary = RSSExternalSyncService.applyPullResult(result, to: store)
         isSyncing = false

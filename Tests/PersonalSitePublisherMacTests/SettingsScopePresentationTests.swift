@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import LocalAuthentication
 import PublishingAICore
 import PublishingCoreSupport
 import PublishingDomainContracts
@@ -8,6 +9,7 @@ import PublishingTestSupport
 import Security
 import SwiftUI
 import XCTest
+import os
 
 @testable import PersonalSitePublisherMac
 @testable import PublishingWorkbenchCore
@@ -1130,35 +1132,65 @@ extension SettingsInteractiveCoverageTests {
       defaults: defaults)
     let reader = RSSReaderStore(
       fileURL: root.appendingPathComponent("rss.sqlite"), userDefaults: defaults)
-    var record: Data?
-    var writeAttempts = 0
-    var acceptsWrites = false
+    struct Record: Sendable {
+      var data: Data?
+      var attempts = 0
+      var adds = 0
+      var acceptsWrites = false
+      var acceptsDelete = false
+    }
+    struct SyncTransport: RSSExternalSyncTransport {
+      func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        let url = try XCTUnwrap(request.url)
+        XCTAssertEqual(url.host, "rss.example.invalid")
+        XCTAssertEqual(url.path, "/v1/feeds")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Auth-Token"), "inline-token")
+        let response = try XCTUnwrap(
+          HTTPURLResponse(url: url, statusCode: 503, httpVersion: nil, headerFields: nil))
+        return (Data(), response)
+      }
+    }
+    let state = OSAllocatedUnfairLock(initialState: Record())
     let tokens = RSSExternalSyncTokenStorage(
       copyMatching: { _, result in
-        guard let record else { return errSecItemNotFound }
-        result?.pointee = record as CFData
+        guard let data = state.withLock({ $0.data }) else { return errSecItemNotFound }
+        result?.pointee = data as CFData
         return errSecSuccess
       },
-      update: { _, attributes in
-        writeAttempts += 1
-        guard record != nil else { return errSecItemNotFound }
-        guard acceptsWrites else { return errSecInteractionNotAllowed }
-        record = (attributes as NSDictionary)[kSecValueData] as? Data
-        return errSecSuccess
+      update: { query, attributes in
+        let context = (query as NSDictionary)[kSecUseAuthenticationContext] as? LAContext
+        XCTAssertEqual(context?.interactionNotAllowed, true)
+        let data = (attributes as NSDictionary)[kSecValueData] as? Data
+        return state.withLock {
+          $0.attempts += 1
+          guard $0.data != nil else { return errSecItemNotFound }
+          guard $0.acceptsWrites else { return errSecInteractionNotAllowed }
+          $0.data = data
+          return errSecSuccess
+        }
       },
       add: { attributes, _ in
-        guard acceptsWrites else { return errSecInteractionNotAllowed }
-        record = (attributes as NSDictionary)[kSecValueData] as? Data
-        return errSecSuccess
+        let data = (attributes as NSDictionary)[kSecValueData] as? Data
+        return state.withLock {
+          $0.adds += 1
+          guard $0.acceptsWrites else { return errSecInteractionNotAllowed }
+          $0.data = data
+          return errSecSuccess
+        }
       },
       delete: { _ in
-        record = nil
-        return errSecSuccess
+        state.withLock {
+          guard $0.acceptsDelete else { return errSecInteractionNotAllowed }
+          $0.data = nil
+          return errSecSuccess
+        }
       })
 
     let ui = EditorAccessibilityFixture(
       Form {
-        RSSExternalSyncSettingsSection(store: reader, defaults: defaults, tokens: tokens)
+        RSSExternalSyncSettingsSection(
+          store: reader, defaults: defaults, tokens: tokens,
+          service: RSSExternalSyncService(transport: SyncTransport()))
       })
     defer { ui.tearDown() }
     func hasMessage(_ message: String) -> Bool {
@@ -1175,7 +1207,7 @@ extension SettingsInteractiveCoverageTests {
     try await ui.wait { hasMessage(RSSExternalSyncError.invalidServerURL.localizedDescription) }
     try ui.press(identifier: "rss-external-sync-now")
     try await ui.wait { hasMessage(RSSExternalSyncError.invalidServerURL.localizedDescription) }
-    XCTAssertEqual(writeAttempts, 0)
+    XCTAssertEqual(state.withLock { $0.attempts }, 0)
 
     try XCTUnwrap(ui.element(identifier: "rss-external-sync-url")).enterText(
       "https://rss.example.invalid")
@@ -1184,32 +1216,64 @@ extension SettingsInteractiveCoverageTests {
         == "https://rss.example.invalid"
     }
     try ui.press(label: save)
-    try await ui.wait { writeAttempts == 1 }
+    try await ui.wait { state.withLock { $0.attempts } == 1 }
     try await ui.wait { hasMessage(String(localized: "无法写入系统钥匙串，请检查权限后重试。")) }
-    XCTAssertNil(record)
-    acceptsWrites = true
+    XCTAssertNil(state.withLock { $0.data })
+    state.withLock { $0.acceptsWrites = true }
     try ui.press(label: save)
     try await ui.wait {
-      tokens.hasToken() && ui.element(label: save)?.isAccessibilityEnabled() == false
+      state.withLock { $0.data != nil }
+        && ui.element(label: save)?.isAccessibilityEnabled() == false
     }
     var config = RSSExternalSyncConfiguration.load(defaults: defaults)
-    XCTAssertEqual(tokens.loadToken(for: config), "synthetic-token")
-    XCTAssertTrue(tokens.saveToken("replacement", for: config))
-    XCTAssertEqual(tokens.loadToken(for: config), "replacement")
+    let original = await tokens.loadToken(for: config)
+    XCTAssertEqual(original, "synthetic-token")
+    state.withLock { $0.acceptsWrites = false }
+    let denied = await tokens.saveToken("denied", for: config)
+    XCTAssertFalse(denied)
+    XCTAssertEqual(state.withLock { $0.adds }, 2)
+    state.withLock { $0.acceptsWrites = true }
+    let saved = await tokens.saveToken("replacement", for: config)
+    XCTAssertTrue(saved)
+    let replacement = await tokens.loadToken(for: config)
+    XCTAssertEqual(replacement, "replacement")
     config.protocolKind = .googleReader
-    XCTAssertNil(tokens.loadToken(for: config))
+    let differentProtocol = await tokens.loadToken(for: config)
+    XCTAssertNil(differentProtocol)
     config.serverURLString = "https://different.example.invalid"
     config.protocolKind = .miniflux
-    XCTAssertNil(tokens.loadToken(for: config))
+    let differentServer = await tokens.loadToken(for: config)
+    XCTAssertNil(differentServer)
+
+    try XCTUnwrap(ui.element(identifier: "rss-external-sync-token")).enterText("  inline-token  ")
+    state.withLock { $0.acceptsWrites = false }
+    try ui.press(identifier: "rss-external-sync-now")
+    try await ui.wait { hasMessage(String(localized: "无法写入系统钥匙串，请检查权限后重试。")) }
+    let preserved = await tokens.loadToken(
+      for: RSSExternalSyncConfiguration.load(defaults: defaults))
+    XCTAssertEqual(preserved, "replacement")
+    state.withLock { $0.acceptsWrites = true }
+    try ui.press(identifier: "rss-external-sync-now")
+    try await ui.wait { hasMessage(RSSExternalSyncError.httpFailure(503).localizedDescription) }
+    let stored = await tokens.loadToken(for: RSSExternalSyncConfiguration.load(defaults: defaults))
+    XCTAssertEqual(stored, "inline-token")
+    XCTAssertEqual(ui.element(label: save)?.isAccessibilityEnabled(), false)
 
     try ui.press(label: String(localized: "清除"))
     let confirm = String(localized: "清除令牌")
+    let deniedDialog = try await waitForDialogButton(named: confirm, in: ui)
+    XCTAssertTrue(pressButton(try XCTUnwrap(deniedDialog)))
+    try await ui.wait { hasMessage(String(localized: "无法清除系统钥匙串中的同步令牌。")) }
+    XCTAssertNotNil(state.withLock { $0.data })
+    state.withLock { $0.acceptsDelete = true }
+    try ui.press(label: String(localized: "清除"))
     let confirmation = try await waitForDialogButton(named: confirm, in: ui)
     XCTAssertTrue(pressButton(try XCTUnwrap(confirmation)))
-    try await ui.wait { !tokens.hasToken() }
+    try await ui.wait { state.withLock { $0.data == nil } }
     try ui.press(identifier: "rss-external-sync-now")
     try await ui.wait { hasMessage(RSSExternalSyncError.missingToken.localizedDescription) }
-    record = Data("legacy unbound credential".utf8)
-    XCTAssertNil(tokens.loadToken(for: RSSExternalSyncConfiguration.load(defaults: defaults)))
+    state.withLock { $0.data = Data("legacy unbound credential".utf8) }
+    let legacy = await tokens.loadToken(for: RSSExternalSyncConfiguration.load(defaults: defaults))
+    XCTAssertNil(legacy)
   }
 }
