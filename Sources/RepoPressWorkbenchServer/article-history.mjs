@@ -1,3 +1,4 @@
+import { computeLineDiff } from './editor-helpers.mjs';
 import { randomUUID } from 'node:crypto';
 import { WorkbenchError } from './errors.mjs';
 
@@ -66,4 +67,90 @@ export function rollbackTarget(db, site, item) {
   if (!row.locator && row.article_id !== item.id) throw new WorkbenchError(409, '无法确认快照归属。');
   if (row.locator?.startsWith('recycled:')) return null;
   return { ...item, id: row.locator || item.id, localDraft: Boolean(row.is_local_draft), body: row.body };
+}
+
+export const snapshotLabels = {
+  title: '标题', summary: '摘要', slug: '网址别名', date: '日期', tags: '标签',
+  categories: '分类', authors: '作者', coverAttachmentID: '封面', isPrivate: '私密状态', siteDraft: '草稿状态'
+};
+
+// Historical snapshots use NULL for fields not captured by that version.
+export function computeBodyHunks(currentBody, restoredBody) {
+  const curNorm = String(currentBody || '').replace(/\r\n?/gu, '\n');
+  const resNorm = String(restoredBody || '').replace(/\r\n?/gu, '\n');
+  const diff = computeLineDiff(curNorm, resNorm);
+  const hunks = [];
+  let curLine = 0;
+  let active = null;
+  const flush = () => {
+    if (!active) return;
+    hunks.push({
+      index: hunks.length,
+      currentStart: active.currentStart,
+      currentEnd: active.currentEnd,
+      currentLines: active.currentLines,
+      restoredLines: active.restoredLines
+    });
+    active = null;
+  };
+  for (const item of diff.lines || []) {
+    if (item.kind === 'skipped') {
+      flush();
+      curLine += Number.parseInt(item.text, 10) || 0;
+    } else if (item.kind === 'unchanged' || item.kind === 'context') {
+      flush();
+      curLine += 1;
+    } else {
+      if (!active) {
+        active = { currentStart: curLine, currentEnd: curLine, currentLines: [], restoredLines: [] };
+      }
+      if (item.kind === 'removed') {
+        active.currentLines.push(item.text);
+        curLine += 1;
+        active.currentEnd = curLine;
+      } else if (item.kind === 'added') {
+        active.restoredLines.push(item.text);
+      }
+    }
+  }
+  flush();
+  return hunks;
+}
+
+export function applySelectedBodyHunks(currentBody, restoredBody, selectedIndices) {
+  const hunks = computeBodyHunks(currentBody, restoredBody);
+  const chosen = new Set(selectedIndices.map(n => Number(n)).filter(n => Number.isInteger(n) && n >= 0 && n < hunks.length));
+  if (!chosen.size) return currentBody;
+  const currentLines = String(currentBody || '').replace(/\r\n?/gu, '\n').split('\n');
+  const out = [];
+  let cursor = 0;
+  for (const hunk of hunks) {
+    if (!chosen.has(hunk.index)) continue;
+    while (cursor < hunk.currentStart && cursor < currentLines.length) {
+      out.push(currentLines[cursor]);
+      cursor += 1;
+    }
+    for (const line of hunk.restoredLines) out.push(line);
+    cursor = hunk.currentEnd;
+  }
+  while (cursor < currentLines.length) {
+    out.push(currentLines[cursor]);
+    cursor += 1;
+  }
+  return out.join('\n');
+}
+
+export function snapshotMetadata(snap) {
+  return {
+    title: snap.title,
+    summary: snap.summary,
+    slug: snap.slug ?? '',
+    date: snap.date,
+    tags: JSON.parse(snap.tags_json || '[]'),
+    categories: JSON.parse(snap.categories_json || '[]'),
+    authors: JSON.parse(snap.authors_json || '[]'),
+    ...(snap.cover_attachment_id !== null ? { coverAttachmentID: snap.cover_attachment_id } : {}),
+    ...(snap.is_private !== null ? { isPrivate: Boolean(snap.is_private) } : {}),
+    ...(snap.site_draft !== null ? { siteDraft: Boolean(snap.site_draft) } : {}),
+  };
 }
