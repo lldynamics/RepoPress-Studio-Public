@@ -76,7 +76,7 @@ Quartz 4 静态预览原内嵌 Python 3 运行器已退役，替换为 `Sources/
 | `export_public_snapshot.sh` | 从开发树导出空目录中的公开快照并执行边界检查；传入 `--public-repository` 时先运行完整远端历史检查，失败不创建输出。 | 公开快照发布；`test_public_snapshot_export.sh`，操作步骤由[直发指南](../docs/direct-release.md)维护。 |
 | `generate_direct_appcast.sh` | 使用 Sparkle 工具为直接分发归档生成 appcast。 | 直接发布专题；检查签名、公钥、URL 和生成文件。 |
 | `run_release_performance_benchmarks.py` | 运行独立 Release 性能测试，拒绝跳过/缺失证据并写自包含 JSON。 | release 性能 profile；`test_release_performance_benchmarks.py`。 |
-| `run_swift_tests.sh` | 固定调用 Swift 测试进程执行器，提供完整测试清单入口；进程诊断容忍系统命令行中的非 UTF-8 字节，同时保留进程身份以完成清理。 | release gate/CI；`test_run_swift_tests.py`。 |
+| `run_swift_tests.sh` | 固定调用 Swift 测试进程执行器，提供完整测试清单入口；轮询优先通过 libproc 发现后代，原生枚举不可用或指定 PS_BIN 时补充进程快照。进程诊断及测试输出容忍非 UTF-8 字节，同时保留进程身份以完成清理。 | release gate/CI；`test_run_swift_tests.py`。 |
 | `sign_sparkle_framework.sh` | 对 Sparkle framework 执行签名、验证和开发者 ID 约束。 | 直接分发打包；检查 `codesign`/`plutil` 输出和退出码。 |
 | `stamp_article_version.py` | 将构建 HTML 绑定到精确 UTF-8 Markdown 源的摘要和版本。 | 站点/文章构建；`test_stamp_article_version.py`。 |
 | `sync_ui_localizations.py` | 编译应用 target 导出 `stringsdata`，补充源码提取并同步应用 UI catalog、快捷指令扩展的 `Localizable` / `AppShortcuts` catalog、分享扩展的 `Localizable` catalog，校验 Core 展示资源，并以审校主表同步浏览器英文词表 `workbench-en.json`；清理主表时保留所有受管来源仍引用的译文。编译提取失败时保留 `.build/tmp/ui-localization-compiler-cache/last-build-failure.log` 完整输出，并在诊断中优先显示编译错误。 | 本地化专题；`test_sync_ui_localizations.py`。默认直接维护主表；临时协作片段须在同次变更用 `--merge-reviewed-translations` 合并归档。 |
@@ -133,6 +133,10 @@ Swift 严格构建与完整测试入口保留 SwiftPM 子进程沙箱，包含�
 工具自测的默认 `--tooling`、版本标签与手动运行仍执行全套。PR 可使用 `--tooling --changed-from REF`；只有 `release_checks.json` 的 `toolingChangeDependencies` 已审查精确路径才缩小范围，不根据目录或不完整 `source` 声明推断无依赖。产品源码、未知或混合路径、空差异、缺失比较历史、无效映射均回退全套；差异同时包含提交、暂存、未暂存、未跟踪以及重命名两端。比较基准、实际路径、选中检查和是否全量保存在结果旁的 `.selection.json`；定向结果标为 `selected`，不能当作全套工具自测验收。扩大映射前必须审查所有工具自测对该路径的直接与间接读取，并补齐选择和回退负例。
 
 覆盖率采集通过 `SWIFT_TEST_ENABLE_COVERAGE=1` 加入现有完整测试运行器；先严格编译一次插桩测试产品，再以 `--skip-build list` 读取完整清单，所有分片复用这一构建。Release 插桩构建显式启用模块可测试性，以支持测试中的 `@testable import`。SwiftPM 的清单子命令会关闭覆盖率，不能仅给原 `test list` 添加覆盖率旗标。每个成功且执行数匹配的分片立即保留原始数据，超时重试不沿用失败尝试的数据；全部分片结束后合并、导出完整结果，记录在 `.build/swift-test-shards/result.json` 的 `coverage` 字段。未开启时保持原清单编译路径。
+
+macOS 界面回归使用独立的临时主目录和测试仓库。需要逐字匹配的路径及英文样例通过粘贴输入，测试仅在剪贴板内容未被外部更新时恢复原内容。菜单测试核对当前选中项，AI 快捷键测试仍实际发送 ⌥⌘A。若第三方应用全局占用该组合键，需先解除冲突再复测，不能用工具栏结果替代。
+
+浏览器草稿测试（`BrowserWorkbenchDraftsTests`）逐个在独立进程中运行，避免 WebKit 多流程测试与监听器重启测试共用一个分片的超时预算。分片清单、每项测试的唯一归属和执行数量仍由完整运行器核验。
 
 诊断时可显式调用 `./script/run_swift_tests.sh --continue-on-failure`，在某个分片失败、重试耗尽或执行数不符后继续收集其余分片结果。默认仍在首个失败处分片停止；该选项不改变构建、清单、安全或覆盖率采集错误的立即失败策略。结果保留首个失败的退出码及 `failedShard`，并在 `failedShards` 汇总全部失败；任何失败均非零退出，不合并或认可不完整覆盖率。该选项不会自动重跑，启动它仍代表显式请求完整测试，不能代替定向验证。
 

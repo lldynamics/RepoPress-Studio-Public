@@ -21,8 +21,32 @@ from script.run_swift_test_process import (
     ensure_swift_test_cache_workspace,
     parse_inventory,
     run_all,
+    run_child,
+    record_process_groups,
     swift_test_configuration,
 )
+
+
+class ProcessObservationTests(unittest.TestCase):
+    def test_native_poll_avoids_spawning_ps(self) -> None:
+        with mock.patch.dict(os.environ, {"PS_BIN": ""}), \
+                mock.patch("script.run_swift_test_process.native_descendant_process_ids", return_value={123}), \
+                mock.patch("script.run_swift_test_process.native_process_group_id", return_value=124), \
+                mock.patch("script.run_swift_test_process.process_snapshot") as snapshot:
+            groups = set()
+            record_process_groups(100, groups)
+            self.assertEqual(groups, {100, 124})
+            snapshot.assert_not_called()
+
+    def test_invalid_utf8_does_not_stop_output_pump(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            result = run_child(
+                [sys.executable, "-c", r"import os; os.write(1, b'\xff\ncomplete\n')"],
+                cwd=root, log_path=root / "log", timeout_seconds=5,
+                sample_path=root / "sample", echo_stdout=False,
+            )
+            self.assertEqual(result.stdout, "\ufffd\ncomplete\n")
 
 
 class SwiftTestConfigurationTests(unittest.TestCase):
@@ -86,6 +110,25 @@ class InventoryPatternTests(unittest.TestCase):
             with self.subTest(row=row):
                 with self.assertRaisesRegex(ValueError, "unsupported"):
                     parse_inventory(row, [self.target])
+
+
+class BrowserPartitionTests(unittest.TestCase):
+    def test_paired_browser_cases_have_separate_process_budgets(self) -> None:
+        target = "PersonalSitePublisherMacTests"
+        rows = [
+            f"{target}.BrowserWorkbenchDraftsTests/testTwelveWorkflowsThroughPairedTabletBrowser",
+            f"{target}.BrowserWorkbenchDraftsTests/testOtherWorkflow",
+            f"{target}.BrowserWorkbenchServerTests/testListenerRestart",
+            f"{target}.SettingsSearchAndSavePresentationTests/testSearch",
+        ]
+        tests = parse_inventory("\n".join(rows), [target])
+        shards = build_shards(tests, [target])
+        self.assertEqual(shards, build_shards(tests[::-1], [target]))
+        for row in rows:
+            matches = [s for s in shards if re.search(s.filter_pattern, row)]
+            self.assertEqual(len(matches), 1, row)
+            self.assertEqual([case.raw for case in matches[0].tests], [row])
+        self.assertEqual(len({s.slug for s in shards}), len(rows))
 
 
 class RepositoryPartitionTests(unittest.TestCase):

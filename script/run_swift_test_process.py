@@ -27,6 +27,13 @@ MAC_TARGET = "PersonalSitePublisherMacTests"
 CORE_TARGET = "PublishingWorkbenchCoreTests"
 SETTINGS_SUITE = "SettingsSearchAndSavePresentationTests"
 WEB_CONTENT_SECURITY_SUITE = "WebContentNetworkSecurityTests"
+# The paired tablet workflows drive real WebKit views and can consume most
+# of a process timeout by themselves. Keep their budget separate from the
+# other browser suites, including the real HTTP listener restart tests.
+MAC_CASE_ISOLATED_SUITES = {
+    SETTINGS_SUITE: "settings",
+    "BrowserWorkbenchDraftsTests": "browser-drafts",
+}
 # These tests either launch a real child process with a streaming reader or
 # install process-global URL loading hooks. Run each method in its own xctest
 # host so one leaked continuation or global protocol registration cannot
@@ -279,7 +286,7 @@ def ensure_swift_test_cache_workspace(root: Path, output_directory: Path) -> Non
             cleanup = subprocess.run(
                 command,
                 check=False,
-                text=True,
+                encoding="utf-8", errors="replace",
                 capture_output=True,
                 timeout=30,
             )
@@ -502,13 +509,14 @@ def record_process_groups(
     process_ids: set[int] | None = None,
     process_identities: dict[int, tuple[str, str]] | None = None,
 ) -> None:
-    snapshot = process_snapshot()
+    native_ids = native_descendant_process_ids(root_pid)
+    # Explicit process providers supplement native discovery in diagnostic runs.
+    snapshot = process_snapshot() if native_ids is None or os.environ.get("PS_BIN") else []
     descendants = descendant_processes(root_pid, snapshot)
     observed_ids = {row[0] for row in descendants}
     process_groups.add(root_pid)
     process_groups.update(row[2] for row in descendants if row[2] > 0)
 
-    native_ids = native_descendant_process_ids(root_pid)
     if native_ids is not None:
         observed_ids.update(native_ids)
         for process_id in native_ids:
@@ -677,7 +685,7 @@ def capture_timeout_sample(
     sample_binary = os.environ.get("SAMPLE_BIN", "/usr/bin/sample")
     command = [sample_binary, str(pids[0]), "5", "1", "-file", str(sample_path)]
     try:
-        result = subprocess.run(command, check=False, text=True, capture_output=True, timeout=20)
+        result = subprocess.run(command, check=False, encoding="utf-8", errors="replace", capture_output=True, timeout=20)
     except (OSError, subprocess.TimeoutExpired) as error:
         sample_path.write_text(f"sample failed to execute: {error}\n", encoding="utf-8")
         return
@@ -722,7 +730,7 @@ def run_child(
                 env={**os.environ, **(environment or {})},
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True,
+                encoding="utf-8", errors="replace",
                 bufsize=1,
                 start_new_session=True,
             )
@@ -1088,17 +1096,14 @@ def build_shards(
             f"{unknown_targets}"
         )
 
-    settings_tests = tuple(
-        test for test in tests if test.target == MAC_TARGET and test.suite == SETTINGS_SUITE
-    )
     web_content_security_tests = tuple(
         test
         for test in tests
         if test.target == MAC_TARGET and test.suite == WEB_CONTENT_SECURITY_SUITE
     )
     shards: list[Shard] = []
-    # These two App test suites have process-global state and retain their
-    # historical isolated-process behavior when present.  They are optional:
+    # Keep App suites with process-global state or slow WebKit workflows
+    # isolated when present. They are optional:
     # a deleted or renamed suite must not make the entire inventory invalid.
     web_content_batches = batch_suites(
         list(web_content_security_tests),
@@ -1125,20 +1130,22 @@ def build_shards(
                 tests=batch.tests,
             )
         )
-    for index, test in enumerate(sorted(settings_tests, key=lambda item: item.raw), start=1):
-        shards.append(
-            Shard(
-                label=test.raw,
-                slug=f"settings-{index:02d}",
-                filter_pattern=f"^{re.escape(test.raw)}$",
-                tests=(test,),
+    for suite, slug in MAC_CASE_ISOLATED_SUITES.items():
+        cases = (test for test in tests if test.target == MAC_TARGET and test.suite == suite)
+        for index, test in enumerate(sorted(cases, key=lambda item: item.raw), start=1):
+            shards.append(
+                Shard(
+                    label=test.raw,
+                    slug=f"{slug}-{index:02d}",
+                    filter_pattern=f"^{re.escape(test.raw)}$",
+                    tests=(test,),
+                )
             )
-        )
 
     mac_batches = batch_suites(
         tests,
         target=MAC_TARGET,
-        excluded_suites={SETTINGS_SUITE, WEB_CONTENT_SECURITY_SUITE},
+        excluded_suites={*MAC_CASE_ISOLATED_SUITES, WEB_CONTENT_SECURITY_SUITE},
         maximum_suites=MAC_BATCH_MAX_SUITES,
         maximum_tests=MAC_BATCH_MAX_TESTS,
     )
@@ -1598,7 +1605,7 @@ def run_all(root: Path, *, continue_on_failure: bool = False) -> int:
                 continue
             return process_result.return_code
 
-        log_text = log_path.read_text(encoding="utf-8")
+        log_text = log_path.read_text(encoding="utf-8", errors="replace")
         executed_xctest, executed_swift = parse_executed_counts(log_text, shard)
         entry["executedXCTestCount"] = executed_xctest
         entry["executedSwiftTestingCount"] = executed_swift
