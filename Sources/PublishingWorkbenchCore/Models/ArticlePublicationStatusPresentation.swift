@@ -21,6 +21,14 @@ public struct ArticlePublicationStatusPresentation: Equatable, Sendable {
   public let verifiedAt: Date?
   public let onlineURL: URL?
 
+  public static func latestRecord(
+    draftID: UUID, profile: SiteProfile, records: [ReleaseRecord]
+  ) -> ReleaseRecord? {
+    records.filter {
+      matchesPublicationTarget(record: $0, draftID: draftID, profile: profile)
+    }.max(by: { isEarlier($0, than: $1) })
+  }
+
   public static func make(
     draft: ArticleDraft,
     profile: SiteProfile,
@@ -29,10 +37,7 @@ public struct ArticlePublicationStatusPresentation: Equatable, Sendable {
     snapshots: [UUID: DeploymentStatusSnapshot],
     now: Date = Date()
   ) -> Self {
-    let matchingRecords = records.filter {
-      matchesPublicationTarget(record: $0, draftID: draft.id, profile: profile)
-    }
-    guard let record = matchingRecords.max(by: { isEarlier($0, than: $1) }) else {
+    guard let record = latestRecord(draftID: draft.id, profile: profile, records: records) else {
       return unpublished(draft: draft)
     }
 

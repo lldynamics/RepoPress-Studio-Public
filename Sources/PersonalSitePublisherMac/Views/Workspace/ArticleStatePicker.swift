@@ -19,7 +19,7 @@ struct ArticleStatePicker: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       HStack {
-        Text("状态")
+        Text("稿件状态")
           .font(.workbenchBody)
           .foregroundStyle(.workbenchSecondary)
         Spacer()
@@ -88,7 +88,7 @@ struct ArticleStatePicker: View {
     case .draft:
       return String(localized: "继续写作；正式发布时会自动取消草稿标记。更改状态不会撤回线上版本。")
     case .ready:
-      return String(localized: "已取消草稿标记，尚未发布；可改回草稿。")
+      return String(localized: "已取消草稿标记。线上版本请查看顶部的发布进度。")
     case .published:
       return String(localized: "发布结果或导入记录产生此状态，不能手动设为已发布。")
     case .localOnly:

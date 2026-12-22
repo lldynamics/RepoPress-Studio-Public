@@ -24,6 +24,7 @@ struct ArticlePublicationStatusView: View {
   // The status facade deliberately omits editor buffers. Observe them only
   // inside this small status view so unsaved edits immediately lose old proof.
   @ObservedObject private var articleState: WorkbenchPublishingFeatureFacade
+  @State private var showsProgress = false
   @State private var resolvedSource: ResolvedSource?
 
   init(
@@ -56,12 +57,26 @@ struct ArticlePublicationStatusView: View {
         now: now
       )
       HStack(spacing: WorkbenchSpacing.tight) {
-        Label(presentation.title, systemImage: systemImage(for: presentation.stage))
-          .labelStyle(.titleAndIcon)
-          .font(.workbenchMetadata.weight(.medium))
-          .foregroundStyle(color(for: presentation.stage))
-          .lineLimit(1)
-          .accessibilityIdentifier(statusIdentifier)
+        Button {
+          showsProgress.toggle()
+        } label: {
+          Label(presentation.title, systemImage: systemImage(for: presentation.stage))
+            .labelStyle(.titleAndIcon)
+            .font(.workbenchMetadata.weight(.medium))
+            .foregroundStyle(color(for: presentation.stage))
+            .lineLimit(1)
+        }
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+        .accessibilityLabel(presentation.title)
+        .accessibilityHint("查看发布进度")
+        .accessibilityIdentifier(statusIdentifier)
+        .popover(isPresented: $showsProgress) {
+          ArticleProgressDetails(
+            store: store, draft: input.draft, profile: input.profile, status: presentation
+          )
+          .id(input.draft.id)
+        }
+        .onChange(of: selectedDraftID) { showsProgress = false }
 
         if let verifiedAt = presentation.verifiedAt {
           Label(verifiedAt.workbenchShortText, systemImage: "clock")
@@ -142,6 +157,144 @@ struct ArticlePublicationStatusView: View {
     case .waitingForDeployment, .verifyingArticle: return WorkbenchTheme.progress
     case .verifiedOnline: return WorkbenchTheme.success
     case .needsAttention: return WorkbenchTheme.warning
+    }
+  }
+}
+
+struct ArticleProgressDetails: View {
+  let store: WorkbenchStore
+  let draft: ArticleDraft
+  let profile: SiteProfile
+  let status: ArticlePublicationStatusPresentation
+  @State private var comparing = false
+  @State private var checking = false
+  @StateObject private var save: WorkbenchMarkdownEditorSaveStatusFeatureFacade
+
+  init(
+    store: WorkbenchStore, draft: ArticleDraft, profile: SiteProfile,
+    status: ArticlePublicationStatusPresentation
+  ) {
+    self.store = store
+    self.draft = draft
+    self.profile = profile
+    self.status = status
+    _save = StateObject(
+      wrappedValue: WorkbenchMarkdownEditorSaveStatusFeatureFacade(store: store, draftID: draft.id))
+  }
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+        Text(draft.title).font(.workbenchHeadline)
+        Text(status.title).font(.workbenchBody.weight(.semibold))
+        if status.detail != draft.title { Text(status.detail).font(.workbenchMetadata) }
+        Divider()
+        LabeledContent("本机保存", value: save.lastSaveStatus)
+        LabeledContent("稿件状态", value: draft.articleState.workbenchLocalizedDisplayName)
+        if let record = ArticlePublicationStatusPresentation.latestRecord(
+          draftID: draft.id, profile: profile, records: store.releaseRecords
+        ) {
+          Divider()
+          Text("最近一次推送").font(.workbenchHeadline)
+          Text(record.createdAt.formatted())
+          if let sha = record.deploymentCommitSHA {
+            Text(sha).font(.workbenchMetadata.monospaced()).textSelection(.enabled)
+          }
+          if let progress = store.articlePublishProgress(for: record) {
+            if progress.isPending && store.canRecheckArticlePublication(record) {
+              Button("重新检查上线") {
+                checking = true
+                Task {
+                  await store.recheckArticlePublication(record)
+                  checking = false
+                }
+              }.disabled(checking)
+            }
+            ArticlePublishProgressView(
+              store: store, recordID: record.id, identifier: "toolbar-tracking")
+          } else {
+            Text("尚无文章版本核验记录").foregroundStyle(.workbenchSecondary)
+            if store.canRecheckArticlePublication(record) {
+              Button("重新检查上线") {
+                checking = true
+                Task {
+                  await store.recheckArticlePublication(record)
+                  checking = false
+                }
+              }.disabled(checking)
+            }
+          }
+          if !draft.isPrivate && !store.privateContentDisplay(for: draft).isMasked {
+            Button("比较已核验版本") { comparing.toggle() }
+            if comparing {
+              VerifiedArticleComparisonView(store: store, draft: draft, profile: profile)
+            }
+          }
+        }
+      }
+      .font(.workbenchBody)
+      .padding()
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .frame(width: 420, height: comparing ? 480 : 340)
+  }
+}
+
+struct VerifiedArticleComparisonView: View {
+  let store: WorkbenchStore
+  let draft: ArticleDraft
+  let profile: SiteProfile
+  @State private var comparison: VerifiedArticleComparison?
+  @State private var loaded = false
+
+  private func lines(_ diff: DraftVersionComparison) -> some View {
+    LazyVStack(alignment: .leading) {
+      ForEach(diff.bodyLineDiffs) { line in
+        let prefix = line.kind == .added ? "+ " : line.kind == .removed ? "− " : ""
+        Text(verbatim: line.kind == .skipped ? "…" : prefix + line.text)
+          .font(.workbenchMetadata.monospaced()).textSelection(.enabled)
+      }
+    }
+  }
+
+  var body: some View {
+    VStack(alignment: .leading) {
+      if let result = comparison {
+        Text("上次已核验的发布").font(.workbenchHeadline)
+        Text(result.recordDate.formatted())
+        if result.path != result.currentPath {
+          Text(verbatim: "\(result.path) → \(result.currentPath)")
+        }
+        let diff = result.changes
+        Text("新增 \(diff.addedLineCount) 行，删除 \(diff.removedLineCount) 行")
+        if !result.addedReferences.isEmpty || !result.removedReferences.isEmpty {
+          DisclosureGroup("行内链接与图片") {
+            ForEach(result.removedReferences, id: \.self) { Text(verbatim: "− " + $0) }
+            ForEach(result.addedReferences, id: \.self) { Text(verbatim: "+ " + $0) }
+          }
+        }
+        if result.metadata.hasChanges {
+          DisclosureGroup("元数据差异") { lines(result.metadata) }
+        }
+        if diff.hasChanges {
+          DisclosureGroup("正文差异") { lines(diff) }
+        }
+      } else if loaded {
+        Text("缺少可核对的发布原文或上线记录。可从版本历史比较本地修改。")
+      } else {
+        ProgressView()
+      }
+    }
+    .task(id: draft) {
+      loaded = false
+      comparison = nil
+      let result = await VerifiedArticleComparison.load(
+        draft: draft, profile: profile,
+        records: store.releaseRecords, snapshots: store.deploymentStatusSnapshots,
+        versions: store.versions(for: draft.id))
+      guard !Task.isCancelled else { return }
+      comparison = result
+      loaded = true
     }
   }
 }

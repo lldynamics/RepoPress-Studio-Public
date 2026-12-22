@@ -540,4 +540,16 @@ final class EditorialPlanningTests: XCTestCase {
     XCTAssertEqual(result.backlinks.map(\.sourceDraftID), [source.id])
     XCTAssertNil(ArticlePublicationImpact.make(for: hidden, among: [source], profile: profile))
   }
+
+  func testComparisonShowsPathBodyAndReferenceChanges() {
+    let draft = article("new", position: 1)
+    let result = VerifiedArticleComparison.compare(
+      original: "old\n![cover](/a.png)",
+      current: "new\n[link](/new/)", draft: draft, profile: profile, date: Date(), path: "old.md")
+    XCTAssertEqual(result.path, "old.md")
+    XCTAssertNotEqual(result.path, result.currentPath)
+    XCTAssertTrue(result.changes.hasChanges)
+    XCTAssertEqual(result.removedReferences, ["/a.png"])
+    XCTAssertEqual(result.addedReferences, ["/new/"])
+  }
 }
