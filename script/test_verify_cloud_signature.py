@@ -90,6 +90,7 @@ class VerifyCloudSignatureTests(unittest.TestCase):
             "ShareExtension/RepoPressShareExtension.xcodeproj/project.pbxproj",
             "ShortcutExtension/RepoPressShortcutExtension.xcodeproj/project.pbxproj",
             "Sources/PersonalSitePublisherMac/App/ExternalKnowledgeImportCoordinator.swift",
+            "Shared/RepoPressCoreContracts/swift/Sources/RepoPressCore/IntakeContract.swift",
             "ShareExtension/ShareViewController.swift",
             "ShortcutExtension/AppIntents.swift",
         ):

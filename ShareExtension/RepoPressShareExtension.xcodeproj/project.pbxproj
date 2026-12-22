@@ -9,6 +9,8 @@
 		A10000000000000000000001 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000011 /* ShareViewController.swift */; };
 		A10000000000000000000002 /* ShareExtensionLocalization.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000017 /* ShareExtensionLocalization.swift */; };
 		A10000000000000000000003 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000018 /* Localizable.xcstrings */; };
+    A10000000000000000000006 /* IntakeContract.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000096 /* IntakeContract.swift */; };
+    A10000000000000000000007 /* IntakeFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000097 /* IntakeFile.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -21,11 +23,13 @@
 		A10000000000000000000017 /* ShareExtensionLocalization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareExtensionLocalization.swift; sourceTree = "<group>"; };
 		A10000000000000000000018 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		A10000000000000000000019 /* SigningIdentity.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = SigningIdentity.xcconfig; path = ../Packaging/SigningIdentity.xcconfig; sourceTree = "<group>"; };
+    A10000000000000000000096 /* IntakeContract.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = IntakeContract.swift; path = ../Shared/RepoPressCoreContracts/swift/Sources/RepoPressCore/IntakeContract.swift; sourceTree = SOURCE_ROOT; };
+    A10000000000000000000097 /* IntakeFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = IntakeFile.swift; path = ../Shared/RepoPressCoreContracts/swift/Sources/RepoPressAppleSupport/IntakeFile.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
 		A10000000000000000000020 = {isa = PBXGroup; children = (A10000000000000000000021 /* ShareExtension */, A10000000000000000000022 /* Products */); sourceTree = "<group>"; };
-		A10000000000000000000021 /* ShareExtension */ = {isa = PBXGroup; children = (A10000000000000000000011 /* ShareViewController.swift */, A10000000000000000000017 /* ShareExtensionLocalization.swift */, A10000000000000000000018 /* Localizable.xcstrings */, A10000000000000000000019 /* SigningIdentity.xcconfig */, A10000000000000000000012 /* Info.plist */, A10000000000000000000013 /* Development.entitlements */, A10000000000000000000014 /* Distribution.entitlements */, A10000000000000000000015 /* README.md */); name = ShareExtension; sourceTree = "<group>"; };
+		A10000000000000000000021 /* ShareExtension */ = {isa = PBXGroup; children = (A10000000000000000000097 /* IntakeFile.swift */, A10000000000000000000096 /* IntakeContract.swift */, A10000000000000000000011 /* ShareViewController.swift */, A10000000000000000000017 /* ShareExtensionLocalization.swift */, A10000000000000000000018 /* Localizable.xcstrings */, A10000000000000000000019 /* SigningIdentity.xcconfig */, A10000000000000000000012 /* Info.plist */, A10000000000000000000013 /* Development.entitlements */, A10000000000000000000014 /* Distribution.entitlements */, A10000000000000000000015 /* README.md */); name = ShareExtension; sourceTree = "<group>"; };
 		A10000000000000000000022 /* Products */ = {isa = PBXGroup; children = (A10000000000000000000016 /* RepoPressShareExtension.appex */); name = Products; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
@@ -42,7 +46,7 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-		A10000000000000000000031 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000001 /* ShareViewController.swift in Sources */, A10000000000000000000002 /* ShareExtensionLocalization.swift in Sources */); runOnlyForDeploymentPostprocessing = 0; };
+		A10000000000000000000031 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000007 /* IntakeFile.swift in Sources */, A10000000000000000000006 /* IntakeContract.swift in Sources */, A10000000000000000000001 /* ShareViewController.swift in Sources */, A10000000000000000000002 /* ShareExtensionLocalization.swift in Sources */); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXFrameworksBuildPhase section */

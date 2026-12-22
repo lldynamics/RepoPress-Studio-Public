@@ -21,11 +21,7 @@ struct QueueWebpageForRepoPressIntent: AppIntent {
 
   func perform() async throws -> some IntentResult & ProvidesDialog {
     guard
-      url.scheme?.lowercased() == "https",
-      url.host != nil,
-      url.user == nil,
-      url.password == nil,
-      url.absoluteString.lengthOfBytes(using: .utf8) <= 16_384
+      IntakeContract.isWebURL(url)
     else {
       throw ShortcutIntakeError.invalidWebURL
     }
@@ -248,14 +244,22 @@ struct OpenRepoPressSiteChecksIntent: AppIntent {
 }
 
 @MainActor
-private func openWorkbenchAction(host: String) throws {
-  guard NSWorkspace.shared.open(try workbenchURL(host: host)) else {
-    throw ShortcutIntakeError.workbenchUnavailable
-  }
+private func openInHost(_ url: URL) async throws {
+  let app = Bundle.main.bundleURL.deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent()
+  guard app.pathExtension == "app",
+    Bundle(url: app)?.bundleIdentifier == "com.jinfang.PersonalSitePublisherMac"
+  else { throw ShortcutIntakeError.workbenchUnavailable }
+  _ = try await NSWorkspace.shared.open([url], withApplicationAt: app, configuration: .init())
 }
 
 @MainActor
-private func openRSSSubscribeAction(feedURL: URL) throws {
+private func openWorkbenchAction(host: String) async throws {
+  try await openInHost(workbenchURL(host: host))
+}
+
+@MainActor
+private func openRSSSubscribeAction(feedURL: URL) async throws {
   var components = URLComponents()
   components.scheme = "repopress"
   components.host = "subscribe"
@@ -263,9 +267,7 @@ private func openRSSSubscribeAction(feedURL: URL) throws {
   guard let url = components.url else {
     throw ShortcutIntakeError.invalidRSSFeedURL
   }
-  guard NSWorkspace.shared.open(url) else {
-    throw ShortcutIntakeError.workbenchUnavailable
-  }
+  try await openInHost(url)
 }
 
 private func workbenchURL(host: String) throws -> URL {
@@ -277,10 +279,10 @@ private func workbenchURL(host: String) throws -> URL {
 }
 
 private enum ShortcutIntakeStore {
-  static let maximumFileByteCount = 50 * 1_024 * 1_024
-  static let maximumImageByteCount = 25 * 1_024 * 1_024
-  static let maximumTextByteCount = 1 * 1_024 * 1_024
-  private static let appGroupIdentifier = "3H8UVVUCP3.com.jinfang.repopress.intake"
+  static let maximumFileByteCount = IntakeContract.maximumFileBytes
+  static let maximumImageByteCount = IntakeContract.maximumImageBytes
+  static let maximumTextByteCount = IntakeContract.maximumTextBytes
+  private static let appGroupIdentifier = IntakeContract.appGroupIdentifier
   private static let notificationName = Notification.Name("com.jinfang.repopress.intake.ready")
   private static let supportedFilenameExtensions: Set<String> = [
     "pdf", "md", "markdown", "mdx", "txt", "text", "html", "htm",
@@ -324,40 +326,10 @@ private enum ShortcutIntakeStore {
   }
 
   static func validatedRSSSubscriptionURL(_ url: URL) throws -> URL {
-    guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-      let scheme = components.scheme?.lowercased()
-    else {
+    guard let result = IntakeContract.subscription(url) else {
       throw ShortcutIntakeError.invalidRSSFeedURL
     }
-    if scheme == "feed" {
-      if components.host == nil,
-        let nested = URL(string: components.path),
-        let nestedScheme = nested.scheme?.lowercased(),
-        nestedScheme == "http" || nestedScheme == "https"
-      {
-        return try validatedRSSSubscriptionURL(nested)
-      }
-      guard components.user == nil, components.password == nil, components.fragment == nil,
-        let host = components.host, !host.isEmpty
-      else {
-        throw ShortcutIntakeError.invalidRSSFeedURL
-      }
-      var rewritten = components
-      rewritten.scheme = "https"
-      guard let candidate = rewritten.url else {
-        throw ShortcutIntakeError.invalidRSSFeedURL
-      }
-      return try validatedRSSSubscriptionURL(candidate)
-    }
-    guard scheme == "http" || scheme == "https",
-      let host = components.host, !host.isEmpty,
-      components.user == nil, components.password == nil,
-      let normalized = components.url,
-      normalized.absoluteString.lengthOfBytes(using: .utf8) <= 16_384
-    else {
-      throw ShortcutIntakeError.invalidRSSFeedURL
-    }
-    return normalized
+    return result
   }
 
   static func loadSharedUnreadDigest() throws -> ShortcutUnreadDigestSnapshot? {
@@ -386,7 +358,7 @@ private enum ShortcutIntakeStore {
     if let fileSize = fileValues.fileSize, fileSize > maximumTextByteCount {
       throw ShortcutIntakeError.digestTooLarge
     }
-    let data = try Data(contentsOf: digestURL)
+    let data = try IntakeFile.read(digestURL, limit: maximumTextByteCount)
     guard data.count <= maximumTextByteCount else {
       throw ShortcutIntakeError.digestTooLarge
     }
@@ -434,10 +406,7 @@ private enum ShortcutIntakeStore {
           throw ShortcutIntakeError.fileLimitExceeded
         }
         let storedFileName = "payload.\((safeName as NSString).pathExtension.lowercased())"
-        try data.write(
-          to: pendingURL.appendingPathComponent(storedFileName, isDirectory: false),
-          options: .atomic
-        )
+        try IntakeFile.write(data, to: pendingURL.appendingPathComponent(storedFileName))
         manifest = .init(
           kind: .file,
           fileName: safeName,
@@ -462,10 +431,7 @@ private enum ShortcutIntakeStore {
       let encoder = JSONEncoder()
       encoder.dateEncodingStrategy = .iso8601
       encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-      try encoder.encode(manifest).write(
-        to: pendingURL.appendingPathComponent("manifest.json", isDirectory: false),
-        options: .atomic
-      )
+      try IntakeFile.write(encoder.encode(manifest), to: pendingURL.appendingPathComponent("manifest.json", isDirectory: false))
 
       try fileManager.moveItem(at: pendingURL, to: finalURL)
       DistributedNotificationCenter.default().postNotificationName(
@@ -589,40 +555,7 @@ private enum ShortcutIntakePayload: Sendable {
   case note(text: String, title: String?)
 }
 
-private struct ShortcutIntakeManifest: Encodable {
-  enum Kind: String, Encodable {
-    case webURL
-    case file
-    case note
-  }
-
-  let version = 1
-  let kind: Kind
-  let url: String?
-  let title: String?
-  let text: String?
-  let fileName: String?
-  let storedFileName: String?
-  let createdAt: Date
-
-  init(
-    kind: Kind,
-    url: String? = nil,
-    title: String? = nil,
-    text: String? = nil,
-    fileName: String? = nil,
-    storedFileName: String? = nil,
-    createdAt: Date = Date()
-  ) {
-    self.kind = kind
-    self.url = url
-    self.title = title
-    self.text = text
-    self.fileName = fileName
-    self.storedFileName = storedFileName
-    self.createdAt = createdAt
-  }
-}
+private typealias ShortcutIntakeManifest = SharedIntakeManifest
 
 private struct ShortcutUnreadDigestSnapshot: Decodable {
   struct Item: Decodable {

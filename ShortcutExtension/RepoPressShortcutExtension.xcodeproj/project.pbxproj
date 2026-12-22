@@ -10,6 +10,8 @@
     B10000000000000000000002 /* AppIntentsExtension.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000012 /* AppIntentsExtension.swift */; };
     B10000000000000000000003 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000017 /* Localizable.xcstrings */; };
     B10000000000000000000004 /* AppShortcuts.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000018 /* AppShortcuts.xcstrings */; };
+    B10000000000000000000006 /* IntakeContract.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000096 /* IntakeContract.swift */; };
+    B10000000000000000000007 /* IntakeFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000097 /* IntakeFile.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -22,11 +24,13 @@
     B10000000000000000000017 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
     B10000000000000000000018 /* AppShortcuts.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = AppShortcuts.xcstrings; sourceTree = "<group>"; };
     B10000000000000000000019 /* SigningIdentity.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = SigningIdentity.xcconfig; path = ../Packaging/SigningIdentity.xcconfig; sourceTree = "<group>"; };
+    B10000000000000000000096 /* IntakeContract.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = IntakeContract.swift; path = ../Shared/RepoPressCoreContracts/swift/Sources/RepoPressCore/IntakeContract.swift; sourceTree = SOURCE_ROOT; };
+    B10000000000000000000097 /* IntakeFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = IntakeFile.swift; path = ../Shared/RepoPressCoreContracts/swift/Sources/RepoPressAppleSupport/IntakeFile.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
     B10000000000000000000020 = {isa = PBXGroup; children = (B10000000000000000000021 /* ShortcutExtension */, B10000000000000000000022 /* Products */); sourceTree = "<group>"; };
-    B10000000000000000000021 /* ShortcutExtension */ = {isa = PBXGroup; children = (B10000000000000000000011 /* AppIntents.swift */, B10000000000000000000012 /* AppIntentsExtension.swift */, B10000000000000000000017 /* Localizable.xcstrings */, B10000000000000000000018 /* AppShortcuts.xcstrings */, B10000000000000000000019 /* SigningIdentity.xcconfig */, B10000000000000000000013 /* Info.plist */, B10000000000000000000014 /* Development.entitlements */, B10000000000000000000015 /* Distribution.entitlements */); name = ShortcutExtension; sourceTree = "<group>"; };
+    B10000000000000000000021 /* ShortcutExtension */ = {isa = PBXGroup; children = (B10000000000000000000097 /* IntakeFile.swift */, B10000000000000000000096 /* IntakeContract.swift */, B10000000000000000000011 /* AppIntents.swift */, B10000000000000000000012 /* AppIntentsExtension.swift */, B10000000000000000000017 /* Localizable.xcstrings */, B10000000000000000000018 /* AppShortcuts.xcstrings */, B10000000000000000000019 /* SigningIdentity.xcconfig */, B10000000000000000000013 /* Info.plist */, B10000000000000000000014 /* Development.entitlements */, B10000000000000000000015 /* Distribution.entitlements */); name = ShortcutExtension; sourceTree = "<group>"; };
     B10000000000000000000022 /* Products */ = {isa = PBXGroup; children = (B10000000000000000000016 /* RepoPressShortcutExtension.appex */); name = Products; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
@@ -43,7 +47,7 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-    B10000000000000000000031 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (B10000000000000000000001 /* AppIntents.swift in Sources */, B10000000000000000000002 /* AppIntentsExtension.swift in Sources */); runOnlyForDeploymentPostprocessing = 0; };
+    B10000000000000000000031 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (B10000000000000000000007 /* IntakeFile.swift in Sources */, B10000000000000000000006 /* IntakeContract.swift in Sources */, B10000000000000000000001 /* AppIntents.swift in Sources */, B10000000000000000000002 /* AppIntentsExtension.swift in Sources */); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXFrameworksBuildPhase section */

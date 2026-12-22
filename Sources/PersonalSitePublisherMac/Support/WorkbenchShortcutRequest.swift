@@ -1,4 +1,5 @@
 import Foundation
+import PublishingDomainContracts
 
 enum WorkbenchShortcutRequest: Equatable, Sendable {
   case newArticle
@@ -19,7 +20,7 @@ enum WorkbenchShortcutRequest: Equatable, Sendable {
     else { return nil }
 
     if scheme == "feed" {
-      guard let feedURL = Self.validatedFeedSchemeURL(url, components: components) else {
+      guard let feedURL = Self.validatedFeedSubscriptionURL(url) else {
         return nil
       }
       self = .subscribeRSSFeed(feedURL)
@@ -77,14 +78,7 @@ enum WorkbenchShortcutRequest: Equatable, Sendable {
   ]
 
   static func validatedWebClipURL(_ url: URL) -> URL? {
-    guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-      components.scheme?.lowercased() == "https",
-      let host = components.host, !host.isEmpty,
-      components.user == nil, components.password == nil,
-      let normalized = components.url,
-      normalized.absoluteString.lengthOfBytes(using: .utf8) <= 16_384
-    else { return nil }
-    return normalized
+    WorkbenchIntakeContract.isWebURL(url) ? url : nil
   }
 
   private static func parseQuickNoteParameters(
@@ -150,36 +144,7 @@ enum WorkbenchShortcutRequest: Equatable, Sendable {
   }
 
   static func validatedFeedSubscriptionURL(_ url: URL) -> URL? {
-    guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-      let scheme = components.scheme?.lowercased()
-    else { return nil }
-    if scheme == "feed" {
-      return validatedFeedSchemeURL(url, components: components)
-    }
-    guard scheme == "http" || scheme == "https",
-      let host = components.host, !host.isEmpty,
-      components.user == nil, components.password == nil,
-      let normalized = components.url,
-      normalized.absoluteString.lengthOfBytes(using: .utf8) <= 16_384
-    else { return nil }
-    return normalized
-  }
-
-  private static func validatedFeedSchemeURL(_ url: URL, components: URLComponents) -> URL? {
-    if components.host == nil,
-      let nested = URL(string: components.path),
-      let nestedScheme = nested.scheme?.lowercased(),
-      nestedScheme == "http" || nestedScheme == "https"
-    {
-      return validatedFeedSubscriptionURL(nested)
-    }
-    guard components.user == nil, components.password == nil, components.fragment == nil,
-      let host = components.host, !host.isEmpty
-    else { return nil }
-    var rewritten = components
-    rewritten.scheme = "https"
-    guard let candidate = rewritten.url else { return nil }
-    return validatedFeedSubscriptionURL(candidate)
+    WorkbenchIntakeContract.subscription(url)
   }
 
   private static func parseOpenRSSParameters(

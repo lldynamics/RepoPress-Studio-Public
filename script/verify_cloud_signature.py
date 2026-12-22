@@ -112,8 +112,12 @@ def verify_repository_signing_identity(root: Path = ROOT) -> None:
         root / "ShortcutExtension" / "AppIntents.swift",
     ]
     expected_literal = f'appGroupIdentifier = "{app_group}"'
+    contract = root / "Shared/RepoPressCoreContracts/swift/Sources/RepoPressCore/IntakeContract.swift"
+    if expected_literal not in contract.read_text(encoding="utf-8"):
+        raise ValueError(f"IntakeContract appGroupIdentifier mismatches {app_group}")
     for path in swift_app_group_files:
-        if expected_literal not in path.read_text(encoding="utf-8"):
+        policy = "WorkbenchIntakeContract" if path.name.startswith("External") else "IntakeContract"
+        if f"appGroupIdentifier = {policy}.appGroupIdentifier" not in path.read_text(encoding="utf-8"):
             raise ValueError(f"{path.relative_to(root)} appGroupIdentifier mismatches {app_group}")
 
 

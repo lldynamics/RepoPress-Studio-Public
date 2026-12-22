@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import Foundation
 import PublishingCoreSupport
+import PublishingDomainContracts
 import PublishingKnowledgeCore
 import PublishingWorkbenchCore
 
@@ -16,11 +17,11 @@ final class ExternalKnowledgeImportCoordinator: NSObject, ObservableObject {
     }
   )
 
-  static let appGroupIdentifier = "3H8UVVUCP3.com.jinfang.repopress.intake"
+  static let appGroupIdentifier = WorkbenchIntakeContract.appGroupIdentifier
   static let notificationName = Notification.Name("com.jinfang.repopress.intake.ready")
-  static let maximumFileByteCount = 50 * 1_024 * 1_024
-  static let maximumTextByteCount = 1 * 1_024 * 1_024
-  static let maximumURLByteCount = 16_384
+  static let maximumFileByteCount = WorkbenchIntakeContract.maximumFileBytes
+  static let maximumTextByteCount = WorkbenchIntakeContract.maximumTextBytes
+  static let maximumURLByteCount = WorkbenchIntakeContract.maximumURLBytes
   static let maximumManifestByteCount = maximumTextByteCount * 6 + 16_384
 
   typealias WebImportPreviewLoader =
@@ -117,11 +118,7 @@ final class ExternalKnowledgeImportCoordinator: NSObject, ObservableObject {
     metadata: SharedInboxMetadata? = nil,
     sharedIdentity: KnowledgeSharedImportIdentity? = nil
   ) async throws -> String {
-    guard url.scheme?.lowercased() == "https",
-      url.host != nil,
-      url.user == nil,
-      url.password == nil,
-      url.absoluteString.lengthOfBytes(using: .utf8) <= Self.maximumURLByteCount
+    guard WorkbenchIntakeContract.isWebURL(url)
     else {
       throw ExternalKnowledgeImportError.invalidWebURL
     }

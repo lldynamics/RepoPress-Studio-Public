@@ -625,11 +625,7 @@ private enum IntakeLoader {
       ) {
         return subscription
       }
-      guard url.scheme?.lowercased() == "https",
-        url.host != nil,
-        url.user == nil,
-        url.password == nil,
-        url.absoluteString.lengthOfBytes(using: .utf8) <= 16_384
+      guard IntakeContract.isWebURL(url)
       else {
         throw IntakeError.unsupportedURL
       }
@@ -662,11 +658,7 @@ private enum IntakeLoader {
         ) {
           return subscription
         }
-        if url.scheme?.lowercased() == "https",
-          url.host != nil,
-          url.user == nil,
-          url.password == nil,
-          url.absoluteString.lengthOfBytes(using: .utf8) <= 16_384
+        if IntakeContract.isWebURL(url)
         {
           return .webURL(url: url, title: provider.suggestedName)
         }
@@ -681,42 +673,10 @@ private enum IntakeLoader {
     from url: URL,
     suggestedName: String?
   ) -> IntakePayload? {
-    guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-      let scheme = components.scheme?.lowercased()
+    guard let validated = IntakeContract.subscription(url),
+      url.scheme?.lowercased() == "feed" || isLikelyRSSFeedURL(validated)
     else { return nil }
-    if scheme == "feed" {
-      if components.host == nil,
-        let nested = URL(string: components.path),
-        let nestedScheme = nested.scheme?.lowercased(),
-        nestedScheme == "http" || nestedScheme == "https",
-        isSafeFeedSubscriptionURL(nested)
-      {
-        return .rssSubscription(url: nested, title: suggestedName)
-      }
-      guard components.user == nil, components.password == nil, components.fragment == nil,
-        let host = components.host, !host.isEmpty
-      else { return nil }
-      var rewritten = components
-      rewritten.scheme = "https"
-      guard let candidate = rewritten.url, isSafeFeedSubscriptionURL(candidate) else { return nil }
-      return .rssSubscription(url: candidate, title: suggestedName)
-    }
-    guard scheme == "http" || scheme == "https",
-      isSafeFeedSubscriptionURL(url),
-      isLikelyRSSFeedURL(url)
-    else { return nil }
-    return .rssSubscription(url: url, title: suggestedName)
-  }
-
-  private static func isSafeFeedSubscriptionURL(_ url: URL) -> Bool {
-    guard let scheme = url.scheme?.lowercased(),
-      scheme == "http" || scheme == "https",
-      let host = url.host, !host.isEmpty,
-      url.user == nil,
-      url.password == nil,
-      url.absoluteString.lengthOfBytes(using: .utf8) <= 16_384
-    else { return false }
-    return true
+    return .rssSubscription(url: validated, title: suggestedName)
   }
 
   private static func isLikelyRSSFeedURL(_ url: URL) -> Bool {
@@ -995,11 +955,11 @@ private enum IntakeLoader {
 }
 
 private enum IntakeStagingStore {
-  static let maximumFileBytes = 50 * 1024 * 1024
-  static let maximumImageBytes = 25 * 1024 * 1024
-  static let maximumNoteBytes = 1 * 1024 * 1024
+  static let maximumFileBytes = IntakeContract.maximumFileBytes
+  static let maximumImageBytes = IntakeContract.maximumImageBytes
+  static let maximumNoteBytes = IntakeContract.maximumTextBytes
   private static let maximumFolderSnapshotBytes = 256 * 1024
-  private static let appGroupIdentifier = "3H8UVVUCP3.com.jinfang.repopress.intake"
+  private static let appGroupIdentifier = IntakeContract.appGroupIdentifier
 
   static func loadSyncedLibraryFolders() -> [(id: String, name: String)] {
     guard
@@ -1023,7 +983,7 @@ private enum IntakeStagingStore {
       else {
         return []
       }
-      let data = try Data(contentsOf: snapshotURL, options: [.mappedIfSafe])
+      let data = try IntakeFile.read(snapshotURL, limit: maximumFolderSnapshotBytes)
       decoded = try JSONDecoder().decode([SyncedLibraryFolderEntry].self, from: data)
     } catch {
       return []
@@ -1172,10 +1132,7 @@ private enum IntakeStagingStore {
       let encoder = JSONEncoder()
       encoder.dateEncodingStrategy = .iso8601
       encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-      try encoder.encode(manifest).write(
-        to: pendingURL.appendingPathComponent("manifest.json"),
-        options: .atomic
-      )
+      try IntakeFile.write(encoder.encode(manifest), to: pendingURL.appendingPathComponent("manifest.json"))
 
       try cancellation.commit {
         try FileManager.default.moveItem(at: pendingURL, to: finalURL)
@@ -1331,56 +1288,7 @@ private enum IntakePayload: Sendable {
   }
 }
 
-private struct IntakeManifest: Encodable {
-  enum Kind: String, Encodable {
-    case webURL
-    case rssSubscription
-    case file
-    case note
-  }
-
-  let version = 1
-  let kind: Kind
-  let url: String?
-  let title: String?
-  let text: String?
-  let fileName: String?
-  let storedFileName: String?
-  let tags: [String]?
-  let folderID: String?
-  let folderName: String?
-  let unfiled: Bool?
-  let annotation: String?
-  let createdAt: Date
-
-  init(
-    kind: Kind,
-    url: String? = nil,
-    title: String? = nil,
-    text: String? = nil,
-    fileName: String? = nil,
-    storedFileName: String? = nil,
-    tags: [String]? = nil,
-    folderID: String? = nil,
-    folderName: String? = nil,
-    unfiled: Bool? = nil,
-    annotation: String? = nil,
-    createdAt: Date = Date()
-  ) {
-    self.kind = kind
-    self.url = url
-    self.title = title
-    self.text = text
-    self.fileName = fileName
-    self.storedFileName = storedFileName
-    self.tags = tags
-    self.folderID = folderID
-    self.folderName = folderName
-    self.unfiled = unfiled
-    self.annotation = annotation
-    self.createdAt = createdAt
-  }
-}
+private typealias IntakeManifest = SharedIntakeManifest
 
 private enum IntakeError: LocalizedError {
   case appGroupUnavailable

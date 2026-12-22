@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import PublishingDomainContracts
 import PublishingKnowledgeCore
 
 @MainActor
@@ -60,27 +61,7 @@ extension ExternalKnowledgeImportCoordinator {
   }
 }
 
-struct InboxManifest: Decodable {
-  enum Kind: String, Decodable {
-    case webURL
-    case rssSubscription
-    case file
-    case note
-  }
-
-  let version: Int
-  let kind: Kind
-  let url: String?
-  let title: String?
-  let text: String?
-  let fileName: String?
-  let storedFileName: String?
-  let tags: [String]?
-  let folderID: String?
-  let folderName: String?
-  let unfiled: Bool?
-  let annotation: String?
-}
+typealias InboxManifest = WorkbenchIntakeManifest
 
 enum ExternalKnowledgeImportError: LocalizedError {
   case dataRootUnavailable

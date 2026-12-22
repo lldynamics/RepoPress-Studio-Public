@@ -1086,11 +1086,13 @@ final class RSSReaderEnhancementsTests: XCTestCase {
       WorkbenchShortcutRequest(url: try XCTUnwrap(URL(string: "feed://example.com/rss.xml"))),
       .subscribeRSSFeed(try XCTUnwrap(URL(string: "https://example.com/rss.xml")))
     )
+    for invalid in ["feed:http://example.com/rss.xml", "feed:https://example.com/rss#fragment"] {
+      XCTAssertNil(WorkbenchShortcutRequest(url: try XCTUnwrap(URL(string: invalid))))
+    }
     XCTAssertEqual(
       WorkbenchShortcutRequest(
-        url: try XCTUnwrap(URL(string: "feed:http://example.com/rss.xml"))
-      ),
-      .subscribeRSSFeed(try XCTUnwrap(URL(string: "http://example.com/rss.xml")))
+        url: try XCTUnwrap(URL(string: "feed:https://example.com/feed?token=a%2Fb"))),
+      .subscribeRSSFeed(try XCTUnwrap(URL(string: "https://example.com/feed?token=a%2Fb")))
     )
     XCTAssertEqual(
       WorkbenchShortcutRequest(
