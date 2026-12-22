@@ -89,7 +89,7 @@
       "Sources/PublishingWorkbenchCore/Stores/WorkbenchActivityStatusFacade.swift": 751,
       "Sources/PublishingWorkbenchCore/Stores/WorkbenchStore+AutomationCommands.swift": 942,
       "Sources/PublishingWorkbenchCore/Stores/WorkbenchStore+WritingContentCommands.swift": 732,
-      "Sources/PublishingWorkbenchCore/Stores/WorkbenchStore.swift": 933,
+      "Sources/PublishingWorkbenchCore/Stores/WorkbenchStore.swift": 853,
       "Sources/PublishingWorkbenchCore/Stores/WorkspaceBackupScheduler.swift": 929
     }
   },

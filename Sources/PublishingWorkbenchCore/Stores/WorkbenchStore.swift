@@ -107,7 +107,7 @@ public final class WorkbenchStore: ObservableObject {
   var safeTerminationProof: WorkbenchSafeTerminationProof?
   @Published public internal(set) var pendingDraftRecoveries: [DraftRecoveryRecord] = []
   @Published public private(set) var draftRecoveryJournalErrorMessage: String?
-  private var draftTaskQueueStateCache: [UUID: DraftTaskQueueState] = [:]
+  private let draftTaskQueue = DraftTaskQueueCache()
   /// Coalesces preflight refresh requests by draft. A metadata request keeps
   /// the pending list notification bit set even when a later body-only request
   /// cancels and replaces its delayed task; the eventual calculation therefore
@@ -800,7 +800,7 @@ public final class WorkbenchStore: ObservableObject {
     invalidateContentHealthSnapshot()
     invalidateSiteMaintenanceSnapshot()
     invalidateSiteLinkAuditSnapshot()
-    draftTaskQueueStateCache.removeAll()
+    draftTaskQueue.invalidateAll()
     if notifyingDraftList {
       draftList.invalidatePresentationAndTaskQueueState(
         suppressDuplicatePresentation: suppressDuplicateDraftListPresentation
@@ -822,7 +822,7 @@ public final class WorkbenchStore: ObservableObject {
     )
     invalidateContentHealthSnapshot()
     invalidateSiteLinkAuditSnapshot()
-    draftTaskQueueStateCache.removeValue(forKey: draftID)
+    draftTaskQueue.invalidate(draftID)
     if imageInputsDidChange {
       imageWorkbenchInputRevision &+= 1
     }
@@ -833,7 +833,7 @@ public final class WorkbenchStore: ObservableObject {
   }
 
   func invalidateDraftTaskQueueStateCache() {
-    draftTaskQueueStateCache.removeAll()
+    draftTaskQueue.invalidateAll()
     draftList.invalidateTaskQueueState()
   }
 
@@ -848,86 +848,6 @@ public final class WorkbenchStore: ObservableObject {
   }
 
   public func draftTaskQueueStates(for drafts: [ArticleDraft]) -> [UUID: DraftTaskQueueState] {
-    let imageIssueCounts = Dictionary(
-      uniqueKeysWithValues: (cachedImageWorkbenchSiteSummary?.draftSummaries ?? []).map { summary in
-        (summary.draftID, summary.issueCount)
-      }
-    )
-    let repositoryReadinessFingerprint = [
-      repositoryReport?.rootPath ?? "",
-      repositoryReport?.statusTitle ?? "",
-      repositoryReport?.syncStatusTitle ?? "",
-      "\(repositoryReport?.changedFiles.count ?? 0)",
-      "\(repositoryReport?.remoteChangedFiles.count ?? 0)",
-    ].joined(separator: "|")
-    // Callers may deliberately retain list-rendered snapshots while body
-    // autosave keeps the list boundary silent. Treat the argument as an
-    // identity selection and always evaluate current store values so a later
-    // user-triggered "check failed" filter cannot inspect stale Markdown.
-    let draftIDs = Set(drafts.map(\.id))
-    let currentDrafts = self.drafts.filter { draftIDs.contains($0.id) }
-    let preflightDrafts = self.drafts.filter { $0.belongs(toSiteProfileID: activeProfileID) }
-    let preflightDuplicateIndex = PreflightDuplicateIndex(
-      drafts: preflightDrafts,
-      profile: activeProfile
-    )
-    let linkAuditReport = cachedSiteLinkAuditReport(
-      drafts: preflightDrafts,
-      profile: activeProfile
-    )
-    if linkAuditReport == nil {
-      scheduleSiteLinkAuditSnapshotRefresh(
-        drafts: preflightDrafts,
-        profile: activeProfile
-      )
-    }
-    draftTaskQueueStateCache = draftTaskQueueStateCache.filter { draftIDs.contains($0.key) }
-
-    return Dictionary(
-      uniqueKeysWithValues: currentDrafts.map { draft in
-        let imageIssueCount = imageIssueCounts[draft.id] ?? 0
-        let signature = DraftTaskQueueState.Signature(
-          draft: draft,
-          profileID: activeProfileID,
-          imageIssueCount: imageIssueCount,
-          repositoryReadinessFingerprint: repositoryReadinessFingerprint
-        )
-        if let cached = draftTaskQueueStateCache[draft.id], cached.signature == signature {
-          return (draft.id, cached)
-        }
-
-        let preflightIssues: [PreflightIssue]
-        if let linkAuditReport {
-          preflightIssues = publishingStore.preflightIssues(
-            for: draft,
-            includeRepositoryReadiness: true,
-            allDrafts: preflightDrafts,
-            duplicateIndex: preflightDuplicateIndex,
-            linkAuditReport: linkAuditReport,
-            store: self
-          )
-        } else {
-          // The list deliberately consumes completed link snapshots only. A
-          // cache miss has already scheduled the shared audit above; until it
-          // completes, retain the inexpensive local preflight projection.
-          preflightIssues = publishingStore.preflightService.run(
-            draft: draft,
-            allDrafts: preflightDrafts,
-            profile: profile(for: draft),
-            repositoryReport: repositoryReport(for: draft),
-            includeRepositoryReadiness: true,
-            duplicateIndex: preflightDuplicateIndex
-          )
-        }
-        let state = DraftTaskQueueState(
-          draftID: draft.id,
-          signature: signature,
-          preflightIssues: preflightIssues,
-          hasImageIssues: imageIssueCount > 0
-        )
-        draftTaskQueueStateCache[draft.id] = state
-        return (draft.id, state)
-      }
-    )
+    draftTaskQueue.project(drafts, store: self)
   }
 }
