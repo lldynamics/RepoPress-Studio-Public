@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="/workbench-layout.css">
   <script defer src="/workbench-locale.js"></script>
   <script defer src="/katex.min.js"></script>
+  <script defer src="/workbench-flow.js"></script>
   <script defer src="/workbench-areas.js"></script>
   <script defer src="/workbench-library.js"></script>
   <script defer src="/workbench-media.js"></script>
@@ -32,7 +33,7 @@
 </head>
 <body data-writing-connect="manual">
   <header id="workbench-toolbar" class="window-toolbar" hidden>
-    <div class="site-context">
+    <div class="site-context" tabindex="0" role="button" aria-haspopup="dialog">
       <svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
       <div class="site-text"><strong id="site-name">当前站点</strong><span id="connection" role="status">正在连接</span></div>
     </div>
@@ -51,6 +52,7 @@
   </header>
   <aside id="taskCenterPanel" class="task-center-panel hidden" aria-label="任务中心">
     <div class="section-heading"><h3>任务中心</h3><button id="taskCenterClear" class="text-button" type="button">清空</button></div>
+    <section id="sync-center" aria-live="polite" hidden></section>
     <ul id="taskCenterList" class="task-center-list"></ul>
   </aside>
   <dialog id="compact-tools" aria-labelledby="compact-title">

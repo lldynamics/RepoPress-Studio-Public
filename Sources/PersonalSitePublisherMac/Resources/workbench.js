@@ -1456,6 +1456,7 @@
     $('resume-title').textContent = row ? ui("继续写作") + ' · ' + (row.title || ui("无标题文章")) : '';
     $('resume-detail').textContent = row ? (position.deviceName || position.deviceID || ui("其他设备")) +
       ' · ' + new Date(position.savedAt).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : '';
+    if (row && position.heading) $('resume-detail').textContent += ' · ' + position.heading;
     resume.title = row ? $('resume-title').textContent + ' · ' + $('resume-detail').textContent : '';
   }
 
@@ -1475,6 +1476,8 @@
   }
 
   function renderList() {
+    const visibleRow = window.RepoPressFlow.visibleRow($('drafts'));
+    const repeated = window.RepoPressFlow.repeatedTitles(articles);
     // Share only this render's tab reads, including missing copies.
     const tabCopies = new Map();
     const pinned = renderPins(tabCopies);
@@ -1505,87 +1508,10 @@
       button.type = 'button';
       button.dataset.id = item.id;
       if (hit) displayedHits.set(button, hit);
-      const isDirtyItem = Boolean(local);
-      const head = document.createElement('div');
-      head.className = 'draft-card-head';
-      if (isDirtyItem) {
-        const dot = document.createElement('span');
-        dot.className = 'draft-dirty-dot';
-        dot.title = ui("有未保存修改");
-        head.append(dot);
-      }
-      const title = document.createElement('span');
-      title.className = 'draft-title';
-      title.textContent = (local?.title ?? item.title) || ui("无标题文章");
-      if (item.localDraft) {
-        const badge = document.createElement('span');
-        badge.className = 'badge-local';
-        badge.textContent = ui("本地草稿");
-        title.append(badge);
-      }
-      head.append(title);
-      button.append(head);
-
-      const meta = document.createElement('div');
-      meta.className = 'draft-card-meta';
-      if (!item.localDraft && typeof siteDraft === 'boolean') {
-        const chip = document.createElement('span');
-        chip.className = 'draft-status-chip' + (siteDraft ? ' is-draft' : ' is-published');
-        chip.textContent = siteDraft ? ui("网站草稿") : item.articleState === 'published' ? ui('已发布') :
-          item.publicationStage === 'deployed' ? ui('部署已确认') : item.articleState === 'pushed' ? ui('已推送') :
-          item.publicationStage === 'pendingChanges' ? ui('有更新待发布') :
-          item.articleState === 'ready' ? ui('待发布') : ui("正式文章");
-        meta.append(chip);
-      }
-      if (local?.isPrivate ?? item.isPrivate) {
-        const badge = document.createElement('span');
-        badge.className = 'draft-status-chip';
-        badge.textContent = ui('私密文章');
-        meta.append(badge);
-      }
-      const shortDate = formatShortDraftDate(item.updatedAt || item.date);
-      if (shortDate) {
-        const timeSpan = document.createElement('span');
-        timeSpan.className = 'draft-card-time';
-        timeSpan.textContent = shortDate;
-        meta.append(timeSpan);
-      }
-      if (meta.childElementCount) button.append(meta);
-
-      const itemTags = Array.isArray(local?.tags) ? local.tags : (Array.isArray(item.tags) ? item.tags : []);
-      if (itemTags.length && !hit) {
-        const tagsRow = document.createElement('div');
-        tagsRow.className = 'draft-card-tags';
-        for (const tagName of itemTags.slice(0, 2)) {
-          const pill = document.createElement('span');
-          pill.className = 'library-tag-pill';
-          pill.textContent = '#' + tagName;
-          tagsRow.append(pill);
-        }
-        if (itemTags.length > 2) {
-          const more = document.createElement('span');
-          more.className = 'library-tag-pill';
-          more.textContent = '+' + (itemTags.length - 2);
-          tagsRow.append(more);
-        }
-        button.append(tagsRow);
-      }
-
-      const secondary = hit?.snippet || summary;
-      if (secondary) {
-        const subtitle = document.createElement('span');
-        subtitle.className = 'draft-summary';
-        if (hit?.match && secondary.includes(hit.match)) {
-          const at = secondary.indexOf(hit.match);
-          const prefix = Array.from(secondary.slice(0, at));
-          const mark = document.createElement('mark');
-          mark.textContent = hit.match;
-          subtitle.classList.add('has-hit');
-          subtitle.append(ui(fieldLabels[hit.field]) + ' · ',
-            prefix.length > 10 ? '…' + prefix.slice(-10).join('') : prefix.join(''),
-            mark, secondary.slice(at + hit.match.length));
-        } else subtitle.textContent = secondary;
-        button.append(subtitle);
+      window.RepoPressFlow.renderCard(button, item, local, siteDraft, hit, summary, formatShortDraftDate, fieldLabels, ui);
+      if (repeated.has((item.title || '').trim().normalize())) {
+        const path = item.relativePath || item.path || item.route || item.folder || ui('无目录');
+        button.append(window.RepoPressFlow.node('small', path + ' · ' + item.id.slice(-6), 'draft-origin'));
       }
       if (item.id === article?.id) button.setAttribute('aria-current', 'page');
       const li = document.createElement('li');
@@ -1616,6 +1542,7 @@
       }
     }
     $('drafts').replaceChildren(...domRows);
+    if (visibleRow) window.RepoPressFlow.followRow($('drafts'));
     $('article-count').textContent = entries.length === articles.length
       ? articles.length + ui(" 篇") : entries.length + ' / ' + articles.length + ui(" 篇");
     $('drafts').setAttribute('aria-busy', String(searchPending));
@@ -2221,46 +2148,29 @@
     notice();
   }
 
-  const OFFLINE_CAPTURE_KEY = 'repopress.offlineCaptureQueue';
-  function readOfflineCaptureQueue() {
-    try {
-      const parsed = JSON.parse(localStorage.getItem(OFFLINE_CAPTURE_KEY) || '[]');
-      return Array.isArray(parsed) ? parsed : [];
-    } catch { return []; }
-  }
-  function writeOfflineCaptureQueue(items) {
-    try {
-      if (items.length) localStorage.setItem(OFFLINE_CAPTURE_KEY, JSON.stringify(items.slice(-20)));
-      else localStorage.removeItem(OFFLINE_CAPTURE_KEY);
-    } catch {}
-  }
-  async function flushOfflineCaptureQueue() {
-    if (!workbenchIsNAS || !token || !navigator.onLine) return;
-    const queue = readOfflineCaptureQueue();
-    if (!queue.length) return;
-    const remaining = [];
-    let synced = 0;
-    for (const item of queue) {
-      try {
-        if (item.mode === 'clip' && item.url) {
-          const preview = await api('library/import-preview', { kind: 'webpage', url: item.url, folderID: item.folderID || null });
-          if (preview?.ticket) {
-            await api('library/import-confirm', { ticket: preview.ticket, folderID: item.folderID || null, tags: item.tags || [], confirmed: true });
-          } else {
-            await api('library/create', { title: item.title || item.url, body: [item.body, item.url].filter(Boolean).join('\n\n'), folderID: item.folderID || null, tags: item.tags || [] });
-          }
-        } else {
-          await api('library/create', { title: item.title || '', body: item.body || '', folderID: item.folderID || null, tags: item.tags || [] });
-        }
-        synced += 1;
-      } catch (err) {
-        if (err?.status >= 400 && err?.status < 500 && err?.status !== 408 && err?.status !== 429) continue;
-        remaining.push(item);
+  const environment = {
+    $, ui, api, notice, modal:createWritingModal, cap, perform, readStash,
+    filter:applyWritingFilter, search:searchArticles, format:applyFormat, activeTab:openInspectorTab,
+    setCompactHeading, setLocalVisibility, list, renderList, snapshot, editorStillMatches,
+    session: () => token, scope: localVisibilityScope, nas:workbenchIsNAS, full:workbenchIsLinux && !workbenchSourceOnly,
+    state: () => ({ rows:articles, current:article, site:currentSiteID, dirty:changed(), conflict, online,
+      busy:busy || saveBusy || composing, writing:areas.writing, private:article?.isPrivate }),
+    select: (name, options) => areas.select(name, options),
+    stageCopy(text) {
+      showArticle(article, {...snapshot(),body:text,recoveredForManualSave:true});
+      stash();
+    },
+    async open(id, review = false) {
+      if (!token || busy || saveBusy || composing) return;
+      if (!areas.writing) await areas.select('writing', { refresh:false });
+      if (areas.writing && articles.some(row => row.id === id)) {
+        if (id === article?.id && conflict) return revealEditorPanel($('conflict'));
+        await perform(() => openArticle(id, review));
       }
     }
-    writeOfflineCaptureQueue(remaining);
-    if (synced > 0) notice(ui("已同步离线收集的 ") + synced + ui(" 条资料。"));
-  }
+  };
+  const flow = window.RepoPressFlow.connect(environment);
+  const flushOfflineCaptureQueue = () => flow.capture.flush();
 
   async function readPendingSharedCapture() {
     if (typeof caches === 'undefined') return null;
@@ -2468,9 +2378,10 @@
         notice(ui('笔记已保存到 Mac。'));
       } catch (error) {
         if (error?.offline || !navigator.onLine || !error?.status) {
-          const queue = readOfflineCaptureQueue();
-          queue.push({ mode, title: title.value, body: body.value, url: initURL, folderID, tags, savedAt: Date.now() });
-          writeOfflineCaptureQueue(queue);
+          if (sharedFiles.length || !flow.capture.enqueue({ mode, title:title.value, body:body.value, url:initURL, folderID, tags })) {
+            status.textContent = ui('无法离线保存附件或队列已满，请保留内容并联网重试。');
+            return;
+          }
           dialog.close();
           notice(ui('当前离线，已加入本地收集队列，恢复联网后将自动同步。'));
         } else {
@@ -4294,6 +4205,7 @@
     closeBtn.textContent = ui("关闭");
     closeBtn.onclick = () => dlg.close();
     hdr.append(h2, closeBtn);
+    dlg.setAttribute('aria-label', titleText);
     dlg.append(hdr);
     dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
     dlg.addEventListener('close', () => dlg.remove());
@@ -5254,7 +5166,7 @@
     if (!panel) return;
     const hidden = panel.classList.toggle('hidden');
     $('taskCenterBtn').setAttribute('aria-expanded', String(!hidden));
-    if (!hidden) $('taskCenterClear')?.focus();
+    if (!hidden) { flow.showPending(); $('taskCenterClear')?.focus(); }
   });
   $('taskCenterClear')?.addEventListener('click', () => {
     taskFeed.length = 0;

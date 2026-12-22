@@ -689,28 +689,27 @@ window.RepoPressAreas = (() => {
       return merged;
     }
 
+    let flushing;
     async function flushReadingStates(applyFn) {
-      const pending = readQueue();
-      if (!pending.length || typeof applyFn !== 'function') return { flushed: 0, remaining: pending.length };
-      const remaining = [];
-      let flushed = 0;
-      for (const item of pending) {
-        try {
-          await applyFn({
-            id: item.id,
-            ...(typeof item.read === 'boolean' ? { read: item.read } : {}),
-            ...(typeof item.starred === 'boolean' ? { starred: item.starred } : {})
-          });
-          flushed += 1;
-        } catch (err) {
-          if (err && typeof err.status === 'number' && err.status >= 400 && err.status < 500) {
-            continue;
-          }
-          remaining.push(item);
+      if (flushing) return flushing;
+      flushing = (async () => {
+        const pending = readQueue();
+        let flushed = 0;
+        for (const item of pending) {
+          if (!readQueue().some(x => x.id === item.id && x.queuedAt === item.queuedAt)) continue;
+          try {
+            await applyFn({
+              id: item.id,
+              ...(typeof item.read === 'boolean' ? { read: item.read } : {}),
+              ...(typeof item.starred === 'boolean' ? { starred: item.starred } : {})
+            });
+            writeQueue(readQueue().filter(x => x.id !== item.id || JSON.stringify(x) !== JSON.stringify(item)));
+            flushed++;
+          } catch { /* Keep rejected changes available for retry. */ }
         }
-      }
-      writeQueue(remaining);
-      return { flushed, remaining: remaining.length };
+        return { flushed, remaining: readQueue().length };
+      })();
+      try { return await flushing; } finally { flushing = null; }
     }
 
     async function clearAll() {

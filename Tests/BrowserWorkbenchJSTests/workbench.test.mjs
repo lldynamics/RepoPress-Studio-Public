@@ -16,6 +16,7 @@ const Core = require(path.join(RESOURCES_DIR, 'workbench-core.js'));
 const UI = require(path.join(RESOURCES_DIR, 'workbench-ui.js'));
 const Transport = require(path.join(RESOURCES_DIR, 'workbench-transport.js'));
 const Recovery = require(path.join(RESOURCES_DIR, 'workbench-recovery.js'));
+const Flow = require(path.join(RESOURCES_DIR, 'workbench-flow.js'));
 const Publish = require(path.join(RESOURCES_DIR, 'workbench-publish.js'));
 const Search = require(path.join(RESOURCES_DIR, 'workbench-search.js'));
 
@@ -259,6 +260,7 @@ test('Writing tabs and filters share stash reads only during the current render'
   };
   let tabs;
   const context = {
+    window: { RepoPressFlow: Flow },
     articles: ['active', 'saved', 'empty', 'closed'].map(id => ({ id, title: id })),
     article: { id: 'active' }, pins: ['saved'], openTabs: ['active', 'empty'], closedTabs: [],
     currentSiteID: 'first', searchPending: false, searchError: '', changed: () => false,
@@ -1660,4 +1662,46 @@ test('shared edit history coalesces typing and separates cursor jumps', () => {
   assert.equal(history.undo.length, 2);
   assert.deepEqual(Core.normalizeTags('one， two; three'), ['one', 'two', 'three']);
   assert.equal(Core.formatShortDate('invalid'), '');
+});
+
+test('Keeping the selected article visible only scrolls its list when the reader was following it', () => {
+  const list = { clientHeight: 300, scrollTop: 420,
+    getBoundingClientRect: () => ({ top:100, bottom:400 }),
+    querySelector: () => ({ getBoundingClientRect: () => ({ top, bottom: top + 50 }) }) };
+  let top = 320;
+  assert.equal(Flow.visibleRow(list), true);
+  top = -320;
+  Flow.followRow(list);
+  assert.equal(list.scrollTop, 0);
+  top = 500;
+  assert.equal(Flow.visibleRow(list), false);
+  Flow.followRow(list);
+  assert.equal(list.scrollTop, 150);
+  assert.match(Flow.gitLabel('noRepository', x => x), /未初始化/);
+  assert.match(Flow.gitLabel('disabled', x => x), /未允许/);
+  assert.equal(Flow.gitLabel(null, x => x), '');
+});
+
+test('Offline capture retry keeps rejected items, concurrent additions and separate sites', async () => {
+  const storage = new Map();
+  const sandbox = { module: {}, localStorage: { getItem:k=>storage.get(k), setItem:(k,v)=>storage.set(k,v), removeItem:k=>storage.delete(k) },
+    crypto: {}, navigator: { onLine:true } };
+  runInNewContext(fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-flow.js'), 'utf8'), sandbox);
+  let site = 'one';
+  const queue = sandbox.module.exports.captureQueue({
+    scope: () => site, session: () => true, nas:true, ui:key=>key, notice() {},
+    async api(_, row) {
+      if (row.title === 'bad') throw { status:403 };
+      queue.enqueue({title:'later'});
+    }
+  });
+  assert.ok(queue.enqueue({title:'first'}));
+  assert.ok(queue.enqueue({title:'bad'}));
+  await queue.flush();
+  assert.deepEqual(Array.from(queue.list(), r=>r.title), ['bad','later']);
+  site = 'two';
+  assert.equal(queue.list().length,0);
+  for (let i=0;i<20;i++) assert.ok(queue.enqueue({title:i}));
+  assert.equal(queue.enqueue({title:'overflow'}),false);
+  assert.equal(queue.list()[0].title,0);
 });

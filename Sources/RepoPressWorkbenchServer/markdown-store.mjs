@@ -1,4 +1,4 @@
-import { snapshotLabels, snapshotMetadata, computeBodyHunks, applySelectedBodyHunks, historyKey, moveHistory, recycleLocator, rollbackTarget } from './article-history.mjs';
+import { handoffHeading, snapshotLabels, snapshotMetadata, computeBodyHunks, applySelectedBodyHunks, historyKey, moveHistory, recycleLocator, rollbackTarget } from './article-history.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync, constants, fchmodSync, fsyncSync, fstatSync, linkSync, lstatSync, mkdirSync, opendirSync,
@@ -598,7 +598,7 @@ export class MarkdownStore {
     if (groupDate) return { id, title: parsed.meta.title, route, folder, updatedAt };
     return {
       id,
-      title: parsed.meta.title,
+      title: parsed.meta.title, relativePath: file.relative,
       summary: parsed.meta.summary,
       folder,
       route,
@@ -715,7 +715,7 @@ export class MarkdownStore {
         if (!parsed.structured || parsed.meta.isPrivate) return;
         body = parsed.body;
       }
-      if (validWritingCaret(body, caret)) return { id, version, caret, savedAt, deviceID, deviceName };
+      if (validWritingCaret(body, caret)) return { id, version, caret, savedAt, deviceID, deviceName, ...handoffHeading(body, caret) };
     } catch { /* A stale or unreadable checkpoint must not prevent listing articles. */ }
   }
 

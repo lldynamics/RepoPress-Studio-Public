@@ -154,3 +154,19 @@ export function snapshotMetadata(snap) {
     ...(snap.site_draft !== null ? { siteDraft: Boolean(snap.site_draft) } : {}),
   };
 }
+
+// Derive only from the verified current file, never persist article text in the device checkpoint.
+export function handoffHeading(body, caret) {
+  let fence = '', heading = '';
+  for (const line of body.slice(0, caret).split('\n')) {
+    if (fence) {
+      const end = /^ {0,3}(\x60{3,}|~{3,})\s*$/.exec(line);
+      if (end && end[1].startsWith(fence)) fence = '';
+      continue;
+    }
+    fence = /^ {0,3}(\x60{3,}|~{3,})/.exec(line)?.[1] || '';
+    const title = /^ {0,3}#{1,6}\s+(.+)$/.exec(line);
+    if (title) heading = Array.from(title[1].trim()).slice(0, 80).join('');
+  }
+  return heading ? { heading } : {};
+}
