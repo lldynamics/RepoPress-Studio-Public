@@ -124,8 +124,11 @@ test('Static checks: all workbench*.js files pass node --check and avoid unsafe 
     { name: 'new Function', pattern: /\bnew\s+Function\s*\(/ },
     { name: 'document.write', pattern: /\bdocument\.write\s*\(/ },
   ];
-  for (const name of jsFiles) {
-    const fullPath = path.join(RESOURCES_DIR, name);
+  const serverDir = path.join(ROOT, 'Sources', 'RepoPressWorkbenchServer');
+  const modules = fs.readdirSync(serverDir, { recursive: true }).filter(name => name.endsWith('.mjs'));
+  assert.ok(modules.includes('markdown-store.mjs'));
+  for (const name of [...jsFiles, ...modules]) {
+    const fullPath = path.join(name.endsWith('.mjs') ? serverDir : RESOURCES_DIR, name);
     execFileSync(process.execPath, ['--check', fullPath], { stdio: 'pipe' });
     const source = fs.readFileSync(fullPath, 'utf8');
     for (const rule of forbidden) {

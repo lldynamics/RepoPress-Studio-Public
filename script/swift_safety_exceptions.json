@@ -673,7 +673,151 @@
       "rationale": "A malformed or unsupported pattern makes the parser unavailable; callers already use the empty/unsupported result path."
     },
     {
-      "file": "Sources/*",
+      "file": "Sources/PersonalSitePublisherMac/App/ExternalKnowledgeImportMetadataSupport.swift",
+      "category": "parsing",
+      "contains": "JSONDecoder",
+      "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
+    },
+    {
+      "file": "Sources/PersonalSitePublisherMac/Support/KnowledgeArticleInsertionService.swift",
+      "category": "parsing",
+      "contains": "JSONDecoder",
+      "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
+    },
+    {
+      "file": "Sources/PersonalSitePublisherMac/Support/RSSExternalSyncTokenStorage.swift",
+      "category": "parsing",
+      "contains": "JSONDecoder",
+      "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
+    },
+    {
+      "file": "Sources/PersonalSitePublisherMac/Support/RSSPodcastPlaybackSupport.swift",
+      "category": "parsing",
+      "contains": "JSONDecoder",
+      "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
+    },
+    {
+      "file": "Sources/PersonalSitePublisherMac/Support/RSSReadingPreferences.swift",
+      "category": "parsing",
+      "contains": "JSONDecoder",
+      "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
+    },
+    {
+      "file": "Sources/PersonalSitePublisherMac/Support/WritingListWindowPresentationState.swift",
+      "category": "parsing",
+      "contains": "JSONDecoder",
+      "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
+    },
+    {
+      "file": "Sources/PublishingAICore/Services/AIModelDiscoveryService.swift",
+      "category": "parsing",
+      "contains": "JSONDecoder",
+      "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
+    },
+    {
+      "file": "Sources/PublishingKnowledgeCore/Models/RSSArticleTranslation.swift",
+      "category": "parsing",
+      "contains": "JSONDecoder",
+      "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
+    },
+    {
+      "file": "Sources/PublishingKnowledgeCore/Services/RPNoteCloudSyncEngine.swift",
+      "category": "parsing",
+      "contains": "JSONDecoder",
+      "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
+    },
+    {
+      "file": "Sources/PublishingKnowledgeCore/Stores/KnowledgeDatabase+SQL.swift",
+      "category": "parsing",
+      "contains": "JSONDecoder",
+      "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
+    },
+    {
+      "file": "Sources/PublishingKnowledgeCore/Stores/RSSReaderDatabase+Governance.swift",
+      "category": "parsing",
+      "contains": "JSONDecoder",
+      "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
+    },
+    {
+      "file": "Sources/PublishingKnowledgeCore/Stores/RSSReaderDatabase+Persistence.swift",
+      "category": "parsing",
+      "contains": "JSONDecoder",
+      "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/AIChatFollowUpSuggestionService.swift",
+      "category": "parsing",
+      "contains": "JSONDecoder",
+      "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/AIPublishingChatTranslationDraftService.swift",
+      "category": "parsing",
+      "contains": "JSONDecoder",
+      "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/AssetResourceManagerService+References.swift",
+      "category": "parsing",
+      "contains": "JSONDecoder",
+      "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/BrowserWorkbenchSession+Library.swift",
+      "category": "parsing",
+      "contains": "JSONDecoder",
+      "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/BrowserWorkbenchSession+WritingHandoff.swift",
+      "category": "parsing",
+      "contains": "JSONDecoder",
+      "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/JinfangProvenanceSigningService.swift",
+      "category": "parsing",
+      "contains": "JSONDecoder",
+      "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/LocalContentImportIndexStore.swift",
+      "category": "parsing",
+      "contains": "JSONDecoder",
+      "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/MarkdownFrontMatterEditingService.swift",
+      "category": "parsing",
+      "contains": "JSONDecoder",
+      "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/NewArticleFrontMatterPreset.swift",
+      "category": "parsing",
+      "contains": "JSONDecoder",
+      "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/WorkbenchAutomationService.swift",
+      "category": "parsing",
+      "contains": "JSONDecoder",
+      "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/WorkbenchDataRootPathStore.swift",
+      "category": "parsing",
+      "contains": "JSONDecoder",
+      "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Stores/WorkbenchAIFeatureFacade.swift",
+      "category": "parsing",
+      "contains": "JSONDecoder",
+      "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Stores/WorkspaceBackupScheduler.swift",
       "category": "parsing",
       "contains": "JSONDecoder",
       "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
@@ -715,13 +859,55 @@
       "rationale": "Markdown presentation parsing is optional and the caller preserves the original text when it fails."
     },
     {
-      "file": "Sources/*",
+      "file": "Sources/PersonalSitePublisherMac/Support/MarkdownLiveBlockRenderer.swift",
       "category": "parsing",
       "contains": "String(contentsOf:",
       "rationale": "Import probing skips unreadable candidate files and continues scanning the remaining sources."
     },
     {
-      "file": "Sources/*",
+      "file": "Sources/PublishingCoreSupport/LocalBPETokenizer.swift",
+      "category": "parsing",
+      "contains": "Data(contentsOf:",
+      "rationale": "Recovery/cache payload reads are validated by the surrounding decoder or recovery path."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/LocalContentImportIndexStore.swift",
+      "category": "parsing",
+      "contains": "Data(contentsOf:",
+      "rationale": "Recovery/cache payload reads are validated by the surrounding decoder or recovery path."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/LocalRepositoryService+MergeConflicts.swift",
+      "category": "parsing",
+      "contains": "Data(contentsOf:",
+      "rationale": "Recovery/cache payload reads are validated by the surrounding decoder or recovery path."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/LocalRepositoryService+Scanning.swift",
+      "category": "parsing",
+      "contains": "Data(contentsOf:",
+      "rationale": "Recovery/cache payload reads are validated by the surrounding decoder or recovery path."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/RepositoryWorktreeReviewService.swift",
+      "category": "parsing",
+      "contains": "Data(contentsOf:",
+      "rationale": "Recovery/cache payload reads are validated by the surrounding decoder or recovery path."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/ThemeShortcodeCatalogService+DirectoryScanning.swift",
+      "category": "parsing",
+      "contains": "Data(contentsOf:",
+      "rationale": "Recovery/cache payload reads are validated by the surrounding decoder or recovery path."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/WorkspaceBackupService+ValidationReading.swift",
+      "category": "parsing",
+      "contains": "Data(contentsOf:",
+      "rationale": "Recovery/cache payload reads are validated by the surrounding decoder or recovery path."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Stores/PublishingStore+PublishActions.swift",
       "category": "parsing",
       "contains": "Data(contentsOf:",
       "rationale": "Recovery/cache payload reads are validated by the surrounding decoder or recovery path."
@@ -757,7 +943,37 @@
       "rationale": "Directory enumeration is an optional discovery/cache probe; failure yields no candidates."
     },
     {
-      "file": "Sources/*",
+      "file": "Sources/PublishingWorkbenchCore/Services/JinfangSitePageService.swift",
+      "category": "probeFallback",
+      "contains": "destinationOfSymbolicLink",
+      "rationale": "Symlink detection is a safety probe and a failed lookup is treated as not-a-link by the caller."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/LocalRepositoryService+MergeConflicts.swift",
+      "category": "probeFallback",
+      "contains": "destinationOfSymbolicLink",
+      "rationale": "Symlink detection is a safety probe and a failed lookup is treated as not-a-link by the caller."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/LocalRepositoryService+OperationLifecycle.swift",
+      "category": "probeFallback",
+      "contains": "destinationOfSymbolicLink",
+      "rationale": "Symlink detection is a safety probe and a failed lookup is treated as not-a-link by the caller."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/RepositoryWorktreePublishTransitionCoordinator.swift",
+      "category": "probeFallback",
+      "contains": "destinationOfSymbolicLink",
+      "rationale": "Symlink detection is a safety probe and a failed lookup is treated as not-a-link by the caller."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/WorkbenchDataRoot.swift",
+      "category": "probeFallback",
+      "contains": "destinationOfSymbolicLink",
+      "rationale": "Symlink detection is a safety probe and a failed lookup is treated as not-a-link by the caller."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/WorkbenchDataRootMigrator+Inventory.swift",
       "category": "probeFallback",
       "contains": "destinationOfSymbolicLink",
       "rationale": "Symlink detection is a safety probe and a failed lookup is treated as not-a-link by the caller."
@@ -811,7 +1027,43 @@
       "rationale": "The value is auxiliary metadata or a compatibility payload, not the primary save/publish transaction."
     },
     {
-      "file": "Sources/*",
+      "file": "Sources/PersonalSitePublisherMac/App/ExternalKnowledgeImportMetadataSupport.swift",
+      "category": "serializationFallback",
+      "contains": "encoder.encode(",
+      "rationale": "The value is an auxiliary compatibility or protocol payload and the enclosing path has a bounded fallback."
+    },
+    {
+      "file": "Sources/PersonalSitePublisherMac/Views/OperationLog/OperationLogExportDocument.swift",
+      "category": "serializationFallback",
+      "contains": "encoder.encode(",
+      "rationale": "The value is an auxiliary compatibility or protocol payload and the enclosing path has a bounded fallback."
+    },
+    {
+      "file": "Sources/PublishingAICore/AIChatRequestTokenBudget.swift",
+      "category": "serializationFallback",
+      "contains": "encoder.encode(",
+      "rationale": "The value is an auxiliary compatibility or protocol payload and the enclosing path has a bounded fallback."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/AIBatchMaintenanceService.swift",
+      "category": "serializationFallback",
+      "contains": "encoder.encode(",
+      "rationale": "The value is an auxiliary compatibility or protocol payload and the enclosing path has a bounded fallback."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/AIOutboundPayloadPrivacyService.swift",
+      "category": "serializationFallback",
+      "contains": "encoder.encode(",
+      "rationale": "The value is an auxiliary compatibility or protocol payload and the enclosing path has a bounded fallback."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/WorkspaceBackupService+ValidationReading.swift",
+      "category": "serializationFallback",
+      "contains": "encoder.encode(",
+      "rationale": "The value is an auxiliary compatibility or protocol payload and the enclosing path has a bounded fallback."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Stores/WorkbenchStore+SlugRedirectCommands.swift",
       "category": "serializationFallback",
       "contains": "encoder.encode(",
       "rationale": "The value is an auxiliary compatibility or protocol payload and the enclosing path has a bounded fallback."

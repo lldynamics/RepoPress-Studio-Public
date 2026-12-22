@@ -306,7 +306,29 @@ def source_file_line_tightening_scope_fixture() -> None:
             assert path.read_bytes() == tightened_bytes and path.stat().st_mtime_ns == modified_at
 
 
+def workbench_size_fixtures() -> None:
+    from check_quality_baseline_policy import check_workbench_sizes, QualityGateError
+
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        name = "Sources/RepoPressWorkbenchServer/sample.mjs"
+        write_swift_lines(root, name, 601)
+        def policy(lines: int) -> dict:
+            return {"workbenchFileLineMaximums": {
+                "defaultMaximum": 600, "existingFileMaximums": {name: lines} if lines else {}
+            }}
+        check_workbench_sizes(root, policy(601))
+        for current, previous in [(0, None), (602, None), (601, policy(0))]:
+            try:
+                check_workbench_sizes(root, policy(current), previous)
+            except QualityGateError as error:
+                assert "[workbench-files]" in str(error)
+            else:
+                raise AssertionError("unexpected web file ceiling accepted")
+
+
 def main() -> int:
+    workbench_size_fixtures()
     with tempfile.TemporaryDirectory(prefix="quality-baseline-policy.") as temporary:
         repo = Path(temporary)
         run("git", "init", "-q", cwd=repo)

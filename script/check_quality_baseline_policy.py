@@ -536,8 +536,40 @@ def compare_source_file_line_maximums(
         )
 
 
+def check_workbench_sizes(root: Path, current: dict, base: dict | None = None) -> None:
+    """Bound first-party web assets without counting bundled vendor code."""
+    resources = root / "Sources/PersonalSitePublisherMac/Resources"
+    server = root / "Sources/RepoPressWorkbenchServer"
+    files = [*resources.glob("workbench*.js"), *resources.glob("workbench*.css"),
+             *server.rglob("*.mjs"), *server.rglob("*.css")]
+    field = "workbenchFileLineMaximums"
+    limits = current.get(field)
+    if not files and limits is None and not (base or {}).get(field):
+        return
+    if not isinstance(limits, dict) or limits.get("defaultMaximum") != 600:
+        fail("[workbench-files] missing 600-line default")
+    existing = limits.get("existingFileMaximums")
+    if not isinstance(existing, dict):
+        fail("[workbench-files] invalid existing file ceilings")
+    counts = {file.relative_to(root).as_posix(): len(file.read_text(encoding="utf-8").splitlines())
+              for file in files}
+    for name, count in counts.items():
+        limit = existing.get(name, limits["defaultMaximum"])
+        if type(limit) is not int or count > limit:
+            fail(f"[workbench-files] {name} has {count} lines, maximum {limit}")
+    for name, limit in existing.items():
+        if counts.get(name) != limit or limit <= limits["defaultMaximum"]:
+            fail(f"[workbench-files] remove or tighten stale ceiling for {name}")
+    if base and field in base:
+        previous = base[field]["existingFileMaximums"]
+        for name, limit in existing.items():
+            if limit > previous.get(name, limits["defaultMaximum"]):
+                fail(f"[workbench-files] cannot raise ceiling for {name}")
+
+
 def enforce(root: Path, baseline_path: Path, requested_base: str | None) -> str:
     current = load_quality_baseline(baseline_path)
+    check_workbench_sizes(root, current)
     current_tests = positive_test_minimums(current, "current quality baseline")
     current_format = format_buckets(current, "current quality baseline")
     current_performance = release_performance_policy(current, "current quality baseline")
@@ -600,6 +632,7 @@ def enforce(root: Path, baseline_path: Path, requested_base: str | None) -> str:
     if base.get("schemaVersion") != 2:
         fail("[configuration:invalid-base-schema] base quality baseline must use schemaVersion 1 or 2")
     base = load_quality_baseline_from_payload(base)
+    check_workbench_sizes(root, current, base)
     base_tests = positive_test_minimums(base, "base quality baseline")
     base_format = format_buckets(base, "base quality baseline")
     base_performance = release_performance_policy(base, "base quality baseline")
