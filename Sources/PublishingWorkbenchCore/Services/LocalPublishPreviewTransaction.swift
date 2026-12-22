@@ -443,8 +443,10 @@ extension LocalPublishPreviewService {
   }
 
   func isSymbolicLink(_ url: URL) -> Bool {
-    // destinationOfSymbolicLink catches dangling links too, unlike fileExists.
-    (try? fileManager.destinationOfSymbolicLink(atPath: url.path)) != nil
+    // A missing staging path is expected. An unreadable path is unsafe to write.
+    var info = stat()
+    guard lstat(url.path, &info) == 0 else { return errno != ENOENT }
+    return info.st_mode & S_IFMT == S_IFLNK
   }
 
 }

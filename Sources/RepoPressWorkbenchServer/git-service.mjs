@@ -517,7 +517,7 @@ export class GitService {
         patch = '(binary or unreadable new file)';
       }
     } else {
-      const diff = await this.runGit(['diff', 'HEAD', '--', repoRel], { allowFailure: true });
+      const diff = await this.runGit(['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', 'HEAD', '--', repoRel], { allowFailure: true });
       patch = diff.stdout || '';
     }
     const truncated = patch.length > MAX_PATCH_CHARS;
