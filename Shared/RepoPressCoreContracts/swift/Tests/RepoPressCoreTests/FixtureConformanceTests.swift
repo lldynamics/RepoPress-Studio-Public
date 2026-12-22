@@ -7,14 +7,14 @@ final class FixtureConformanceTests: XCTestCase {
     let suite = try FixtureSuite.load(filePath: #filePath)
     XCTAssertEqual(suite.manifest.formatVersion, 1)
     XCTAssertEqual(suite.manifest.minimumReaderVersion, 1)
-    XCTAssertEqual(suite.manifest.cases.count, 40)
-    XCTAssertEqual(Set(suite.manifest.cases.map(\.id)).count, 40)
+    XCTAssertEqual(suite.manifest.cases.count, 46)
+    XCTAssertEqual(Set(suite.manifest.cases.map(\.id)).count, 46)
 
     let cases = try suite.loadCases()
-    XCTAssertEqual(cases.count, 40)
+    XCTAssertEqual(cases.count, 46)
     XCTAssertEqual(cases.filter { $0.validity == "valid" }.count, 33)
-    XCTAssertEqual(cases.filter { $0.validity == "invalid" }.count, 7)
-    XCTAssertEqual(cases.filter { $0.capability == "repository-endpoint" }.count, 16)
+    XCTAssertEqual(cases.filter { $0.validity == "invalid" }.count, 13)
+    XCTAssertEqual(cases.filter { $0.capability == "repository-endpoint" }.count, 22)
     XCTAssertEqual(cases.filter { $0.capability == "front-matter-document" }.count, 12)
     XCTAssertEqual(cases.filter { $0.capability == "publish-conflict-diff" }.count, 12)
 
@@ -72,7 +72,12 @@ final class FixtureConformanceTests: XCTestCase {
       default:
         XCTAssertEqual(expectedCode, RepositoryEndpointError.invalidURL.rawValue, "fixture \(fixture.id)")
         let request = try FixtureAdapter.endpoint(fixture.input)
-        XCTAssertThrowsError(try RepositoryEndpoint.validated(baseURL: request.baseURL), "fixture \(fixture.id)") { error in
+        XCTAssertThrowsError(try { () throws -> Void in
+          let endpoint = try RepositoryEndpoint.validated(baseURL: request.baseURL)
+          if request.operation == "build-url" {
+            _ = try endpoint.url(path: request.path, queryItems: request.queryItems)
+          }
+        }(), "fixture \(fixture.id)") { error in
           guard let endpointError = error as? RepositoryEndpointError else {
             return XCTFail("fixture \(fixture.id): unexpected error \(error)")
           }

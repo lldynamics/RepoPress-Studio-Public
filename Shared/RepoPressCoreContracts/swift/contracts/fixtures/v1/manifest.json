@@ -91,6 +91,21 @@
       "sha256": "6ebdd7c274c524753072729411a6a38388a490390ed02e8de08406ba2245b9aa"
     },
     {
+      "id": "endpoint-invalid-dot",
+      "path": "repository-endpoint/endpoint-invalid-dot.json",
+      "sha256": "4824c8198cc92c63eca4aa7f9d66d9d0edb63779c4808e5f2a5792a099626fb3"
+    },
+    {
+      "id": "endpoint-invalid-encoded-dot",
+      "path": "repository-endpoint/endpoint-invalid-encoded-dot.json",
+      "sha256": "83ee1eb930a45eef0b7d0511c2e409884813b3c783de5cd672ce89d85f4401ff"
+    },
+    {
+      "id": "endpoint-invalid-encoded-parent",
+      "path": "repository-endpoint/endpoint-invalid-encoded-parent.json",
+      "sha256": "bbe2d79a4d14b217b99e1cbd4f008269e4b9c4deeb4d65f920290541ec1d287d"
+    },
+    {
       "id": "endpoint-invalid-fragment",
       "path": "repository-endpoint/endpoint-invalid-fragment.json",
       "sha256": "681d009358a543d28cb3058f702dd3ed721f4409a24debff86a182686f54f0a9"
@@ -111,9 +126,24 @@
       "sha256": "e7283947b27d98147fa8cf7f5e2cca48e4b3f067a6780f27e7b680466aa7fa8b"
     },
     {
+      "id": "endpoint-invalid-parent",
+      "path": "repository-endpoint/endpoint-invalid-parent.json",
+      "sha256": "292d2346e450181a3a348663d75740676c810d5a1ffef1ab1b77bc9c4f813514"
+    },
+    {
       "id": "endpoint-invalid-query",
       "path": "repository-endpoint/endpoint-invalid-query.json",
       "sha256": "498c402363a49b8f2fbf7f5c4a679d2535f175a29c4b5c606e0a5ddb018504b1"
+    },
+    {
+      "id": "endpoint-invalid-request-parent",
+      "path": "repository-endpoint/endpoint-invalid-request-parent.json",
+      "sha256": "fc78da2adb821bd5c133dfc4172a40879b482933abc037091bf99cd88984aba2"
+    },
+    {
+      "id": "endpoint-invalid-request-separator",
+      "path": "repository-endpoint/endpoint-invalid-request-separator.json",
+      "sha256": "21b63fc33428254816b07adcad44faf545a98d283c4fd3dcd3f86b6bf30ad9a7"
     },
     {
       "id": "endpoint-invalid-userinfo",

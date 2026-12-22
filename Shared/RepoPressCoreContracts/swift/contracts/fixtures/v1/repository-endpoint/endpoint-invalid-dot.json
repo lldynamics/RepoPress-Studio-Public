@@ -1,0 +1,14 @@
+{
+  "capability": "repository-endpoint",
+  "description": "Rejects dot segments in the base URL.",
+  "expected": {
+    "errorCode": "repository_endpoint.invalid_url",
+    "ok": false
+  },
+  "id": "endpoint-invalid-dot",
+  "input": {
+    "baseURL": "https://api.example.test/./v1",
+    "operation": "validate"
+  },
+  "validity": "invalid"
+}

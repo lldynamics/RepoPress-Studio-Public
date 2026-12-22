@@ -1,0 +1,15 @@
+{
+  "capability": "repository-endpoint",
+  "description": "Rejects dot segments in the request path.",
+  "expected": {
+    "errorCode": "repository_endpoint.invalid_url",
+    "ok": false
+  },
+  "id": "endpoint-invalid-request-parent",
+  "input": {
+    "baseURL": "https://api.example.test/api",
+    "operation": "build-url",
+    "path": "items/../v1"
+  },
+  "validity": "invalid"
+}
