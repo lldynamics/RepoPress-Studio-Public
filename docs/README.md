@@ -15,7 +15,7 @@
 
 | 事实 | 权威来源 | 文档职责 |
 | --- | --- | --- |
-| Swift 工具版本、最低系统、target 与依赖 | [Package.swift](../Package.swift)、[依赖锁定文件](../Package.resolved) | README 给环境概览；CI 固定 Xcode 取自实际工作流的 `DEVELOPER_DIR`，不把它混作产品最低版本 |
+| Swift 工具版本、最低系统、target 与依赖 | [Package.swift](../Package.swift)、[依赖锁定文件](../Package.resolved) | README 给环境概览；CI 沿用运行器当前选择的 Xcode，具体工具链以执行日志为准，不把它混作产品最低版本 |
 | 允许的模块依赖与兼容导出 | [边界检查器](../script/check_swift_module_boundaries.py)的策略常量 | [模块依赖指南](module-dependencies.md)解释职责与审查，精确集合用 `--describe-policy` 查询 |
 | App 版本与构建号 | [BuildVersion.xcconfig](../Packaging/BuildVersion.xcconfig) | [版本规则](release-versioning.md)只解释递增和验证，不维护另一组当前版本 |
 | 签名团队、App ID 与共享容器标识 | [SigningIdentity.xcconfig](../Packaging/SigningIdentity.xcconfig) | 扩展工程通过 `baseConfigurationReference` 继承，[verify_cloud_signature.py](../script/verify_cloud_signature.py)（`--check-repo-consistency`）核对 entitlements 与源码常量一致 |

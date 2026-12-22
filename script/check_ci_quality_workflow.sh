@@ -56,23 +56,17 @@ grep -Fq 'github.event_name' <<<"$tooling_concurrency" \
 grep -Fq 'contents: read' "$WORKFLOW" || fail "workflow token permissions must be read-only"
 grep -Fq 'contents: read' "$TOOLING_WORKFLOW" \
   || fail "release-tooling workflow token permissions must be read-only"
-grep -Fq 'DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer' "$TOOLING_WORKFLOW" \
-  || fail "release-tooling workflow must select the Xcode 26.3 toolchain"
-for quality_lane in main-push-quick quality-quick quality-coverage quality-build quality-runtime release-performance module-build-performance; do
-  grep -Fq 'DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer' \
-    < <(sed -n "/^  $quality_lane:/,/^  [a-z]/p" "$WORKFLOW") \
-    || fail "$quality_lane must select the Xcode 26.3 toolchain"
+for workflow in "$WORKFLOW" "$TOOLING_WORKFLOW" "$SHARED_SWIFT_WORKFLOW" "$ROOT_DIR/script/public-repository/quality.yml"; do
+  if grep -Eq 'DEVELOPER_DIR:.*Xcode_[0-9]' "$workflow"; then
+    fail "use the runner-selected Xcode instead of a version-specific path"
+  fi
+  grep -Fq "cancel-in-progress: \${{ github.event_name == 'pull_request' }}" "$workflow" \
+    || fail "only superseded pull requests may be cancelled"
+  awk '/uses: actions\/upload-artifact@/ { pending++ } /retention-days: 14$/ { pending-- } END { exit pending != 0 }' "$workflow" \
+    || fail "each uploaded artifact must have bounded retention"
 done
-developer_dir_count="$(grep -Fc 'DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer' "$WORKFLOW" || true)"
-[[ "$developer_dir_count" -eq 7 ]] \
-  || fail "every macOS Swift lane must select the one approved Xcode 26.3 toolchain"
-if grep -F 'DEVELOPER_DIR:' "$WORKFLOW" | grep -Fv 'DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer' >/dev/null; then
-  fail "quality workflow contains a Swift lane with a different DEVELOPER_DIR"
-fi
-[[ "$(grep -Fc 'DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer' "$SHARED_SWIFT_WORKFLOW" || true)" -eq 1 ]] \
-  || fail "shared Swift Core workflow must select the one approved Xcode 26.3 toolchain"
-if grep -F 'DEVELOPER_DIR:' "$SHARED_SWIFT_WORKFLOW" | grep -Fv 'DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer' >/dev/null; then
-  fail "shared Swift Core workflow contains a different DEVELOPER_DIR"
+if grep -Eq '"(Sources|Tests|UITests)/\*\*"' "$TOOLING_WORKFLOW"; then
+  fail "product-only changes must not trigger tooling self-tests"
 fi
 grep -Fq 'ShareExtension/**' "$TOOLING_WORKFLOW" \
   || fail "release-tooling workflow must trigger on ShareExtension changes"
@@ -272,8 +266,10 @@ if grep -Fq 'swift6-migration' "$WORKFLOW"; then
 fi
 grep -Fq 'Swift 6 strict test inventory compilation and module boundaries' "$WORKFLOW" \
   || fail "quick workflow must identify the authoritative Swift 6 test inventory build"
-[[ "$(grep -Fc 'SWIFT_TEST_WARNINGS_AS_ERRORS: "1"' "$WORKFLOW" || true)" -eq 2 ]] \
-  || fail "main-push and pull-request quick lanes must force warnings-as-errors for Swift test inventory builds"
+for lane in main-push-quick quality-quick quality-coverage; do
+  grep -Fq 'SWIFT_TEST_WARNINGS_AS_ERRORS: "1"' < <(sed -n "/^  $lane:/,/^  [a-z]/p" "$WORKFLOW") \
+    || fail "$lane must enforce strict compilation"
+done
 swift_tests_manifest_line="$(grep -F '"id":"swift-tests"' "$RELEASE_CHECKS" || true)"
 [[ -n "$swift_tests_manifest_line" ]] \
   || fail "the release manifest must retain Swift test evidence"
@@ -373,6 +369,13 @@ require_behavior_gate() {
     || fail "$lane_name behavior suite must use the shared release gate"
   [[ "$(grep -Fc -- '--check swift-tests' <<<"$behavior_step" || true)" -eq 1 ]] \
     || fail "$lane_name must explicitly select swift-tests"
+  if [[ "$lane_name" == quality-quick ]]; then
+    local selection="        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.event.inputs.risk_level == 'quick')"
+    [[ "$(grep -Fxc "$selection" <<<"$behavior_step")" == 1 ]] || fail "unexpected quick behavior selection"
+    behavior_step="$(grep -Fvx "$selection" <<<"$behavior_step")"
+    grep -Fq -- '--check swift-tests' <<<"$coverage_lane_body" || fail "deep coverage must run complete tests"
+    grep -Fq -- 'SWIFT_TEST_WARNINGS_AS_ERRORS: "1"' <<<"$coverage_lane_body" || fail "deep builds must be strict"
+  fi
   if grep -Eq '^[[:space:]]*if:|continue-on-error:|\|\|[[:space:]]*true|--quick|--skip|--filter|--changed-from' <<<"$behavior_step"; then
     fail "$lane_name complete behavior gate must run unconditionally and fail closed"
   fi
@@ -429,7 +432,7 @@ for retry_argument in \
 done
 grep -Fq 'name: release-ui-smoke-result' "$WORKFLOW" \
   || fail "release workflow must retain UI smoke logs and test evidence"
-for release_check in ui-runtime ui-product-contract swift-release-build; do
+for release_check in direct-release-package-path ui-runtime ui-product-contract swift-release-build; do
   grep -Fq -- "--check $release_check" <<<"$pr_build_body" \
     || fail "PR build lane must exercise distribution check: $release_check"
   grep -Fq -- "--check $release_check" <<<"$release_runtime_body" \

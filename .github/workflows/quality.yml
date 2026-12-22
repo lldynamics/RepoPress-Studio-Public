@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: public-source-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   linux-workbench:
@@ -32,7 +32,6 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 45
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       SWIFT_TEST_WARNINGS_AS_ERRORS: "1"
       # Cold strict test discovery compiles the full package on hosted runners.
       SWIFT_TEST_LIST_TIMEOUT_SECONDS: "900"
@@ -104,6 +103,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          retention-days: 14
           name: public-quality-result
           path: |
             .build/public-quality.json
