@@ -25,6 +25,8 @@ VERSION_VALUES="$(
 IFS=$'\t' read -r MARKETING_VERSION BUILD_NUMBER <<<"$VERSION_VALUES"
 DIST_DIR="${PERSONAL_SITE_PUBLISHER_DIST_DIR:-$ROOT_DIR/dist}"
 if [[ "$#" -eq 1 && "$1" == "--package-nas" ]]; then
+  python3 -I -B "$ROOT_DIR/script/release_artifact_manifest.py" block-preview --root "$ROOT_DIR" \
+    --resources "$ROOT_DIR/Sources/PersonalSitePublisherMac/Resources"
   exec python3 - "$ROOT_DIR" "$DIST_DIR/nas" "$MARKETING_VERSION" "$BUILD_NUMBER" <<'PY'
 import hashlib
 import os
@@ -684,16 +686,11 @@ for asset in "$LOCALIZATION_SOURCE"/workbench*.js "$LOCALIZATION_SOURCE"/workben
     exit 1
   }
 done
-for required_block_preview_asset in \
-  mermaid.min.js \
-  katex.min.js \
-  mermaid-LICENSE.txt \
-  katex-LICENSE.txt; do
-  [[ -s "$packaged_app_resource_root/$required_block_preview_asset" || -s "$packaged_app_resource_root/BlockPreview/$required_block_preview_asset" ]] || {
-    echo "Packaged app resource bundle is missing BlockPreview asset: $required_block_preview_asset" >&2
-    exit 1
-  }
+for license in mermaid-LICENSE.txt katex-LICENSE.txt; do
+  cp "$LOCALIZATION_SOURCE/BlockPreview/$license" "$THIRD_PARTY_NOTICES_BUNDLE_DIR/$license"
 done
+python3 -I -B "$ROOT_DIR/script/release_artifact_manifest.py" block-preview --root "$ROOT_DIR" \
+  --resources "$packaged_app_resource_root" --notices "$THIRD_PARTY_NOTICES_BUNDLE_DIR"
 python3 - "$app_resource_info" "$BUNDLE_ID.AppResources" "${APP_NAME}Resources" "$MARKETING_VERSION" "$BUILD_NUMBER" <<'PY'
 import plistlib
 from pathlib import Path

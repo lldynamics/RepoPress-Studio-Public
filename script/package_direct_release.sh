@@ -307,11 +307,9 @@ validate_bundle_structure() {
   for browser_asset in "$ROOT_DIR"/Sources/PersonalSitePublisherMac/Resources/workbench*.js "$ROOT_DIR"/Sources/PersonalSitePublisherMac/Resources/workbench.{html,css} "$ROOT_DIR"/Sources/PersonalSitePublisherMac/Resources/workbench-en.json; do
     cmp -s "$browser_asset" "$app_resource_root/${browser_asset##*/}" || fail "Browser workbench resource is missing or stale: ${browser_asset##*/}"
   done
-  local block_preview_asset=""
-  for block_preview_asset in mermaid.min.js katex.min.js mermaid-LICENSE.txt katex-LICENSE.txt; do
-    [[ -s "$app_resource_root/$block_preview_asset" || -s "$app_resource_root/BlockPreview/$block_preview_asset" ]] \
-      || fail "BlockPreview resource is missing or empty: $block_preview_asset"
-  done
+  "$PYTHON_TOOL" -I -B "$ROOT_DIR/script/release_artifact_manifest.py" block-preview \
+    --root "$ROOT_DIR" --resources "$app_resource_root" \
+    --notices "$app_bundle/Contents/Resources/ThirdPartyNotices" || fail "BlockPreview resource validation failed"
   [[ -s "$sparkle_license" ]] || fail "Sparkle third-party notice is missing"
   grep -Fq 'Copyright (c) 2006-2013 Andy Matuschak.' "$sparkle_license" \
     || fail "Sparkle third-party notice is incomplete"
@@ -429,6 +427,7 @@ PY
 validate_signed_app() {
   local app_bundle="$1"
   local require_notary_ticket="$2"
+  local team_result_variable="$3"
   local validation_dir=""
   local app_report=""
   local actual_entitlements=""
@@ -436,7 +435,7 @@ validate_signed_app() {
   local share_report=""
   local shortcut_entitlements=""
   local shortcut_report=""
-  local app_team=""
+  local validated_team=""
 
   validate_bundle_structure "$app_bundle" 1
   validation_dir="$(mktemp -d "$TMP_DIR/signature.XXXXXX")"
@@ -456,14 +455,14 @@ validate_signed_app() {
   grep -Eq '^CodeDirectory .*flags=.*runtime' "$app_report" \
     || fail "app signature does not prove hardened runtime"
 
-  app_team="$(signature_team "$app_report")"
-  [[ -n "$app_team" && "$app_team" != "not set" ]] \
+  validated_team="$(signature_team "$app_report")"
+  [[ -n "$validated_team" && "$validated_team" != "not set" ]] \
     || fail "app signature does not expose a TeamIdentifier"
   local share_extension="$app_bundle/Contents/PlugIns/RepoPressShareExtension.appex"
   "$CODESIGN_TOOL" --verify --strict --verbose=2 "$share_extension" >/dev/null 2>&1 \
     || fail "RepoPress Share extension signature verification failed"
   signature_report "$share_extension" "$share_report"
-  [[ "$(signature_team "$share_report")" == "$app_team" ]] \
+  [[ "$(signature_team "$share_report")" == "$validated_team" ]] \
     || fail "RepoPress Share extension signer differs from the app"
   grep -Eq '^CodeDirectory .*flags=.*runtime' "$share_report" \
     || fail "RepoPress Share extension is not hardened"
@@ -474,7 +473,7 @@ validate_signed_app() {
   "$CODESIGN_TOOL" --verify --strict --verbose=2 "$shortcut_extension" >/dev/null 2>&1 \
     || fail "RepoPress Shortcuts extension signature verification failed"
   signature_report "$shortcut_extension" "$shortcut_report"
-  [[ "$(signature_team "$shortcut_report")" == "$app_team" ]] \
+  [[ "$(signature_team "$shortcut_report")" == "$validated_team" ]] \
     || fail "RepoPress Shortcuts extension signer differs from the app"
   grep -Eq '^CodeDirectory .*flags=.*runtime' "$shortcut_report" \
     || fail "RepoPress Shortcuts extension is not hardened"
@@ -485,7 +484,7 @@ validate_signed_app() {
     --framework "$app_bundle/Contents/Frameworks/Sparkle.framework" \
     --validate-only \
     --require-developer-id \
-    --expected-team "$app_team" >/dev/null
+    --expected-team "$validated_team" >/dev/null
 
   "$CODESIGN_TOOL" -d --entitlements :- "$app_bundle" >"$actual_entitlements" 2>/dev/null \
     || fail "could not extract app entitlements"
@@ -514,7 +513,7 @@ validate_signed_app() {
     "$SPCTL_TOOL" --assess --type execute --verbose=4 "$app_bundle" \
       || fail "Gatekeeper rejected the app"
   fi
-  printf '%s\n' "$app_team"
+  printf -v "$team_result_variable" '%s' "$validated_team"
 }
 
 validate_signed_disk_image() {
@@ -708,7 +707,7 @@ write_release_manifest() {
   local dmg_receipt="$7"
   local team_identifier="$8"
 
-  "$PYTHON_TOOL" - \
+  "$PYTHON_TOOL" -I -B - "$ROOT_DIR/script" \
     "$manifest" "$app_bundle" "$zip_path" "$dmg_path" "$appcast_path" \
     "$app_receipt" "$dmg_receipt" "$RELEASE_STAGE/candidate" \
     "$RELEASE_SOURCE_REVISION" "$RELEASE_SOURCE_TIMESTAMP" \
@@ -720,6 +719,9 @@ import json
 from pathlib import Path
 import os
 import sys
+
+sys.path.insert(0, sys.argv.pop(1))
+from release_artifact_manifest import digest, bundle_digest
 
 (
     manifest_value,
@@ -746,24 +748,6 @@ zip_path = Path(zip_value)
 dmg_path = Path(dmg_value)
 appcast_path = Path(appcast_value)
 output = Path(output_value)
-
-def digest(path: Path) -> str:
-    value = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            value.update(chunk)
-    return value.hexdigest()
-
-def bundle_digest(bundle: Path) -> str:
-    entries = []
-    for path in sorted(bundle.rglob("*"), key=lambda item: item.relative_to(bundle).as_posix()):
-        relative = path.relative_to(bundle).as_posix()
-        if path.is_symlink():
-            entries.append({"kind": "symlink", "path": relative, "target": os.readlink(path)})
-        elif path.is_file():
-            entries.append({"kind": "file", "path": relative, "sha256": digest(path)})
-    encoded = json.dumps(entries, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
 
 app_receipt = json.loads(Path(app_receipt_value).read_text(encoding="utf-8"))
 dmg_receipt = json.loads(Path(dmg_receipt_value).read_text(encoding="utf-8"))
@@ -844,7 +828,7 @@ validate_manifest_and_checksums() {
   local checksums="$5"
   local appcast="$6"
 
-  "$PYTHON_TOOL" - \
+  "$PYTHON_TOOL" -I -B - "$ROOT_DIR/script" \
     "$app_bundle" "$zip_path" "$dmg_path" "$manifest" "$checksums" "$appcast" \
     "$MARKETING_VERSION" "$BUILD_NUMBER" "$BUNDLE_ID" "$DIRECT_ENTITLEMENTS" \
     "$GITHUB_RELEASES" "$UPDATE_DOWNLOAD_URL_PREFIX" <<'PY'
@@ -859,26 +843,11 @@ import sys
 from urllib.parse import urlparse
 import xml.etree.ElementTree as ET
 
+sys.path.insert(0, sys.argv.pop(1))
+from release_artifact_manifest import digest, bundle_digest
+
 app, zip_path, dmg_path, manifest, checksums, appcast = map(Path, sys.argv[1:7])
 version, build, bundle_id, entitlements_path = sys.argv[7:11]
-
-def digest(path: Path) -> str:
-    value = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            value.update(chunk)
-    return value.hexdigest()
-
-def bundle_digest(bundle: Path) -> str:
-    entries = []
-    for path in sorted(bundle.rglob("*"), key=lambda item: item.relative_to(bundle).as_posix()):
-        relative = path.relative_to(bundle).as_posix()
-        if path.is_symlink():
-            entries.append({"kind": "symlink", "path": relative, "target": os.readlink(path)})
-        elif path.is_file():
-            entries.append({"kind": "file", "path": relative, "sha256": digest(path)})
-    encoded = json.dumps(entries, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
 
 payload = json.loads(manifest.read_text(encoding="utf-8"))
 if payload.get("schemaVersion") != 1:
@@ -1005,54 +974,22 @@ try:
     sig64 = base64.b64decode(signature_b64, validate=True)
 except Exception as error:
     raise SystemExit(f"direct release: malformed appcast EdDSA key or signature: {error}")
-Q = 2**255 - 19
-L = 2**252 + 27742317777372353535851937790883648493
-D = (-121665 * pow(121666, Q - 2, Q)) % Q
-I_SQRT = pow(2, (Q - 1) // 4, Q)
-def _xr(y):
-    xx = (y * y - 1) * pow(D * y * y + 1, Q - 2, Q) % Q
-    x = pow(xx, (Q + 3) // 8, Q)
-    if (x * x - xx) % Q: x = (x * I_SQRT) % Q
-    if (x * x - xx) % Q: raise ValueError("point not on curve")
-    return Q - x if x & 1 else x
-_BY = 4 * pow(5, Q - 2, Q) % Q
-_B = (_xr(_BY), _BY, 1, (_xr(_BY) * _BY) % Q)
-def _ed_add(P, R):
-    X1, Y1, Z1, T1 = P; X2, Y2, Z2, T2 = R
-    A = (Y1 - X1) * (Y2 - X2) % Q; Bv = (Y1 + X1) * (Y2 + X2) % Q
-    C = 2 * D * T1 * T2 % Q; Dv = 2 * Z1 * Z2 % Q
-    E, F, G, H = (Bv - A) % Q, (Dv - C) % Q, (Dv + C) % Q, (Bv + A) % Q
-    return (E * F % Q, G * H % Q, F * G % Q, E * H % Q)
-def _mul(P, e):
-    res = (0, 1, 1, 0); cur = P
-    while e:
-        if e & 1: res = _ed_add(res, cur)
-        cur = _ed_add(cur, cur); e >>= 1
-    return res
-def _enc(P):
-    X, Y, Z, _ = P; zi = pow(Z, Q - 2, Q); x, y = (X * zi) % Q, (Y * zi) % Q
-    b = bytearray(y.to_bytes(32, "little"))
-    if x & 1: b[31] |= 0x80
-    return bytes(b)
-def _dec(s):
-    if len(s) != 32: raise ValueError("invalid key")
-    y = int.from_bytes(s, "little") & ((1 << 255) - 1)
-    if y >= Q: raise ValueError("non-canonical")
-    x = _xr(y); sign = (s[31] >> 7) & 1
-    if x == 0 and sign: raise ValueError("invalid sign")
-    if (x & 1) != sign: x = Q - x
-    return (x, y, 1, (x * y) % Q)
-def _verify_ed25519(pk, msg, sig):
-    if len(pk) != 32 or len(sig) != 64: return False
-    S = int.from_bytes(sig[32:], "little")
-    if S >= L: return False
-    try:
-        R = _dec(sig[:32]); A = _dec(pk)
-    except ValueError:
-        return False
-    k = int.from_bytes(hashlib.sha512(sig[:32] + pk + msg).digest(), "little") % L
-    return _enc(_mul(_B, S)) == _enc(_ed_add(R, _mul(A, k)))
-if not _verify_ed25519(pub32, zip_path.read_bytes(), sig64):
+import subprocess
+verifier = """
+import CryptoKit
+import Foundation
+guard CommandLine.arguments.count == 4,
+      let key = Data(base64Encoded: CommandLine.arguments[1]),
+      let signature = Data(base64Encoded: CommandLine.arguments[2]),
+      let publicKey = try? Curve25519.Signing.PublicKey(rawRepresentation: key),
+      let archive = try? Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[3]), options: .alwaysMapped),
+      publicKey.isValidSignature(signature, for: archive)
+else { exit(1) }
+"""
+if len(pub32) != 32 or len(sig64) != 64 or subprocess.run(
+    ["/usr/bin/swift", "-", public_key_b64, signature_b64, str(zip_path)],
+    input=verifier, text=True, timeout=120, check=False,
+).returncode != 0:
     raise SystemExit("direct release: appcast EdDSA signature does not match SUPublicEDKey and final ZIP")
 channel_element = item.find(f"{{{sparkle}}}channel")
 if channel == "stable":
@@ -1099,7 +1036,7 @@ PY
       ;;
     *) fail "release manifest has an unknown signing entitlement set" ;;
   esac
-  app_team="$(validate_signed_app "$app_bundle" 1 | tail -n 1)"
+  validate_signed_app "$app_bundle" 1 app_team
   validate_signed_disk_image "$dmg_path" "$app_team" >/dev/null
   "$XCRUN_TOOL" stapler validate "$dmg_path" \
     || fail "stapled DMG notarization ticket validation failed"
@@ -1111,7 +1048,7 @@ PY
   "$DITTO_TOOL" -x -k "$zip_path" "$extract_dir"
   extracted_app="$extract_dir/$APP_DISPLAY_NAME.app"
   [[ -d "$extracted_app" ]] || fail "ZIP does not contain $APP_DISPLAY_NAME.app"
-  extracted_team="$(validate_signed_app "$extracted_app" 1 | tail -n 1)"
+  validate_signed_app "$extracted_app" 1 extracted_team
   [[ "$extracted_team" == "$app_team" ]] \
     || fail "app and ZIP signatures use different teams"
   output_tree="$(bundle_tree_sha256 "$app_bundle")"
@@ -1413,7 +1350,7 @@ bash "$ROOT_DIR/script/sign_sparkle_framework.sh" \
 "$CODESIGN_TOOL" --force --options runtime --timestamp \
   --entitlements "$DIRECT_ENTITLEMENTS" \
   --sign "$APPLICATION_IDENTITY" "$signed_app"
-team_identifier="$(validate_signed_app "$signed_app" 0 | tail -n 1)"
+validate_signed_app "$signed_app" 0 team_identifier
 
 notary_upload_zip="$TMP_DIR/$artifact_base-notary-upload.zip"
 app_notary_receipt="$TMP_DIR/app-notary-receipt.json"

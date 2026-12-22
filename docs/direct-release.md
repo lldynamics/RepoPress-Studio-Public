@@ -4,6 +4,8 @@
 
 本文记录 RepoPress Studio 的 Developer ID 签名、公证和 Sparkle 更新产物流程。权威执行语义来自 [`script/package_direct_release.sh`](../script/package_direct_release.sh)；默认签名权限来自 [`Packaging/DirectDistribution.entitlements`](../Packaging/DirectDistribution.entitlements)，启用 iCloud 时使用 [`Packaging/CloudDirectDistribution.entitlements`](../Packaging/CloudDirectDistribution.entitlements)，版本来自 [`Packaging/BuildVersion.xcconfig`](../Packaging/BuildVersion.xcconfig)。正式参数以打包脚本的 `--help` 和环境变量读取项为准。
 
+本地验签依赖 Xcode 所选工具链中的 Swift 与 CryptoKit。脚本以内存映射读取归档，并使用 Sparkle 公钥验证 Ed25519 签名。构建和直发共用 `release_artifact_manifest.py` 的应用摘要与 BlockPreview 资源检查，缺失资源、校验值不符或缺少要求的许可文件均阻断相应步骤。
+
 脚本和门禁可以证明本地产物满足既定约束，但不能证明官网已经部署、下载链接在线或某个版本正在对外发布。
 
 ## 前置条件

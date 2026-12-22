@@ -27,6 +27,27 @@ BUILD_INPUTS = (
 )
 
 
+# The direct-release manifest has a stable JSON tree format distinct from build provenance.
+def digest(path: Path) -> str:
+    value = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            value.update(chunk)
+    return value.hexdigest()
+
+
+def bundle_digest(bundle: Path) -> str:
+    entries = []
+    for path in sorted(bundle.rglob("*"), key=lambda item: item.relative_to(bundle).as_posix()):
+        relative = path.relative_to(bundle).as_posix()
+        if path.is_symlink():
+            entries.append({"kind": "symlink", "path": relative, "target": os.readlink(path)})
+        elif path.is_file():
+            entries.append({"kind": "file", "path": relative, "sha256": digest(path)})
+    encoded = json.dumps(entries, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def digest_paths(root: Path, paths: list[Path]) -> str:
     digest = hashlib.sha256()
     for path in sorted(paths, key=lambda item: str(item.relative_to(root))):
@@ -288,9 +309,32 @@ def candidate_plan(root: Path, config: dict) -> dict:
     }
 
 
+def validate_block_preview(root: Path, resources: Path, notices: Path | None) -> None:
+    manifest = root / "Sources/PersonalSitePublisherMac/Resources/BlockPreview/dependencies.json"
+    expected = {name + suffix for name in ("katex", "mermaid") for suffix in ("-LICENSE.txt", ".min.js")}
+    for package in json.loads(manifest.read_text(encoding="utf-8")):
+        for entry in package["files"]:
+            name = entry["file"]
+            if name not in expected:
+                raise ValueError(f"unexpected or duplicate BlockPreview asset: {name}")
+            expected.remove(name)
+            candidates = [resources / name, resources / "BlockPreview" / name]
+            if notices is not None and name.endswith("-LICENSE.txt"):
+                notice = notices / name
+                if notice.is_symlink() or not notice.is_file() or digest(notice) != entry["sha256"]:
+                    raise ValueError(f"invalid BlockPreview notice: {name}")
+            found = [path for path in candidates if path.exists() or path.is_symlink()]
+            if len(found) != 1 or found[0].is_symlink() or found[0].parent.is_symlink() or not found[0].is_file():
+                raise ValueError(f"missing, ambiguous or indirect BlockPreview asset: {name}")
+            if digest(found[0]) != entry["sha256"]:
+                raise ValueError(f"BlockPreview digest mismatch: {name}")
+    if expected:
+        raise ValueError(f"incomplete BlockPreview manifest: {sorted(expected)}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("create", "validate", "candidate-plan"))
+    parser.add_argument("command", choices=("create", "validate", "candidate-plan", "block-preview"))
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--candidate-config", type=Path)
@@ -298,7 +342,17 @@ def main() -> None:
                         help="also verify Release plist identity, version, signature and launch entitlements")
     parser.add_argument("--version-config", type=Path,
                         help="version xcconfig used by launch validation (defaults to the repository config)")
+    parser.add_argument("--resources", type=Path)
+    parser.add_argument("--notices", type=Path)
     args = parser.parse_args()
+    if args.command == "block-preview":
+        if not args.resources:
+            parser.error("block-preview requires --resources")
+        try:
+            validate_block_preview(args.root, args.resources, args.notices)
+        except (ValueError, OSError, TypeError, KeyError) as error:
+            parser.error(str(error))
+        return
     if args.for_launch and args.command != "validate":
         parser.error("--for-launch requires validate")
     if args.version_config is not None and (args.command != "validate" or not args.for_launch):

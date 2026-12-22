@@ -34,6 +34,7 @@ for notice_file in \
   cp "$ROOT_DIR/Packaging/ThirdPartyNotices/$notice_file" \
     "$FIXTURE_ROOT/Packaging/ThirdPartyNotices/$notice_file"
 done
+cp "$ROOT_DIR/script/release_artifact_manifest.py" "$FIXTURE_ROOT/script/"
 cp "$ROOT_DIR/script/sign_sparkle_framework.sh" "$FIXTURE_ROOT/script/"
 cp "$ROOT_DIR/script/generate_direct_appcast.sh" "$FIXTURE_ROOT/script/"
 cp "$ROOT_DIR/script/bundle_output_lock.sh" "$FIXTURE_ROOT/script/"
@@ -65,6 +66,7 @@ echo "fixture source boundary: clean"
 STUB
 
 mkdir -p "$FIXTURE_ROOT/Sources/PersonalSitePublisherMac/Resources"
+cp -R "$ROOT_DIR/Sources/PersonalSitePublisherMac/Resources/BlockPreview" "$FIXTURE_ROOT/Sources/PersonalSitePublisherMac/Resources/"
 cp "$ROOT_DIR"/Sources/PersonalSitePublisherMac/Resources/workbench* "$FIXTURE_ROOT/Sources/PersonalSitePublisherMac/Resources/"
 cat >"$FIXTURE_ROOT/script/build_and_run.sh" <<'STUB'
 #!/usr/bin/env bash
@@ -89,8 +91,12 @@ for asset in "$DIRECT_TEST_ROOT"/Sources/PersonalSitePublisherMac/Resources/work
   cp "$asset" "$app/Contents/Resources/PersonalSitePublisherMac_PersonalSitePublisherMac.bundle/"
 done
 for block_preview_asset in mermaid.min.js katex.min.js mermaid-LICENSE.txt katex-LICENSE.txt; do
-  printf 'fixture %s\n' "$block_preview_asset" \
-    >"$app/Contents/Resources/PersonalSitePublisherMac_PersonalSitePublisherMac.bundle/$block_preview_asset"
+  cp "$DIRECT_TEST_ROOT/Sources/PersonalSitePublisherMac/Resources/BlockPreview/$block_preview_asset" \
+    "$app/Contents/Resources/PersonalSitePublisherMac_PersonalSitePublisherMac.bundle/"
+  if [[ "$block_preview_asset" == *-LICENSE.txt ]]; then
+    cp "$DIRECT_TEST_ROOT/Sources/PersonalSitePublisherMac/Resources/BlockPreview/$block_preview_asset" \
+      "$app/Contents/Resources/ThirdPartyNotices/"
+  fi
 done
 printf '#!/usr/bin/env bash\nexit 0\n' >"$app/Contents/MacOS/PersonalSitePublisherMac"
 chmod +x "$app/Contents/MacOS/PersonalSitePublisherMac"

@@ -265,6 +265,19 @@ class ReleaseArtifactManifestTests(unittest.TestCase):
                 self.assertNotIn("fixture-launch-reached", result.stdout)
                 self.assertFalse(Path(str(self.bundle) + ".build-lock").exists())
 
+    def test_preview_assets_require_pinned_bytes_and_notices(self):
+        root = SCRIPT.parent.parent
+        assets = root / "Sources/PersonalSitePublisherMac/Resources/BlockPreview"
+        resources = self.root / "resources"
+        shutil.copytree(assets, resources)
+        command = ["python3", str(SCRIPT), "block-preview", "--root", str(root),
+                   "--resources", str(resources), "--notices", str(assets)]
+        subprocess.run(command, check=True)
+        (resources / "katex.min.js").write_text("changed")
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("digest mismatch", result.stderr)
+
     def test_manifest_cannot_authorize_wrong_release_identity(self):
         info = self.prepare_launch_fixture()
         for key, value in (
