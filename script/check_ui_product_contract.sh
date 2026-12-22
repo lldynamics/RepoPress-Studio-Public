@@ -93,6 +93,8 @@ import sys
 source = pathlib.Path(sys.argv[1]).read_text()
 row = source.split("private func releaseActionRow", 1)[1].split("private func releaseActionPriorityBadge", 1)[0]
 assert "DisclosureGroup" not in row, "the main release record row must not be folded"
+commands = source.split("private func releaseActionCommandDisclosure", 1)[1].split("@ViewBuilder", 1)[0]
+assert "DisclosureGroup(" in commands and "expandedCommandActionIDs" in commands, "advanced commands must have their own disclosure"
 PY
 if grep -Fq 'repositoryActionsMenu' "$VIEWS/Repository/RepositoryWorkspaceOverviewSections.swift" || grep -Fq 'Menu {' "$VIEWS/Repository/RepositoryWorkspaceOverviewSections.swift"; then fail "repository primary actions returned to a hidden menu"; fi
 # Every view domain uses WorkbenchSpacing / WorkbenchCornerRadius tokens (or

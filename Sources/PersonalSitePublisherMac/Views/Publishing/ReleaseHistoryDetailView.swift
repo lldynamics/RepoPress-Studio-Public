@@ -40,6 +40,17 @@ struct ReleaseHistoryDetailView: View {
           if let focusedRecordID, !showsAllRecords {
             focusedReleaseRecordContent(focusedRecordID)
           } else {
+            if let latest = ledger.entries.max(by: { $0.record.createdAt < $1.record.createdAt }) {
+              VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+                Label("最近发布记录", systemImage: "clock").font(.workbenchHeadline)
+                Text(latest.record.title).font(.workbenchBody.weight(.medium))
+                Text(latest.record.createdAt.formatted()).font(.workbenchMetadata)
+                Text(latest.status.localizedDisplayName).font(.workbenchBody.weight(.medium))
+                Text(latest.statusMessage).font(.workbenchSupporting)
+                ArticlePublishProgressView(
+                  store: store, recordID: latest.id, identifier: "latest-publication")
+              }.frame(maxWidth: .infinity, alignment: .leading)
+            }
             // Show execution details only when this site has an attempt to
             // inspect; the release-record empty state covers a new site.
             if store.publishExecutionRecords.contains(where: {
@@ -339,7 +350,7 @@ struct ReleaseHistoryDetailView: View {
         }
 
         ForEach(ReleaseActionAttemptGroup.make(ledger: ledger)) { group in
-          ReleaseActionAttemptGroupView(group: group, row: releaseActionRow)
+          ReleaseActionAttemptGroupView(group: group, row: groupedActionRow)
         }
       }
       .padding(WorkbenchSpacing.card)
@@ -349,6 +360,15 @@ struct ReleaseHistoryDetailView: View {
       )
       .accessibilityElement(children: .contain)
       .accessibilityIdentifier("release-history-action-queue")
+    }
+  }
+
+  @ViewBuilder
+  private func groupedActionRow(_ item: ReleaseLedgerActionItem) -> some View {
+    if item.priority == .low {
+      DisclosureGroup(item.title) { releaseActionRow(item) }
+    } else {
+      releaseActionRow(item)
     }
   }
 
@@ -464,16 +484,6 @@ struct ReleaseHistoryDetailView: View {
       horizontalSpacing: WorkbenchSpacing.control,
       verticalSpacing: WorkbenchSpacing.control
     ) {
-      if !item.commandLines.isEmpty {
-        Button {
-          copy(item.commandLines.joined(separator: "\n"), message: String(localized: "已复制发布处理命令。"))
-        } label: {
-          releaseHistoryActionLabel("复制命令", systemImage: "doc.on.doc")
-        }
-        .modifier(ReleaseHistoryActionButtonStyle(action: .copyCommand, primaryAction: primary))
-        .accessibilityIdentifier("release-action-\(item.id)-copy-command")
-      }
-
       if let entry {
         if item.kind == .recoverPartialRemotePublish,
           canResumeRemoteReview(entry.record)
@@ -498,13 +508,22 @@ struct ReleaseHistoryDetailView: View {
           )
         }
 
-        Button {
-          copyRecoveryPackage(entry.recoveryPackage)
-        } label: {
-          releaseHistoryActionLabel("复制恢复包", systemImage: "shippingbox")
+      }
+      if !item.commandLines.isEmpty || entry != nil {
+        Menu("更多操作") {
+          if !item.commandLines.isEmpty {
+            Button("复制命令") {
+              copy(
+                item.commandLines.joined(separator: "\n"), message: String(localized: "已复制发布处理命令。"))
+            }
+            .accessibilityIdentifier("release-action-\(item.id)-copy-command")
+          }
+          if let entry {
+            Button("复制恢复包") { copyRecoveryPackage(entry.recoveryPackage) }
+              .accessibilityIdentifier("release-action-\(item.id)-copy-recovery")
+          }
         }
-        .modifier(ReleaseHistoryActionButtonStyle(action: .copyRecovery, primaryAction: primary))
-        .accessibilityIdentifier("release-action-\(item.id)-copy-recovery")
+        .fixedSize()
       }
 
       if let remoteURL = item.remoteURL.flatMap(URL.init(string:)) {
@@ -519,81 +538,6 @@ struct ReleaseHistoryDetailView: View {
     }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("release-action-\(item.id)-buttons")
-  }
-
-  func deploymentStatusHistoryTimeline(_ history: [DeploymentStatusSnapshot]) -> some View {
-    VStack(alignment: .leading, spacing: 7) {
-      Label("最近校验", systemImage: "clock.arrow.circlepath")
-        .font(.workbenchMetadata.weight(.semibold))
-        .foregroundStyle(.workbenchSecondary)
-
-      ForEach(history.prefix(4)) { snapshot in
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-          Image(systemName: snapshot.level.systemImage)
-            .foregroundStyle(ReleaseHistoryStatusStyle.deploymentForeground(snapshot.level))
-            .frame(width: 16)
-          Text(snapshot.checkedAt.workbenchShortText)
-            .font(.workbenchMetadata.monospacedDigit())
-            .foregroundStyle(.workbenchSecondary)
-            .fixedSize(horizontal: true, vertical: false)
-          Text(snapshot.level.localizedDisplayName)
-            .font(.workbenchMetadata.weight(.medium))
-            .foregroundStyle(ReleaseHistoryStatusStyle.deploymentForeground(snapshot.level))
-          Text(snapshot.message)
-            .font(.workbenchBody)
-            .foregroundStyle(.workbenchSecondary)
-            .fixedSize(horizontal: false, vertical: true)
-          Spacer(minLength: 0)
-        }
-      }
-    }
-    .padding(WorkbenchSpacing.control)
-    .background(
-      WorkbenchBackgroundStyle.subtle,
-      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-    )
-    .overlay(
-      RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control).strokeBorder(
-        WorkbenchBorderStyle.hairline))
-  }
-
-  func deploymentPostPublishChecklist(_ deploymentStatus: DeploymentStatusSnapshot) -> some View {
-    VStack(alignment: .leading, spacing: 7) {
-      Label("发布后校验清单", systemImage: "checklist.checked")
-        .font(.workbenchBody.weight(.semibold))
-        .foregroundStyle(.workbenchSecondary)
-
-      ForEach(deploymentStatus.postPublishCheckItems) { item in
-        HStack(alignment: .top, spacing: 8) {
-          Image(systemName: item.level.systemImage)
-            .foregroundStyle(ReleaseHistoryStatusStyle.deploymentForeground(item.level))
-            .frame(width: 16)
-          VStack(alignment: .leading, spacing: 2) {
-            Text(item.title)
-              .font(.workbenchBody.weight(.medium))
-            Text(item.message)
-              .font(.workbenchBody)
-              .foregroundStyle(.workbenchSecondary)
-              .fixedSize(horizontal: false, vertical: true)
-            if let urlText = item.urlText?.nilIfEmpty {
-              Text(urlText)
-                .font(.workbenchMetadata.monospaced())
-                .foregroundStyle(.workbenchSecondary)
-                .workbenchTruncatedIdentity(urlText)
-            }
-          }
-          Spacer(minLength: 0)
-        }
-      }
-    }
-    .padding(WorkbenchSpacing.control)
-    .background(
-      WorkbenchBackgroundStyle.subtle,
-      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-    )
-    .overlay(
-      RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control).strokeBorder(
-        WorkbenchBorderStyle.hairline))
   }
 
   @ViewBuilder

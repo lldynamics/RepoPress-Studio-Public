@@ -32,7 +32,7 @@
       "Sources/PersonalSitePublisherMac/Views/Images/AssetResourceManagerView.swift": 1110,
       "Sources/PersonalSitePublisherMac/Views/Knowledge/KnowledgeImportAssistantView.swift": 607,
       "Sources/PersonalSitePublisherMac/Views/Knowledge/KnowledgeLibraryDetailView.swift": 691,
-      "Sources/PersonalSitePublisherMac/Views/Publishing/ReleaseHistoryDetailView.swift": 702,
+      "Sources/PersonalSitePublisherMac/Views/Publishing/ReleaseHistoryDetailView.swift": 646,
       "Sources/PersonalSitePublisherMac/Views/Publishing/ReleaseHistoryRecordCardSection.swift": 636,
       "Sources/PersonalSitePublisherMac/Views/RSS/RSSArticleHTMLRenderer.swift": 752,
       "Sources/PersonalSitePublisherMac/Views/RSS/RSSReaderArticleReaderView.swift": 961,

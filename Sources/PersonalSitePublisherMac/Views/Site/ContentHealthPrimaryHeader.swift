@@ -78,9 +78,8 @@ struct ContentHealthPrimaryHeader: View {
 
   private var passedArticlesBadge: some View {
     HStack(spacing: WorkbenchSpacing.tight) {
-      Label("已通过", systemImage: "checkmark.circle.fill")
-        .foregroundStyle(WorkbenchTheme.success)
-      Text("\(summary.passingDraftCount)")
+      Text("无错误或警告").foregroundStyle(.workbenchSecondary)
+      Text("\(summary.passingDraftCount) 篇")
         .monospacedDigit()
         .fontWeight(.semibold)
         .foregroundStyle(.primary)
@@ -89,12 +88,12 @@ struct ContentHealthPrimaryHeader: View {
     .padding(.horizontal, WorkbenchSpacing.control)
     .padding(.vertical, 2)
     .background(
-      WorkbenchTheme.success.opacity(WorkbenchOpacity.accentBackground),
+      WorkbenchTheme.secondaryText.opacity(WorkbenchOpacity.accentBackground),
       in: Capsule()
     )
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel("已通过，文章统计")
-    .accessibilityValue("\(summary.passingDraftCount)")
+    .accessibilityLabel("无错误或警告的文章")
+    .accessibilityValue("\(summary.passingDraftCount) 篇")
     .accessibilityIdentifier("content-health-count-passed")
     .help(String(localized: "通过是当前站点没有错误或警告的文章统计，不能作为筛选条件。"))
   }
@@ -272,7 +271,9 @@ struct ContentHealthPrimaryHeader: View {
     }
     .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.card))
     .accessibilityLabel(title)
-    .accessibilityValue(isSelected ? "\(value)，已筛选" : "\(value)，未筛选")
+    .accessibilityValue(
+      isSelected ? String(localized: "\(value) 项，已筛选") : String(localized: "\(value) 项，未筛选")
+    )
     .accessibilityHint("点击切换筛选，再次点击取消")
     .accessibilityAddTraits(isSelected ? .isSelected : [])
     .accessibilityIdentifier("content-health-count-\(filter.rawValue)")
@@ -286,7 +287,7 @@ struct ContentHealthPrimaryHeader: View {
         .font(.workbenchMetadata)
         .foregroundStyle(color)
         .lineLimit(1)
-      Text("\(value)")
+      Text("\(value) 项")
         .font(.workbenchMetricValue)
         .monospacedDigit()
         .foregroundStyle(.primary)

@@ -374,7 +374,11 @@ class UIProductContractTests(unittest.TestCase):
             self.assertIn('@State private var expandedCommandActionIDs: Set<String> = []', original_history)
             self.assertIn('.accessibilityIdentifier("release-action-\\(item.id)-advanced-commands")', original_history)
             for label, mutation in {
-                "missing command disclosure": original_history.replace("DisclosureGroup(", "VStack(", 1),
+                "missing command disclosure": original_history.replace(
+                    "private func releaseActionCommandDisclosure(_ item: ReleaseLedgerActionItem) -> some View {\n    DisclosureGroup(",
+                    "private func releaseActionCommandDisclosure(_ item: ReleaseLedgerActionItem) -> some View {\n    VStack(",
+                    1,
+                ),
                 "missing command accessibility identity": original_history.replace(
                     '.accessibilityIdentifier("release-action-\\(item.id)-advanced-commands")', "", 1
                 ),
@@ -386,6 +390,7 @@ class UIProductContractTests(unittest.TestCase):
                 ),
             }.items():
                 with self.subTest(label=label):
+                    self.assertNotEqual(mutation, original_history, "Mutation must change the target section")
                     history.write_text(mutation)
                     self.assertNotEqual(run_gate().returncode, 0, label)
             history.write_text(original_history)

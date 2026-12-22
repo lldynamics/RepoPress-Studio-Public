@@ -475,3 +475,80 @@ extension ReleaseHistoryDetailView {
     copy(package.clipboardMarkdown, message: String(localized: "已复制发布恢复包。"))
   }
 }
+
+extension ReleaseHistoryDetailView {
+  func deploymentStatusHistoryTimeline(_ history: [DeploymentStatusSnapshot]) -> some View {
+    VStack(alignment: .leading, spacing: 7) {
+      Label("最近校验", systemImage: "clock.arrow.circlepath")
+        .font(.workbenchMetadata.weight(.semibold))
+        .foregroundStyle(.workbenchSecondary)
+
+      ForEach(history.prefix(4)) { snapshot in
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          Image(systemName: snapshot.level.systemImage)
+            .foregroundStyle(ReleaseHistoryStatusStyle.deploymentForeground(snapshot.level))
+            .frame(width: 16)
+          Text(snapshot.checkedAt.workbenchShortText)
+            .font(.workbenchMetadata.monospacedDigit())
+            .foregroundStyle(.workbenchSecondary)
+            .fixedSize(horizontal: true, vertical: false)
+          Text(snapshot.level.localizedDisplayName)
+            .font(.workbenchMetadata.weight(.medium))
+            .foregroundStyle(ReleaseHistoryStatusStyle.deploymentForeground(snapshot.level))
+          Text(snapshot.message)
+            .font(.workbenchBody)
+            .foregroundStyle(.workbenchSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+          Spacer(minLength: 0)
+        }
+      }
+    }
+    .padding(WorkbenchSpacing.control)
+    .background(
+      WorkbenchBackgroundStyle.subtle,
+      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control).strokeBorder(
+        WorkbenchBorderStyle.hairline))
+  }
+
+  func deploymentPostPublishChecklist(_ deploymentStatus: DeploymentStatusSnapshot) -> some View {
+    VStack(alignment: .leading, spacing: 7) {
+      Label("发布后校验清单", systemImage: "checklist.checked")
+        .font(.workbenchBody.weight(.semibold))
+        .foregroundStyle(.workbenchSecondary)
+
+      ForEach(deploymentStatus.postPublishCheckItems) { item in
+        HStack(alignment: .top, spacing: 8) {
+          Image(systemName: item.level.systemImage)
+            .foregroundStyle(ReleaseHistoryStatusStyle.deploymentForeground(item.level))
+            .frame(width: 16)
+          VStack(alignment: .leading, spacing: 2) {
+            Text(item.title)
+              .font(.workbenchBody.weight(.medium))
+            Text(item.message)
+              .font(.workbenchBody)
+              .foregroundStyle(.workbenchSecondary)
+              .fixedSize(horizontal: false, vertical: true)
+            if let urlText = item.urlText?.nilIfEmpty {
+              Text(urlText)
+                .font(.workbenchMetadata.monospaced())
+                .foregroundStyle(.workbenchSecondary)
+                .workbenchTruncatedIdentity(urlText)
+            }
+          }
+          Spacer(minLength: 0)
+        }
+      }
+    }
+    .padding(WorkbenchSpacing.control)
+    .background(
+      WorkbenchBackgroundStyle.subtle,
+      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control).strokeBorder(
+        WorkbenchBorderStyle.hairline))
+  }
+}
