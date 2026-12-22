@@ -94,6 +94,14 @@ struct WorkspaceTaskMetadataSection: View {
       .accessibilityIdentifier("article-metadata-advanced")
       if !store.privateContentDisplay(for: draft).isMasked {
         EditorialPlanningSection(draft: $draft, store: store).id(draft.id)
+        if ArticleLinkRecommendation.supports(draft, in: store.activeProfile) {
+          Button("选择写作范例与提炼风格") {
+            SettingsNavigation.present(
+              destination: .ai(.writingStyle),
+              workspaceAction: settingsWorkspaceCommandAction
+            ) { openSettings() }
+          }.buttonStyle(.link)
+        }
       }
       LocalArticleRecommendationSection(draft: draft, store: store)
         .id(draft.id)

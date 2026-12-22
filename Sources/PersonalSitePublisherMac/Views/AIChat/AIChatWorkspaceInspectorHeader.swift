@@ -97,7 +97,7 @@ extension AIChatContextInspectorView {
       conversationCount = 0
     }
 
-    return HStack(spacing: 6) {
+    return VStack(alignment: .leading, spacing: 6) {
       Button {
         isConversationPopoverPresented.toggle()
       } label: {
@@ -143,60 +143,60 @@ extension AIChatContextInspectorView {
         conversationPickerContent
       }
 
-      Text(verbatim: "·")
-        .foregroundStyle(.workbenchSecondary)
-        .accessibilityHidden(true)
+      HStack(spacing: 6) {
 
-      AIChatConnectionStatusCapsule(
-        statusSummary: connectionControlTitle,
-        statusDetail: connectionControlDetail,
-        isReady: connectionReadiness.isReady,
-        isEnabled: (ai.chatContextMode == .general || inspectorDraft != nil)
-          && !isChatBusy && !ai.isAutomationRunning
-      ) {
-        if shouldShowConnectionBlocker {
-          isConnectionPopoverPresented.toggle()
-        } else {
-          isModelQuickSwitchPresented = true
-        }
-      }
-      .frame(minWidth: 88, maxWidth: 148)
-      .popover(isPresented: $isConnectionPopoverPresented, arrowEdge: .top) {
-        VStack(spacing: 8) {
-          Text(connectionModelSummary)
-            .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
-            .textSelection(.enabled)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, WorkbenchSpacing.card)
-            .padding(.top, WorkbenchSpacing.card)
-          connectionBlockerBanner
-          Divider()
-          Button(String(localized: "AI 快捷切换")) {
-            isConnectionPopoverPresented = false
+        AIChatConnectionStatusCapsule(
+          statusSummary: shouldShowConnectionBlocker
+            ? String(localized: "配置连接") : connectionControlTitle,
+          statusDetail: connectionControlDetail,
+          isReady: connectionReadiness.isReady,
+          isEnabled: (ai.chatContextMode == .general || inspectorDraft != nil)
+            && !isChatBusy && !ai.isAutomationRunning
+        ) {
+          if shouldShowConnectionBlocker {
+            isConnectionPopoverPresented.toggle()
+          } else {
             isModelQuickSwitchPresented = true
           }
-          .padding(.bottom, WorkbenchSpacing.control)
         }
-        .frame(width: 320)
-      }
+        .frame(minWidth: 88, maxWidth: 148)
+        .popover(isPresented: $isConnectionPopoverPresented, arrowEdge: .top) {
+          VStack(spacing: 8) {
+            Text(connectionModelSummary)
+              .font(.workbenchMetadata)
+              .foregroundStyle(.workbenchSecondary)
+              .textSelection(.enabled)
+              .fixedSize(horizontal: false, vertical: true)
+              .padding(.horizontal, WorkbenchSpacing.card)
+              .padding(.top, WorkbenchSpacing.card)
+            connectionBlockerBanner
+            Divider()
+            Button(String(localized: "AI 快捷切换")) {
+              isConnectionPopoverPresented = false
+              isModelQuickSwitchPresented = true
+            }
+            .padding(.bottom, WorkbenchSpacing.control)
+          }
+          .frame(width: 320)
+        }
 
-      Button {
-        _ = startNewInspectorConversation(draft: inspectorDraft)
-      } label: {
-        Image(systemName: "plus.bubble")
-          .font(.workbenchMetadata.weight(.semibold))
-          .foregroundStyle(.workbenchSecondary)
-          .frame(width: WorkbenchIconSize.section, height: WorkbenchIconSize.section)
-          .contentShape(Rectangle())
-      }
-      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
-      .disabled(isChatBusy || (ai.chatContextMode != .general && inspectorDraft == nil))
-      .help(String(localized: "新建 AI 对话"))
-      .accessibilityLabel(String(localized: "新建 AI 对话"))
-      .accessibilityIdentifier("ai-assistant-quick-new-conversation")
+        Button {
+          _ = startNewInspectorConversation(draft: inspectorDraft)
+        } label: {
+          Image(systemName: "plus.bubble")
+            .font(.workbenchMetadata.weight(.semibold))
+            .foregroundStyle(.workbenchSecondary)
+            .frame(width: WorkbenchIconSize.section, height: WorkbenchIconSize.section)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+        .disabled(isChatBusy || (ai.chatContextMode != .general && inspectorDraft == nil))
+        .help(String(localized: "新建 AI 对话"))
+        .accessibilityLabel(String(localized: "新建 AI 对话"))
+        .accessibilityIdentifier("ai-assistant-quick-new-conversation")
 
-      assistantOptionsMenu
+        assistantOptionsMenu
+      }
     }
   }
 

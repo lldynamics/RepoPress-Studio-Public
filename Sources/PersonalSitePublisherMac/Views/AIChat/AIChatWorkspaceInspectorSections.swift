@@ -99,6 +99,7 @@ struct AIChatStarterPromptItem: Identifiable {
 }
 
 struct AIChatConversationInspectorSection: View {
+  @Environment(\.showPublishChecks) private var showPublishChecks
   let context: AIChatInspectorConversationContext
   let actions: AIChatContextInspectorActions
   let isAIKeyMissing: Bool
@@ -292,7 +293,21 @@ struct AIChatConversationInspectorSection: View {
               }
             }
 
-            if message.role == .assistant,
+            if message.role == .assistant, message.automationPlan == nil,
+              !message.isTruncated, context.draft != nil,
+              let index = context.messages.firstIndex(where: { $0.id == message.id }),
+              let request = context.messages[..<index].last(where: { $0.role == .user }),
+              ["审稿", "发布前", "发布风险", "review", "proofread"].contains(where: {
+                request.content.localizedCaseInsensitiveContains($0)
+              })
+            {
+              HStack {
+                Button("复制建议") { actions.copyReply(message) }
+                if let showPublishChecks {
+                  Button("查看发布检查", action: showPublishChecks)
+                }
+              }.controlSize(.small)
+            } else if message.role == .assistant,
               message.automationPlan == nil,
               message.allowsDraftAppend,
               !message.isTruncated,

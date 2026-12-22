@@ -61,6 +61,19 @@ struct AIWritingStyleSection: View {
           .frame(maxHeight: 220)
         }
 
+        let chosen = eligibleArticles.filter { exemplarArticleIDs.wrappedValue.contains($0.id) }
+        if !chosen.isEmpty {
+          DisclosureGroup("核对所选范例") {
+            ForEach(chosen) { article in
+              HStack {
+                Text(article.title).lineLimit(2)
+                Spacer()
+                Button("移除") { exemplarArticleIDs.wrappedValue.remove(article.id) }
+                  .disabled(isExtracting || extractionTask != nil)
+              }
+            }
+          }
+        }
         Button("用所选文章提炼风格", action: beginExtraction)
           .disabled(
             exemplarArticleIDs.wrappedValue.isEmpty || isExtracting || extractionTask != nil

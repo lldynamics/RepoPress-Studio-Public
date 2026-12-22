@@ -120,7 +120,13 @@ extension AIChatContextInspectorView {
             .disabled(isComposerInputUnavailable)
             .focused($isComposerFocused)
         }
-        .frame(minHeight: 44, idealHeight: 72, maxHeight: 122)
+        .frame(
+          height: min(
+            122,
+            48 + CGFloat(
+              inputText.prefix(400).split(
+                separator: "\n", omittingEmptySubsequences: false
+              ).reduce(0) { $0 + 1 + $1.count / 20 }) * 15))
 
         HStack(spacing: 8) {
           contextReferenceMenu
