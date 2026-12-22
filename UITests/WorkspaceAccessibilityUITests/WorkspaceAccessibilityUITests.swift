@@ -732,8 +732,55 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
     let action = matches.firstMatch
     XCTAssertTrue(action.waitForExistence(timeout: 5), title, file: file, line: line)
     XCTAssertEqual(matches.count, 1, title, file: file, line: line)
+    guard menu.elementType == .menuBarItem else {
+      // Native traversal is needed for nested submenus.
+      XCTAssertTrue(action.isEnabled, title, file: file, line: line)
+      action.click()
+      return
+    }
+    // A focused editor can insert or remove Format as the menu opens.
+    // Track the actual highlighted menu and row instead of a stale hit point.
+    menu.click()
+    for _ in 0..<4 {
+      if menu.isSelected { break }
+      let selected = application.menuBars.menuBarItems.matching(
+        NSPredicate(format: "isSelected == true")
+      ).firstMatch
+      if selected.exists {
+        let direction: XCUIKeyboardKey =
+          selected.frame.midX < menu.frame.midX
+          ? .rightArrow : .leftArrow
+        application.typeKey(direction, modifierFlags: [])
+      } else {
+        menu.click()
+      }
+    }
+    XCTAssertTrue(menu.isSelected, title, file: file, line: line)
+    // Validate only once AppKit has refreshed the open menu for the key window.
+    let enabled = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "enabled == true"), object: action)
+    XCTAssertEqual(
+      XCTWaiter.wait(for: [enabled], timeout: 10), .completed, title, file: file, line: line)
     XCTAssertTrue(action.isEnabled, title, file: file, line: line)
-    action.click()
+    activateOpenMenuItem(action, in: menu, file: file, line: line)
+  }
+
+  func activateOpenMenuItem(
+    _ action: XCUIElement, in menu: XCUIElement, file: StaticString = #filePath, line: UInt = #line
+  ) {
+    // Point at the live item when its pop-up has a usable frame. Native
+    // keyboard traversal remains necessary for offscreen menu implementations.
+    if action.isHittable && !action.frame.isEmpty { action.hover() }
+    for _ in 0...menu.menuItems.count {
+      if action.isSelected { break }
+      application.typeKey(.downArrow, modifierFlags: [])
+    }
+    guard action.isSelected && action.isEnabled && (menu.elementType != .menuBarItem || menu.isSelected)
+    else {
+      XCTFail("Menu command was not selectable: \(action.title)", file: file, line: line)
+      return
+    }
+    application.typeKey(.return, modifierFlags: [])
   }
 
   /// Opens 发布检查 from the publish menu; narrow windows show it as a sheet.
