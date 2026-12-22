@@ -537,7 +537,64 @@
     }
   }
 
+  function insertMarkdownSyntax(textarea, kind) {
+    if (!textarea || textarea.readOnly) return;
+    const value = textarea.value;
+    const start = textarea.selectionStart ?? value.length;
+    const end = textarea.selectionEnd ?? value.length;
+    const selected = value.slice(start, end);
+    let replacement = '';
+    let selStart = start;
+    let selEnd = start;
+    if (kind === 'h2') {
+      const prefix = start > 0 && value[start - 1] !== '\n' ? '\n## ' : '## ';
+      const text = selected || '标题';
+      replacement = prefix + text;
+      selStart = start + prefix.length;
+      selEnd = selStart + text.length;
+    } else if (kind === 'bold') {
+      const text = selected || '粗体文字';
+      replacement = '**' + text + '**';
+      selStart = start + 2;
+      selEnd = selStart + text.length;
+    } else if (kind === 'italic') {
+      const text = selected || '斜体文字';
+      replacement = '*' + text + '*';
+      selStart = start + 1;
+      selEnd = selStart + text.length;
+    } else if (kind === 'code') {
+      const text = selected || 'code';
+      replacement = '`' + text + '`';
+      selStart = start + 1;
+      selEnd = selStart + text.length;
+    } else if (kind === 'quote') {
+      const lines = (selected || '引用内容').split('\n').map(l => '> ' + l).join('\n');
+      const prefix = start > 0 && value[start - 1] !== '\n' ? '\n' : '';
+      replacement = prefix + lines;
+      selStart = start + prefix.length + 2;
+      selEnd = start + replacement.length;
+    } else if (kind === 'list') {
+      const lines = (selected || '列表项').split('\n').map(l => '- ' + l).join('\n');
+      const prefix = start > 0 && value[start - 1] !== '\n' ? '\n' : '';
+      replacement = prefix + lines;
+      selStart = start + prefix.length + 2;
+      selEnd = start + replacement.length;
+    } else if (kind === 'link') {
+      const text = selected || '链接文字';
+      replacement = '[' + text + '](https://)';
+      selStart = start + text.length + 3;
+      selEnd = selStart + 8;
+    } else {
+      return;
+    }
+    textarea.value = value.slice(0, start) + replacement + value.slice(end);
+    textarea.focus();
+    textarea.setSelectionRange(selStart, selEnd);
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
   const exportsObj = {
+    insertMarkdownSyntax,
     renderWritingTabs,
     connectComparison,
     renderTaskCenter,

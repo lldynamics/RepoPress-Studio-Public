@@ -21,28 +21,6 @@
     return item;
   }
 
-  function normalizeTags(raw) {
-    if (Array.isArray(raw)) return raw.map(t => String(t || '').trim()).filter(Boolean);
-    if (typeof raw === 'string' && raw.trim()) {
-      return raw.split(/[,，;；\n]+/).map(t => t.trim()).filter(Boolean);
-    }
-    return [];
-  }
-
-  function formatShortDate(iso) {
-    if (!iso) return '';
-    const ts = Date.parse(iso);
-    if (!Number.isFinite(ts)) return '';
-    const d = new Date(ts);
-    const now = new Date();
-    const sameYear = d.getFullYear() === now.getFullYear();
-    const sameDay = sameYear && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
-    const pad = n => String(n).padStart(2, '0');
-    if (sameDay) return pad(d.getHours()) + ':' + pad(d.getMinutes());
-    if (sameYear) return pad(d.getMonth() + 1) + '/' + pad(d.getDate());
-    return d.getFullYear() + '/' + pad(d.getMonth() + 1) + '/' + pad(d.getDate());
-  }
-
   function readFileAsBase64(file, ui) {
     if (file.size > 6 * 1024 * 1024) return Promise.reject(new Error(ui("文件超过 6 MiB。")));
     return new Promise((resolve, reject) => {
@@ -51,62 +29,6 @@
       reader.onerror = () => reject(new Error(ui("无法读取文件。")));
       reader.readAsDataURL(file);
     });
-  }
-
-  function insertMarkdownSyntax(textarea, kind) {
-    if (!textarea || textarea.readOnly) return;
-    const value = textarea.value;
-    const start = textarea.selectionStart ?? value.length;
-    const end = textarea.selectionEnd ?? value.length;
-    const selected = value.slice(start, end);
-    let replacement = '';
-    let selStart = start;
-    let selEnd = start;
-    if (kind === 'h2') {
-      const prefix = start > 0 && value[start - 1] !== '\n' ? '\n## ' : '## ';
-      const text = selected || '标题';
-      replacement = prefix + text;
-      selStart = start + prefix.length;
-      selEnd = selStart + text.length;
-    } else if (kind === 'bold') {
-      const text = selected || '粗体文字';
-      replacement = '**' + text + '**';
-      selStart = start + 2;
-      selEnd = selStart + text.length;
-    } else if (kind === 'italic') {
-      const text = selected || '斜体文字';
-      replacement = '*' + text + '*';
-      selStart = start + 1;
-      selEnd = selStart + text.length;
-    } else if (kind === 'code') {
-      const text = selected || 'code';
-      replacement = '`' + text + '`';
-      selStart = start + 1;
-      selEnd = selStart + text.length;
-    } else if (kind === 'quote') {
-      const lines = (selected || '引用内容').split('\n').map(l => '> ' + l).join('\n');
-      const prefix = start > 0 && value[start - 1] !== '\n' ? '\n' : '';
-      replacement = prefix + lines;
-      selStart = start + prefix.length + 2;
-      selEnd = start + replacement.length;
-    } else if (kind === 'list') {
-      const lines = (selected || '列表项').split('\n').map(l => '- ' + l).join('\n');
-      const prefix = start > 0 && value[start - 1] !== '\n' ? '\n' : '';
-      replacement = prefix + lines;
-      selStart = start + prefix.length + 2;
-      selEnd = start + replacement.length;
-    } else if (kind === 'link') {
-      const text = selected || '链接文字';
-      replacement = '[' + text + '](https://)';
-      selStart = start + text.length + 3;
-      selEnd = selStart + 8;
-    } else {
-      return;
-    }
-    textarea.value = value.slice(0, start) + replacement + value.slice(end);
-    textarea.focus();
-    textarea.setSelectionRange(selStart, selEnd);
-    textarea.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
   function clearFindHighlights(root) {
@@ -749,6 +671,8 @@
   }
 
   function reader(ctx, area) {
+    const { normalizeTags, formatShortDate } = window.RepoPressCore;
+    const { insertMarkdownSyntax } = window.RepoPressUI;
     const isLibrary = area === 'library';
     const isLinuxHost = document.documentElement.dataset.workbenchHost === 'linux';
     ctx.root.classList.add('library-workspace');

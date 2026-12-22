@@ -184,42 +184,7 @@
   }
 
   function recordBodyEdit(inputType, selection) {
-    const history = editHistory;
-    if (!history) return;
-    const previous = history.text;
-    const current = $('body').value;
-    if (current === previous) return;
-    let start = 0;
-    const prefixLimit = Math.min(previous.length, current.length, selection?.[0] ?? Infinity);
-    while (start < prefixLimit && previous.charCodeAt(start) === current.charCodeAt(start)) start++;
-    let oldEnd = previous.length;
-    let newEnd = current.length;
-    while (oldEnd > start && newEnd > start && previous.charCodeAt(oldEnd - 1) === current.charCodeAt(newEnd - 1)) {
-      oldEnd--;
-      newEnd--;
-    }
-    const step = {
-      start, removed: previous.slice(start, oldEnd), added: current.slice(start, newEnd),
-      before: selection || [start, oldEnd, 'none'], after: bodySelection()
-    };
-    const last = history.undo[history.undo.length - 1];
-    const now = performance.now();
-    const typing = inputType === 'insertText' && !step.removed && !step.added.includes('\n');
-    if (typing && history.typedAt && now - history.typedAt < 800 && last &&
-        last.start + last.added.length === start && !last.removed) {
-      last.added += step.added;
-      last.after = step.after;
-    } else {
-      history.undo.push(step);
-    }
-    history.typedAt = typing ? now : 0;
-    history.redo.length = 0;
-    history.text = current;
-    let units = history.undo.reduce((sum, item) => sum + item.added.length + item.removed.length, 0);
-    while (history.undo.length > 100 || (units > 2 * 1024 * 1024 && history.undo.length > 1)) {
-      const dropped = history.undo.shift();
-      units -= dropped.added.length + dropped.removed.length;
-    }
+    Core.recordBodyEdit(editHistory, $('body').value, inputType, selection, bodySelection(), performance.now());
   }
 
   function replayEdit(redo) {
@@ -1022,19 +987,7 @@
   window.addEventListener('resize', dismissWritingContextMenu);
   window.addEventListener('workbench-disconnect', dismissWritingContextMenu);
 
-  function formatShortDraftDate(iso) {
-    if (!iso) return '';
-    const ts = Date.parse(iso);
-    if (!Number.isFinite(ts)) return '';
-    const d = new Date(ts);
-    const now = new Date();
-    const sameYear = d.getFullYear() === now.getFullYear();
-    const sameDay = sameYear && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
-    const pad = n => String(n).padStart(2, '0');
-    if (sameDay) return pad(d.getHours()) + ':' + pad(d.getMinutes());
-    if (sameYear) return pad(d.getMonth() + 1) + '/' + pad(d.getDate());
-    return d.getFullYear() + '/' + pad(d.getMonth() + 1) + '/' + pad(d.getDate());
-  }
+  const formatShortDraftDate = Core.formatShortDate;
 
   let pinKey = '';
   let pins = [], openTabs = [], closedTabs = [];

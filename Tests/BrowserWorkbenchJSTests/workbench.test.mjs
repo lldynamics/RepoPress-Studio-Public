@@ -1645,3 +1645,16 @@ test('Wave 4 Mobile UX & A11y contracts: insert-block sheet, offline cache hooks
   assert.match(mediaJS, /toggle-sidebar'\)\?\.setAttribute\('aria-expanded'/u);
   assert.match(aiJS, /dlg\.setAttribute\('aria-labelledby', titleID\)/u);
 });
+
+test('shared edit history coalesces typing and separates cursor jumps', () => {
+  const history = { text: '', undo: [], redo: [1], typedAt: 0 };
+  Core.recordBodyEdit(history, 'a', 'insertText', [0, 0], [1, 1], 20);
+  Core.recordBodyEdit(history, 'ab', 'insertText', [1, 1], [2, 2], 45);
+  assert.equal(history.undo.length, 1);
+  assert.equal(history.undo[0].added, 'ab');
+  assert.deepEqual(history.redo, []);
+  Core.recordBodyEdit(history, 'cab', 'insertText', [0, 0], [1, 1], 60);
+  assert.equal(history.undo.length, 2);
+  assert.deepEqual(Core.normalizeTags('one， two; three'), ['one', 'two', 'three']);
+  assert.equal(Core.formatShortDate('invalid'), '');
+});
