@@ -2181,6 +2181,16 @@ test('M2: bare-repo Git single/all publish, 3-way conflict resolution, parent .g
   // Edit article + upload image -> single-article frozen publish pushes both to bare remote!
   const list0 = (await api('list', {}, token)).data;
   const firstDoc = (await api('open', { id: list0.drafts[0].id }, token)).data;
+  const reviewedArticle = {id:firstDoc.id,version:firstDoc.version};
+  const secondTab = {'X-RepoPress-Tab':tabKey('tab-beta')};
+  const reportPresence = async (payload, headers) => (await api('writing-review', payload, token, headers)).data;
+  assert.deepEqual((await reportPresence({...reviewedArticle,dirty:true},tabHeader)).peers,[]);
+  const peer = await reportPresence(reviewedArticle,secondTab);
+  assert.equal(peer.peers.length,1);
+  assert.equal(peer.peers[0].dirty,true);
+  assert.equal(peer.changed,false);
+  assert.equal((await reportPresence({...reviewedArticle,version:'old'},tabHeader)).changed,true);
+  assert.equal((await reportPresence({...reviewedArticle,compare:true},tabHeader)).available,false);
   assert.equal(firstDoc.publicationStage, undefined, 'an external Git push is not a workbench receipt');
   assert.deepEqual(list0.reviewFilters, ['attention', 'checkFailed']);
   assert.equal((await api('list', {reviewFilter:'unknown'}, token)).status, 400);
@@ -2280,6 +2290,7 @@ test('M2: bare-repo Git single/all publish, 3-way conflict resolution, parent .g
   await articleStatus('pushed', 'pushed');
   deployedSHA = conf.data.commit;
   assert.deepEqual((await api('site/deployment-check',deploymentID,token)).data,{matches:true});
+  assert.equal((await api('publish/receipt',deploymentID,token)).data.deploymentMatches,true);
   await articleStatus('pushed', 'deployed');
   const newPath = join(repo, 'content/posts/new.md');
   await writeFile(newPath, '---\ntitle: New\ndraft: false\n---\n\nNew content');
@@ -2290,6 +2301,10 @@ test('M2: bare-repo Git single/all publish, 3-way conflict resolution, parent .g
   const pushedText = await readFile(articlePath, 'utf8');
   const edited = (await api('save', { ...withImg, body: 'Changed after push' }, token)).data;
   assert.equal(edited.publicationStage, 'pendingChanges');
+  const deployedDiff = await reportPresence({...reviewedArticle,compare:true},tabHeader);
+  assert.equal(deployedDiff.available,true);
+  assert.equal(deployedDiff.version,edited.version);
+  assert.ok(deployedDiff.lines.some(l=>l.kind==='added' && l.text==='Changed after push'));
   assert.equal(await articleStatus('ready', 'pendingChanges', 'pendingChanges'), 'pendingChanges');
   await writeFile(articlePath, '---\ntitle: First\ndraft: false\n---\n\nA paragraph without a summary.\n');
   assert.equal(await articleStatus('ready', 'pendingChanges', 'checkFailed'), undefined);
@@ -2349,6 +2364,8 @@ test('M2: bare-repo Git single/all publish, 3-way conflict resolution, parent .g
   // Finish merge & publish-all pushes cleanly to bare remote
   const previousRemote = git(bare, ['rev-parse', 'main']).trim();
   const previewAll = await api('site/publish-all', {}, token, tabHeader);
+  assert.deepEqual(previewAll.data.changedFiles.map(f=>f.path),previewAll.data.files);
+  assert.ok(previewAll.data.changedFiles.every(f=>f.status));
   assert.equal(previewAll.status, 200, JSON.stringify(previewAll.data));
   assert.equal(git(bare, ['rev-parse', 'main']).trim(), previousRemote);
   await writeFile(join(repo, 'later.txt'), 'Not reviewed');

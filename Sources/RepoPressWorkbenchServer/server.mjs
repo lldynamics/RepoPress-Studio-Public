@@ -1,4 +1,5 @@
 import { buildServiceWorkerSource, versionShell } from './browser-shell.mjs';
+import { wordGoal, readGoal, verifiedDiff, editPresence } from './writing-review.mjs';
 import { createHash } from 'node:crypto';
 import { readFileSync, statfsSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
@@ -790,24 +791,20 @@ export function createWorkbenchServer({
       }
       case '/api/open': {
         result = currentStore.open(payload.id, { localDraft: Boolean(payload.localDraft && caps.localDrafts), publication });
-        if (db && result?.id) {
-          const rawGoal = db.getState(`wordGoal:${currentStore.siteID}:${result.id}`);
-          const parsedGoal = Number(rawGoal);
-          if (Number.isInteger(parsedGoal) && parsedGoal > 0) result.wordGoal = parsedGoal;
-        }
+        if (db && result?.id) readGoal(db, currentStore, result);
+        break;
+      }
+      case '/api/writing-review': {
+        if (mode === 'source-only' || !git) throw new WorkbenchError(404, 'Review unavailable.');
+        const doc = currentStore.open(payload.id);
+        result = payload.compare === true ? await verifiedDiff(git, currentStore, doc)
+          : editPresence(currentStore, doc, tab, auth, payload);
+        ensureCurrentWorkspace();
         break;
       }
       case '/api/word-goal': {
         if (mode === 'source-only' || !db) throw new WorkbenchError(404, 'This workbench operation is unavailable.');
-        const docID = typeof payload.id === 'string' ? payload.id.trim() : '';
-        if (!docID || docID.length > 500) throw new WorkbenchError(400, 'Specify a valid article ID.');
-        const goal = Math.floor(Number(payload.wordGoal) || 0);
-        if (!Number.isFinite(goal) || goal < 0 || goal > 500_000) {
-          throw new WorkbenchError(400, 'Specify a word goal between 0 and 500000.');
-        }
-        const stateKey = `wordGoal:${currentStore.siteID}:${docID}`;
-        db.setState(stateKey, goal > 0 ? String(goal) : null);
-        result = { ok: true, id: docID, wordGoal: goal };
+        result = wordGoal(payload, db, currentStore);
         break;
       }
       case '/api/search':

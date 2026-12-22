@@ -1,3 +1,4 @@
+import { parsePorcelainPath, changedPaths, receiptSummary } from './writing-review.mjs';
 import { checkRemoteReceipts, recoverAbandonedReceipts, reviewedIndex } from './publication-recovery.mjs';
 import { editorialPreflight, extractMarkdownImages } from './editor-helpers.mjs';
 import { execFile } from 'node:child_process';
@@ -48,15 +49,6 @@ function sanitizeGitErrorDetail(raw) {
     .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s@]+)@/gu, '$1***@')
     .trim()
     .slice(0, 600);
-}
-
-function parsePorcelainPath(rawPath) {
-  let p = String(rawPath || '').replace(/^"|"$/gu, '');
-  const arrowIdx = p.indexOf(' -> ');
-  if (arrowIdx !== -1) {
-    p = p.slice(arrowIdx + 4).replace(/^"|"$/gu, '');
-  }
-  return p;
 }
 
 function writeAtomically(filePath, text) {
@@ -629,7 +621,7 @@ export class GitService {
       const outgoing = url ? await this.outgoingCommits(snapshot.head, snapshot.remoteHead) : [];
       if (!url) warnings.push('仓库未配置 origin 远端，确认后仅会创建本地提交。');
       if (!paths.length && !outgoing.length) warnings.push('没有待提交的文件或待推送的提交。');
-      const changedFiles = [];
+      const changedFiles = scope ? [] : await changedPaths(this, snapshot, indexFile);
       if (scope) {
         const dirty = (await this.runGit(['status', '--porcelain=v1', '-z', '--no-renames', '-uall'])).stdout.split('\0').filter(Boolean);
         const unrelated = dirty.filter(row => !scope.includes(row.slice(3))).length;
@@ -773,17 +765,7 @@ export class GitService {
   }
 
   getReceipt(receiptID) {
-    if (!this.database) return { id: receiptID, phase: 'unknown', status: '' };
-    const row = this.database.db.prepare(
-      'SELECT id, phase, commit_sha, status, error_message FROM publish_receipts WHERE id = ? AND site_id = ?'
-    ).get(receiptID, this.siteConfig.id);
-    if (!row) return { id: receiptID, phase: 'unknown', status: '未找到记录' };
-    return {
-      id: row.id,
-      phase: row.phase,
-      commit: row.commit_sha ? row.commit_sha.slice(0, 8) : '',
-      status: row.error_message ? `${row.status}：${row.error_message}` : row.status
-    };
+    return receiptSummary(this.database, this.siteConfig.id, receiptID);
   }
 
   async checkDeployment(id) {
