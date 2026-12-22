@@ -397,6 +397,7 @@
           heading.textContent = ui("快捷命令");
           cmdSection.append(heading);
         }
+        matchedCommands.sort((a,b)=>preference(b.label)-preference(a.label));
         for (const cmd of matchedCommands) {
           const button = document.createElement('button');
           button.type = 'button';
@@ -411,7 +412,10 @@
             button.append(kbd);
           }
           button.onclick = () => { globalDialog.close(); cmd.run(); };
-          cmdSection.append(button);
+          const row=document.createElement('div');
+          row.className='command-choice';
+          row.append(button,favorite(cmd.label));
+          cmdSection.append(row);
         }
         results.append(cmdSection);
       }
@@ -468,6 +472,7 @@
                 button.textContent = [row.title, row.snippet || row.summary].filter(Boolean).join(' · ');
                 button.onclick = async () => {
                   if (ctx.isBusy() || !ctx.getToken()) return;
+                  rememberQuery(query);
                   globalDialog.close();
                   if (area !== 'writing') { await areas.select(area, { documentID: row.id }); return; }
                   await areas.select('writing', { refresh: false });
@@ -533,44 +538,8 @@
       finally { $('search-sites').disabled = false; }
     };
 
-    function savedQueries() {
-      const key = ctx.getPinKey();
-      try { return JSON.parse(stored(key + '.queries')) || []; } catch { return []; }
-    }
-
-    function renderSavedQueries() {
-      $('saved-queries').replaceChildren(...savedQueries().map(query => {
-        const wrap = document.createElement('span');
-        wrap.className = 'saved-query-chip';
-        const item = document.createElement('button');
-        item.type = 'button';
-        item.className = 'saved-query-run';
-        item.textContent = query;
-        item.onclick = () => { $('global-query').value = query; searchWorkspace(); };
-        const remove = document.createElement('button');
-        remove.type = 'button';
-        remove.className = 'saved-query-remove';
-        remove.textContent = '×';
-        remove.setAttribute('aria-label', ui("移除保存的查询") + ' ' + query);
-        remove.onclick = () => {
-          const key = ctx.getPinKey();
-          if (!key) return;
-          const next = savedQueries().filter(q => q !== query);
-          remember(key + '.queries', JSON.stringify(next));
-          renderSavedQueries();
-        };
-        wrap.append(item, remove);
-        return wrap;
-      }));
-    }
-
-    $('save-query').onclick = () => {
-      const query = $('global-query').value.trim();
-      const key = ctx.getPinKey();
-      if (!key || !query) return;
-      remember(key + '.queries', JSON.stringify(mergeSavedQueries(savedQueries(), query, 16)));
-      renderSavedQueries();
-    };
+    const {renderSavedQueries, rememberQuery, favorite, preference} =
+      window.RepoPressTools.setupQueries(ctx,searchWorkspace,mergeSavedQueries);
 
     function sizeSearchViewport() {
       const viewport = window.visualViewport;

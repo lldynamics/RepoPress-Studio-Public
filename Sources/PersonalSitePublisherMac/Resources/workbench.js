@@ -3048,6 +3048,7 @@
     remember(activeKey,null);
     await list(); await readRecycleBin(); renderControls(); showList();
   });
+  window.RepoPressTools.personalize(environment);
   window.workbenchStudio = window.RepoPressStudio.connect(environment);
   window.RepoPressNotebook = window.RepoPressNotebook.connect(environment);
   window.workbenchAssets = window.RepoPressAssets.connect(environment);

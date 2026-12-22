@@ -241,7 +241,7 @@ final class BrowserWorkbenchServer {
     }
     let scripts = [
       "workbench-core", "workbench-ui", "workbench-transport", "workbench-recovery",
-      "workbench-assets", "workbench-notebook", "workbench-studio",
+      "workbench-assets", "workbench-notebook", "workbench-studio", "workbench-tools",
       "workbench-editor", "workbench-flow", "workbench-publish", "workbench-search", "workbench",
       "workbench-writing", "workbench-areas",
       "workbench-library", "workbench-media", "workbench-site", "workbench-ai", "workbench-diagram",

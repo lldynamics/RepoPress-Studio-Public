@@ -301,58 +301,22 @@
   }
 
   function initSplitters(getElement) {
-    const configs = [
-      {
-        id: 'librarySplitter',
-        storageKey: 'repopress.libraryWidth',
-        cssProp: '--library-width',
-        unit: 'px',
-        min: 200,
-        max: 460,
-        step: 16,
-        bigStep: 40,
-        measure: () => document.querySelector('#workspace > .library')?.getBoundingClientRect().width || 280,
-        compute: (startWidth, delta) => startWidth + delta
-      },
-      {
-        id: 'editorSplitter',
-        storageKey: 'repopress.editorSplit',
-        cssProp: '--editor-split',
-        unit: '%',
-        min: 25,
-        max: 75,
-        step: 2,
-        bigStep: 5,
-        measure: () => document.querySelector('.editor-pages > .source-editor')?.getBoundingClientRect()[innerWidth < 900 ? 'height' : 'width'] || 0,
-        compute: (startWidth, delta) => {
-          const total = document.querySelector('.editor-pages')?.getBoundingClientRect()[innerWidth < 900 ? 'height' : 'width'] || 0;
-          if (!total) return 50;
-          return ((startWidth + delta) / total) * 100;
-        }
-      },
-      {
-        id: 'inspectorSplitter',
-        storageKey: 'repopress.inspectorWidth',
-        cssProp: '--inspector-width',
-        unit: 'px',
-        min: 240,
-        max: 520,
-        step: 16,
-        bigStep: 40,
-        measure: () => getElement('inspector')?.getBoundingClientRect().width || 320,
-        compute: (startWidth, delta) => startWidth - delta
-      }
-    ];
-
+    const configs = window.RepoPressTools.splitters(getElement);
+    const profile = () => innerWidth<651?'phone':innerWidth<1101?'tablet':'desktop';
     for (const cfg of configs) {
       let currentValue = null;
-      try {
-        const saved = parseFloat(localStorage.getItem(cfg.storageKey) || '');
+      let sizeClass=profile();
+      const storageKey=()=>cfg.storageKey+'.'+sizeClass;
+      function restore() {
+        try {
+        const saved = parseFloat(localStorage.getItem(storageKey()) ?? localStorage.getItem(cfg.storageKey) ?? '');
         if (Number.isFinite(saved) && saved >= cfg.min && saved <= cfg.max) {
           currentValue = saved;
           document.documentElement.style.setProperty(cfg.cssProp, saved + cfg.unit);
         }
-      } catch {}
+        } catch {}
+      }
+      restore();
 
       const splitter = getElement(cfg.id);
       if (!splitter) continue;
@@ -365,12 +329,19 @@
         document.documentElement.style.setProperty(cfg.cssProp, clamped + cfg.unit);
         splitter.setAttribute('aria-valuenow', String(Math.round(clamped)));
         if (persist) {
-          try { localStorage.setItem(cfg.storageKey, String(clamped)); } catch {}
+          try { localStorage.setItem(storageKey(), String(clamped)); } catch {}
         }
       };
       const initialVal = currentValue ?? (cfg.unit === '%' ? 50 : Math.round(cfg.measure()));
       splitter.setAttribute('aria-valuenow', String(Math.round(Math.min(cfg.max, Math.max(cfg.min, initialVal)))));
 
+      window.addEventListener('resize',()=>{
+        if (profile()===sizeClass) return;
+        sizeClass=profile();
+        document.documentElement.style.removeProperty(cfg.cssProp);
+        currentValue=null;restore();
+        splitter.setAttribute('aria-valuenow',String(Math.round(currentValue ?? (cfg.unit==='%'?50:cfg.measure()))));
+      });
       splitter.addEventListener('pointerdown', event => {
         if (event.button !== 0) return;
         event.preventDefault();
