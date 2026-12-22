@@ -44,10 +44,12 @@ extension WorkspaceAccessibilityUITests {
 
     let previousSource = try XCTUnwrap(editor.value as? String)
     let inserted = "\n" + String(repeating: "alpha ", count: 1_000)
+    let viewport = window.scrollViews.containing(.textView, identifier: editor.identifier).firstMatch
+    XCTAssertTrue(viewport.waitForExistence(timeout: 5))
+    try focusEditorForPaste(editor, viewport: viewport, window: window)
+    application.typeKey(.downArrow, modifierFlags: [.command])
     let restorePasteboard = try preservePasteboard(with: inserted)
     defer { restorePasteboard() }
-    editor.click()
-    application.typeKey(.downArrow, modifierFlags: [.command])
     application.typeKey("v", modifierFlags: [.command])
     let pasted = XCTNSPredicateExpectation(
       predicate: NSPredicate(format: "value == %@", previousSource + inserted), object: editor)
@@ -259,7 +261,7 @@ extension WorkspaceAccessibilityUITests {
     XCTAssertTrue(editor.waitForExistence(timeout: 5))
     editor.click()
     application.typeKey("a", modifierFlags: [.command])
-    application.typeText("Rehearsal smoke test")
+    pasteLiteral("Rehearsal smoke test")
     XCTAssertEqual(editor.value as? String, "Rehearsal smoke test")
 
     application.buttons["预览文章"].click()
@@ -274,13 +276,18 @@ extension WorkspaceAccessibilityUITests {
     publish.click()
     let confirm = application.buttons["确认本地提交"]
     XCTAssertTrue(confirm.waitForExistence(timeout: 5))
-    application.buttons["取消"].firstMatch.click()
+    let cancel = application.sheets.buttons["取消"].firstMatch
+    XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+    cancel.typeKey(.escape, modifierFlags: [])
+    assertDisappears(confirm, "Cancelling must dismiss the local commit confirmation.")
     XCTAssertTrue(diff.exists)
     XCTAssertFalse(element(identifier: "first-publish-rehearsal-complete").exists)
 
     publish.click()
     XCTAssertTrue(confirm.waitForExistence(timeout: 5))
-    confirm.click()
+    XCTAssertTrue(confirm.isEnabled)
+    confirm.typeKey(.return, modifierFlags: [])
+    assertDisappears(confirm, "The confirmed local commit must close its dialog.")
     XCTAssertTrue(
       element(identifier: "first-publish-rehearsal-complete").waitForExistence(timeout: 15),
       application.windows.firstMatch.debugDescription)
@@ -367,7 +374,8 @@ extension WorkspaceAccessibilityUITests {
     let paletteQueryField = palette.textFields.firstMatch
     XCTAssertTrue(paletteQueryField.waitForExistence(timeout: 5))
     paletteQueryField.click()
-    paletteQueryField.typeText("新建文章")
+    pasteLiteral("新建文章")
+    XCTAssertEqual(paletteQueryField.value as? String, "新建文章")
     let createDraft = palette.descendants(matching: .any)
       .matching(identifier: "workspace-command-palette-result-command:automation:createDraft")
       .firstMatch
@@ -410,7 +418,8 @@ extension WorkspaceAccessibilityUITests {
     let queryField = search.textFields["workspace-command-palette-query"]
     XCTAssertTrue(queryField.waitForExistence(timeout: 5))
     queryField.click()
-    queryField.typeText("客户复盘")
+    pasteLiteral("客户复盘")
+    XCTAssertEqual(queryField.value as? String, "客户复盘")
     let open = search.buttons.matching(
       NSPredicate(format: "identifier BEGINSWITH %@", "workspace-command-palette-result-article:")
     ).firstMatch
@@ -451,7 +460,7 @@ extension WorkspaceAccessibilityUITests {
     XCTAssertTrue(editor.waitForExistence(timeout: 10))
     editor.click()
     application.typeKey(.downArrow, modifierFlags: [.command])
-    application.typeText("\nPaletteBodyOnlyMatch")
+    pasteLiteral("\nPaletteBodyOnlyMatch")
 
     application.typeKey("f", modifierFlags: [.option, .command])
     let palette = element(identifier: "workspace-command-palette")
@@ -459,7 +468,7 @@ extension WorkspaceAccessibilityUITests {
     let query = palette.textFields["workspace-command-palette-query"]
     XCTAssertTrue(query.waitForExistence(timeout: 5))
     query.click()
-    query.typeText("PaletteBodyOnlyMatch")
+    pasteLiteral("PaletteBodyOnlyMatch")
     let bodyHit = palette.buttons.matching(
       NSPredicate(
         format: "identifier BEGINSWITH %@ AND identifier CONTAINS %@",
@@ -761,10 +770,16 @@ extension WorkspaceAccessibilityUITests {
     liveScreenshot.lifetime = .keepAlways
     add(liveScreenshot)
 
-    // Reuse the isolated preferences without a launch-argument override.
+    // Quit normally so the isolated defaults are flushed before relaunch.
+    application.typeKey("q", modifierFlags: [.command])
+    XCTAssertTrue(application.wait(for: .notRunning, timeout: 10))
     launchApplication(surface: "writing", screenshotContentSize: CGSize(width: 900, height: 620))
     let restoredTitle = element(identifier: "markdown-article-title")
     XCTAssertTrue(restoredTitle.waitForExistence(timeout: 10))
+    let restoredScale = XCTNSPredicateExpectation(
+      predicate: NSPredicate { _, _ in restoredTitle.frame.height > originalTitleHeight + 1 },
+      object: restoredTitle)
+    XCTAssertEqual(XCTWaiter.wait(for: [restoredScale], timeout: 10), .completed)
     XCTAssertGreaterThan(restoredTitle.frame.height, originalTitleHeight + 1)
     showSettingsWindow()
     let restoredSettings = currentSettingsWindow()
@@ -779,7 +794,7 @@ extension WorkspaceAccessibilityUITests {
     add(settingsScreenshot)
   }
 
-  private func preservePasteboard(with value: String) throws -> () -> Void {
+  func preservePasteboard(with value: String) throws -> () -> Void {
     let pasteboard = NSPasteboard.general
     let originalItems = (pasteboard.pasteboardItems ?? []).map { item in
       item.types.compactMap { type in
@@ -1122,11 +1137,11 @@ extension WorkspaceAccessibilityUITests {
     )
     XCTAssertEqual(publishDates.count, 1, "The article publication date must have one date picker.")
     let commonMetadata = [
-      inspector.textFields["文章摘要"],
-      inspector.textFields["标签"],
-      inspector.textFields["分类"],
-      publishDates.firstMatch,
       element(identifier: "article-state-picker"),
+      inspector.textFields["分类"],
+      inspector.textFields["标签"],
+      inspector.textFields["文章摘要"],
+      publishDates.firstMatch,
     ]
     for field in commonMetadata {
       XCTAssertTrue(field.waitForExistence(timeout: 5))
@@ -1135,7 +1150,7 @@ extension WorkspaceAccessibilityUITests {
     for (previous, next) in zip(commonMetadata, commonMetadata.dropFirst()) {
       XCTAssertLessThan(
         previous.frame.minY, next.frame.minY,
-        "Common metadata must appear in summary, tags, categories, date, state order."
+        "Common metadata must appear in state, categories, tags, summary, date order."
       )
     }
     let advanced = element(identifier: "article-metadata-advanced")
@@ -1161,7 +1176,7 @@ extension WorkspaceAccessibilityUITests {
     slugInputHierarchy.name = "Slug hierarchy before replacement input"
     slugInputHierarchy.lifetime = .keepAlways
     add(slugInputHierarchy)
-    application.typeText(editedSlug)
+    pasteLiteral(editedSlug)
     let slugEditAppeared = XCTNSPredicateExpectation(
       predicate: NSPredicate(format: "value == %@", editedSlug), object: slug
     )
@@ -1309,12 +1324,17 @@ extension WorkspaceAccessibilityUITests {
   }
 
   func testWritingInspectorYieldsToTypingAndNarrowingBeforeArticleList() throws {
-    launchApplication(surface: "writing", screenshotContentSize: CGSize(width: 1440, height: 820))
+    // Use the same writing workspace as the narrow-window case below.
+    // The "writing" screenshot preset forces a compact inspector override.
+    launchApplication(
+      surface: "seo-social-preview", screenshotContentSize: CGSize(width: 1440, height: 820))
     let window = application.windows.firstMatch
     // The trailing title-bar area can contain the publish action.
     activateWindow(window)
     let inspector = element(identifier: "workspace-inspector")
     let editor = element(identifier: "markdown-document-editor")
+    XCTAssertEqual(window.frame.width, 1440, accuracy: 2)
+    XCTAssertTrue(element(identifier: "writing-draft-list").waitForExistence(timeout: 10))
     XCTAssertTrue(inspector.waitForExistence(timeout: 10))
     let wideScreenshot = XCTAttachment(screenshot: window.screenshot())
     wideScreenshot.name = "writing-layout-1440"
@@ -1322,10 +1342,10 @@ extension WorkspaceAccessibilityUITests {
     add(wideScreenshot)
     let originalEditorWidth = editor.frame.width
     editor.click()
-    editor.typeText("layout check")
+    editor.typeText("1234567890")
     assertIdentifierDisappears("workspace-inspector")
     XCTAssertTrue(
-      (editor.value as? String)?.contains("layout check") == true,
+      (editor.value as? String)?.contains("1234567890") == true,
       "Collapsing the Inspector during typing must preserve the complete entered text."
     )
     XCTAssertTrue(element(identifier: "writing-draft-list").exists)
@@ -1333,10 +1353,20 @@ extension WorkspaceAccessibilityUITests {
 
     element(identifier: "workspace-inspector-toggle").click()
     XCTAssertTrue(inspector.waitForExistence(timeout: 10))
-    let sizeChange = 1180 - window.frame.width
-    let corner = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1))
-      .withOffset(CGVector(dx: -2, dy: -2))
-    corner.press(forDuration: 0.1, thenDragTo: corner.withOffset(CGVector(dx: sizeChange, dy: 0)))
+    // Anchor the drag to a visible toolbar control. The window's center
+    // can be covered even when its top edge and resize handle are clear.
+    let toggle = element(identifier: "workspace-inspector-toggle")
+    let anchor = toggle.coordinate(withNormalizedOffset: .zero)
+    let source = anchor.screenPoint
+    let edge = anchor.withOffset(
+      CGVector(dx: window.frame.maxX - 1 - source.x, dy: window.frame.minY + 90 - source.y))
+    edge.hover()
+    edge.click(
+      forDuration: 0.25,
+      thenDragTo: edge.withOffset(CGVector(dx: 1180 - window.frame.width, dy: 0)))
+    let resized = XCTNSPredicateExpectation(
+      predicate: NSPredicate { _, _ in abs(window.frame.width - 1180) <= 2 }, object: window)
+    XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 5), .completed)
     XCTAssertEqual(window.frame.width, 1180, accuracy: 2)
     assertIdentifierDisappears("workspace-inspector")
     XCTAssertTrue(element(identifier: "writing-draft-list").exists)
@@ -1380,7 +1410,8 @@ extension WorkspaceAccessibilityUITests {
     moreActions.click()
     let appearanceButton = element(identifier: "markdown-editor-settings")
     XCTAssertTrue(appearanceButton.waitForExistence(timeout: 3))
-    appearanceButton.click()
+    let popup = application.menus.containing(.menuItem, identifier: "markdown-editor-settings")
+    activateOpenMenuItem(appearanceButton, in: popup.firstMatch)
 
     assertIdentifierExists("editor-settings")
     assertUniqueIdentifier("editor-font-size")
@@ -1444,6 +1475,44 @@ extension WorkspaceAccessibilityUITests {
     )
   }
 
+  private func focusEditorForPaste(
+    _ editor: XCUIElement, viewport: XCUIElement, window: XCUIElement
+  ) throws {
+    application.activate()
+    let visibleEditor = editor.frame.intersection(viewport.frame)
+      .intersection(window.frame).insetBy(dx: 20, dy: 20)
+    XCTAssertFalse(visibleEditor.isEmpty)
+    // A text view can extend far outside its clip view. Click inside the
+    // visible text column and confirm that the test bundle owns the keyboard.
+    let origin = window.coordinate(withNormalizedOffset: .zero)
+    let screenOrigin = origin.screenPoint
+    origin.withOffset(
+      CGVector(
+        dx: visibleEditor.minX + visibleEditor.width * 0.25 - screenOrigin.x,
+        dy: visibleEditor.midY - screenOrigin.y)
+    ).click()
+    let expectedAppID = try XCTUnwrap(Bundle(url: try runtimeAppURL())?.bundleIdentifier)
+    let foreground = XCTNSPredicateExpectation(
+      predicate: NSPredicate { _, _ in
+        NSWorkspace.shared.frontmostApplication?.bundleIdentifier == expectedAppID
+      }, object: application)
+    let foregroundResult = XCTWaiter.wait(for: [foreground], timeout: 5)
+    let focusEvidence = XCTAttachment(
+      string: """
+        Expected app: \(expectedAppID)
+        Frontmost app: \(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil")
+        XCTest app state: \(application.state.rawValue)
+        Window: \(window.frame)
+        Editor: \(editor.frame)
+        Scroll viewport: \(viewport.frame)
+        Visible input rectangle: \(visibleEditor)
+        """)
+    focusEvidence.name = "Editor input focus and geometry"
+    focusEvidence.lifetime = .keepAlways
+    add(focusEvidence)
+    XCTAssertEqual(foregroundResult, .completed, "The test app must receive the paste keystrokes.")
+  }
+
   func testSavedLongArticleReopensAndAcceptsFirstWheelScroll() throws {
     let repositoryRoot = knowledgeLibraryRootURL.appendingPathComponent(
       "long-article-zola", isDirectory: true)
@@ -1467,61 +1536,15 @@ extension WorkspaceAccessibilityUITests {
       ([marker] + (1...1_600).map { "Paragraph \($0): saved long article scroll fixture." }
       + ["End-\(marker)"]).joined(separator: "\n\n")
 
-    // Preserve the clipboard and restore it only while this test still owns
-    // it. Pasting uses the actual editor and persistence path without typing
-    // thousands of synthetic keystrokes or reseeding the launch fixture.
-    let pasteboard = NSPasteboard.general
-    let originalItems = (pasteboard.pasteboardItems ?? []).map { item in
-      item.types.compactMap { type in item.data(forType: type).map { (type, $0) } }
-    }
-    pasteboard.clearContents()
-    XCTAssertTrue(pasteboard.setString(longBody, forType: .string))
-    let fixtureChangeCount = pasteboard.changeCount
-    defer {
-      if pasteboard.changeCount == fixtureChangeCount {
-        pasteboard.clearContents()
-        let restored = originalItems.map { values in
-          let item = NSPasteboardItem()
-          for (type, data) in values { item.setData(data, forType: type) }
-          return item
-        }
-        if !restored.isEmpty { pasteboard.writeObjects(restored) }
-      }
-    }
-    application.activate()
     let editorScroll = application.scrollViews.containing(
       .textView, identifier: "markdown-document-editor"
     ).firstMatch
     XCTAssertTrue(editorScroll.waitForExistence(timeout: 5))
-    let window = application.windows.firstMatch
-    let visibleEditor = editor.frame.intersection(editorScroll.frame)
-      .intersection(window.frame).insetBy(dx: 20, dy: 20)
-    XCTAssertFalse(visibleEditor.isEmpty)
-    let origin = window.coordinate(withNormalizedOffset: .zero)
-    let screenOrigin = origin.screenPoint
-    origin.withOffset(
-      CGVector(dx: visibleEditor.midX - screenOrigin.x, dy: visibleEditor.midY - screenOrigin.y)
-    ).click()
-    let expectedAppID = try XCTUnwrap(Bundle(url: try runtimeAppURL())?.bundleIdentifier)
-    let foreground = XCTNSPredicateExpectation(
-      predicate: NSPredicate { _, _ in
-        NSWorkspace.shared.frontmostApplication?.bundleIdentifier == expectedAppID
-      }, object: application)
-    let foregroundResult = XCTWaiter.wait(for: [foreground], timeout: 5)
-    let focusEvidence = XCTAttachment(
-      string: """
-        Expected app: \(expectedAppID)
-        Frontmost app: \(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil")
-        XCTest app state: \(application.state.rawValue)
-        Window: \(window.frame)
-        Editor: \(editor.frame)
-        Scroll viewport: \(editorScroll.frame)
-        Visible input rectangle: \(visibleEditor)
-        """)
-    focusEvidence.name = "Long article input focus and geometry"
-    focusEvidence.lifetime = .keepAlways
-    add(focusEvidence)
-    XCTAssertEqual(foregroundResult, .completed, "The test app must receive the paste keystrokes.")
+    try focusEditorForPaste(editor, viewport: editorScroll, window: application.windows.firstMatch)
+    let restorePasteboard = try preservePasteboard(with: longBody)
+    defer { restorePasteboard() }
+    let pasteboard = NSPasteboard.general
+    let fixtureChangeCount = pasteboard.changeCount
     application.typeKey("a", modifierFlags: [.command])
     application.typeKey("v", modifierFlags: [.command])
     let pasted = XCTNSPredicateExpectation(
@@ -1588,7 +1611,7 @@ extension WorkspaceAccessibilityUITests {
     before.name = "Saved long article immediately after relaunch"
     before.lifetime = .keepAlways
     add(before)
-    scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+    scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.75))
       .scroll(byDeltaX: 0, deltaY: -320)
     let moved = XCTNSPredicateExpectation(
       predicate: NSPredicate { _, _ in

@@ -339,6 +339,8 @@ final class MarkdownImageConversionSynchronizationTests: XCTestCase {
     XCTAssertFalse(textView.string.contains("/封面.jpg"))
     XCTAssertFalse(buffer.bodyMarkdown.contains("/封面.jpg"))
     XCTAssertTrue(textView.string.contains("封面.webp"))
+    // The mounted editor can finish updating before the queued snapshot is on disk.
+    await fixture.store.waitForPendingSave()
     let reloaded = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: fixture.persistenceURL),
       safeMode: true, keychainTokenStore: .inMemoryAI(),
@@ -378,6 +380,7 @@ final class MarkdownImageConversionSynchronizationTests: XCTestCase {
     XCTAssertFalse(textView.string.contains("cover:"))
     XCTAssertTrue(textView.string.contains("/插图.webp"))
     XCTAssertFalse(textView.string.contains("/插图.jpg"))
+    await fixture.store.waitForPendingSave()
     let reloaded = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: fixture.persistenceURL),
       safeMode: true, keychainTokenStore: .inMemoryAI(),

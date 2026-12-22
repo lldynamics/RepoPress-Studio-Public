@@ -9,6 +9,18 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
   var knowledgeLibraryRootURL: URL!
   var screenshotRuntimeRootURL: URL!
 
+  // XCUI types physical keys. Compose fixture strings through the actual paste
+  // command so an IME cannot leave marked text or rewrite path punctuation.
+  func pasteLiteral(_ value: String, file: StaticString = #filePath, line: UInt = #line) {
+    do {
+      let restore = try preservePasteboard(with: value)
+      defer { restore() }
+      application.typeKey("v", modifierFlags: [.command])
+    } catch {
+      XCTFail("Could not paste the fixture: \(error)", file: file, line: line)
+    }
+  }
+
   override func setUpWithError() throws {
     continueAfterFailure = false
 
@@ -28,6 +40,12 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
       .appendingPathComponent("runtime", isDirectory: true)
     try FileManager.default.createDirectory(
       at: screenshotRuntimeRootURL.appendingPathComponent("tmp", isDirectory: true),
+      withIntermediateDirectories: true
+    )
+    // CFFIXED_USER_HOME starts empty. Give preferences a writable home across
+    // application relaunches within this test, including live text scaling.
+    try FileManager.default.createDirectory(
+      at: screenshotRuntimeRootURL.appendingPathComponent("Library/Preferences", isDirectory: true),
       withIntermediateDirectories: true
     )
   }
@@ -465,7 +483,9 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
     XCTAssertEqual(XCTWaiter.wait(for: [readyOrSetup], timeout: 20), .completed)
     if setup.exists {
       assertUniqueIdentifier("workbench-data-root-use-recommended")
-      element(identifier: "workbench-data-root-use-recommended").click()
+      let recommended = element(identifier: "workbench-data-root-use-recommended")
+      XCTAssertTrue(recommended.isEnabled)
+      recommended.typeKey(.return, modifierFlags: [])
     }
     XCTAssertTrue(sidebar.waitForExistence(timeout: 20), application.debugDescription)
   }
@@ -515,7 +535,7 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
     XCTAssertTrue(locationField.waitForExistence(timeout: 5))
     locationField.click()
     application.typeKey("a", modifierFlags: [.command])
-    locationField.typeText(repositoryRoot.path)
+    pasteLiteral(repositoryRoot.path)
     XCTAssertEqual(locationField.value as? String, repositoryRoot.path)
     application.typeKey(.return, modifierFlags: [])
 
@@ -569,7 +589,11 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
       apply.waitForExistence(timeout: 10),
       "The confirmation surface must contain one scoped apply button."
     )
-    apply.click()
+    XCTAssertTrue(apply.isEnabled)
+    // The nested system confirmation sheet can move when the picker closes.
+    // Invoke its default action only after verifying the scoped button.
+    apply.typeKey(.return, modifierFlags: [])
+    assertDisappears(apply)
   }
 
   func makeFirstRunRepository(withArticle: Bool) throws -> URL {
@@ -819,27 +843,48 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
     clickScrollableControl(control, in: element(identifier: "publish-drawer-scroll-content"))
   }
 
-  func clickScrollableControl(
-    _ control: XCUIElement, in scrollView: XCUIElement, disclosureLeadingInset: CGFloat = 8
-  ) {
+  func revealScrollableControl(_ control: XCUIElement, in scrollView: XCUIElement) {
     application.activate()
     XCTAssertTrue(scrollView.waitForExistence(timeout: 5))
     XCTAssertFalse(control.frame.isEmpty)
     let window = application.windows.firstMatch
-    let viewport = window.frame.intersection(scrollView.frame).insetBy(dx: 8, dy: 8)
-    for _ in 0..<16 {
-      let center = CGPoint(x: control.frame.midX, y: control.frame.midY)
-      if viewport.contains(center) { break }
-      let direction: CGFloat = center.y > viewport.maxY ? -250 : 250
-      scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        .scroll(byDeltaX: 0, deltaY: direction)
+    func viewport() -> CGRect {
+      window.frame.intersection(scrollView.frame).insetBy(dx: 8, dy: 8)
     }
-    XCTAssertTrue(viewport.contains(CGPoint(x: control.frame.midX, y: control.frame.midY)))
+    var stalled = 0
+    var polarity: CGFloat = 1
+    for _ in 0..<16 {
+      let visible = viewport()
+      let center = CGPoint(x: control.frame.midX, y: control.frame.midY)
+      if visible.contains(center) { break }
+      // Nested lists can consume the wheel at the center of a sheet. Use
+      // its margin when stuck and verify the direction from real movement.
+      let distance = center.y - visible.midY
+      let step = min(250, abs(distance))
+      let location = stalled == 0
+        ? CGVector(dx: 0.5, dy: 0.5)
+        : CGVector(dx: stalled.isMultiple(of: 2) ? 0.15 : 0.97, dy: 0.75)
+      scrollView.coordinate(withNormalizedOffset: location)
+        .scroll(byDeltaX: 0, deltaY: (distance > 0 ? -step : step) * polarity)
+      let movement = control.frame.midY - center.y
+      stalled = abs(movement) < 1 ? stalled + 1 : 0
+      if movement * distance > 0 { polarity *= -1 }
+    }
+    XCTAssertTrue(
+      viewport().contains(CGPoint(x: control.frame.midX, y: control.frame.midY)),
+      "Control \(control.identifier) at \(control.frame) outside \(viewport())")
+  }
+
+  func clickScrollableControl(
+    _ control: XCUIElement, in scrollView: XCUIElement, disclosureLeadingInset: CGFloat = 8
+  ) {
+    revealScrollableControl(control, in: scrollView)
+    let window = application.windows.firstMatch
     // Native DisclosureGroup labels can extend beyond the chevron hit target.
     // Click the chevron while retaining the visible-viewport requirement.
+    let leftAligned = control.elementType == .disclosureTriangle || control.elementType == .checkBox
     let point = CGPoint(
-      x: control.elementType == .disclosureTriangle
-        ? control.frame.minX + min(disclosureLeadingInset, control.frame.width / 2)
+      x: leftAligned ? control.frame.minX + min(disclosureLeadingInset, control.frame.width / 2)
         : control.frame.midX,
       y: control.frame.midY)
     let origin = window.coordinate(withNormalizedOffset: .zero)
@@ -1002,10 +1047,16 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
   }
 
   func repositoryScrollContainer(in window: XCUIElement) -> XCUIElement {
-    let repositoryScroll = window.descendants(matching: .scrollView)
-      .matching(identifier: "repository-workspace")
-      .firstMatch
-    return repositoryScroll.exists ? repositoryScroll : window
+    // History replaces the overview and wraps its own scroll view. Scrolling
+    // the window center can hit a nested list or an unrelated column.
+    for identifier in ["repository-section-release-history", "repository-workspace"] {
+      let section = window.descendants(matching: .any).matching(identifier: identifier).firstMatch
+      guard section.exists else { continue }
+      if section.elementType == .scrollView { return section }
+      let viewport = section.scrollViews.firstMatch
+      return viewport.exists ? viewport : section
+    }
+    return window
   }
 
   func scrollToReveal(
@@ -1057,12 +1108,13 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
     // while it is remounted, so make only one bounded return pass if that
     // direction did not expose it.
     for direction in [initialDirection, -initialDirection] {
-      for _ in 0..<maxSteps {
+      for step in 0..<maxSteps {
         if let visible = visibleCandidate() { return visible }
         let delta = scrollDeltaTowardCandidate() ?? direction * 220
         guard delta * direction > 0 else { break }
         application.activate()
-        scrollContainer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let location = CGVector(dx: step.isMultiple(of: 2) ? 0.15 : 0.97, dy: 0.75)
+        scrollContainer.coordinate(withNormalizedOffset: location)
           .scroll(byDeltaX: 0, deltaY: delta)
       }
     }

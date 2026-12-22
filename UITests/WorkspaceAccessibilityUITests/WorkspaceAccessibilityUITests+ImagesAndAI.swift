@@ -110,7 +110,7 @@ extension WorkspaceAccessibilityUITests {
     let scan = settings.buttons
       .matching(identifier: "repository-draft-discovery-scan-now").firstMatch
     XCTAssertTrue(scan.isEnabled)
-    scan.click()
+    clickScrollableControl(scan, in: settings.scrollViews["default-rule-settings"])
     // Startup discovery may have imported the fixture before this manual scan.
     let discoveryFinished = settings.staticTexts.matching(
       NSPredicate(
@@ -123,7 +123,7 @@ extension WorkspaceAccessibilityUITests {
     let search = element(identifier: "writing-draft-search")
     XCTAssertTrue(search.waitForExistence(timeout: 10))
     search.click()
-    search.typeText("Image batch fixture")
+    pasteLiteral("Image batch fixture")
     let article = writingDraftRow(title: "Image batch fixture", in: application.windows.firstMatch)
     XCTAssertTrue(article.waitForExistence(timeout: 30))
     article.click()
@@ -148,7 +148,7 @@ extension WorkspaceAccessibilityUITests {
         processMenu.click()
         let fillMetadata = processMenu.menuItems["补全 alt/caption"].firstMatch
         if fillMetadata.waitForExistence(timeout: 2) {
-          fillMetadata.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+          activateOpenMenuItem(fillMetadata, in: processMenu)
         }
         if element(identifier: "image-batch-preview").waitForExistence(timeout: 3) {
           break
@@ -704,7 +704,14 @@ extension WorkspaceAccessibilityUITests {
     let input = element(identifier: "ai-assistant-input")
     XCTAssertTrue(input.waitForExistence(timeout: 10))
     input.click()
-    input.typeText("offline accessibility check")
+    if NSTextInputContext.current?.selectedKeyboardInputSource?.hasPrefix("com.apple.keylayout.")
+      == true
+    {
+      input.typeText("offline accessibility check")
+    } else {
+      pasteLiteral("offline accessibility check")
+    }
+    XCTAssertEqual(input.value as? String, "offline accessibility check")
     XCTAssertFalse(
       sendButton.isEnabled,
       "The screenshot fixture has no API Key; drafting text must not make Send actionable."

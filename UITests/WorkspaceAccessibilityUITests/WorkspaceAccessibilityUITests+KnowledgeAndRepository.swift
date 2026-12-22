@@ -62,7 +62,7 @@ extension WorkspaceAccessibilityUITests {
       XCTAssertTrue(field.waitForExistence(timeout: 10))
       XCTAssertTrue((field.value as? String)?.contains(oldValue) == true)
       clickScrollableControl(field, in: inspector)
-      application.typeText(addition)
+      pasteLiteral(addition)
       application.typeKey(.return, modifierFlags: [])
       XCTAssertTrue((field.value as? String)?.contains(addition) == true)
     }
@@ -117,7 +117,7 @@ extension WorkspaceAccessibilityUITests {
     editor.click()
     application.typeKey(.downArrow, modifierFlags: [.command])
     application.typeKey(.return, modifierFlags: [])
-    application.typeText(marker)
+    pasteLiteral(marker)
     application.typeKey("s", modifierFlags: [.command])
     let failedSave = XCTNSPredicateExpectation(
       predicate: NSPredicate(format: "value CONTAINS %@", "保存失败"),
@@ -849,15 +849,17 @@ extension WorkspaceAccessibilityUITests {
     }
     XCTAssertEqual(String(describing: scopedFiles.value ?? ""), "1")
     XCTAssertTrue(fileReview.waitForExistence(timeout: 10))
+    // The paths live in a LazyVStack. Reveal its non-lazy search field first
+    // so that the disclosure rows can enter the accessibility hierarchy.
+    revealScrollableControl(element(identifier: "publish-worktree-file-search"), in: filesViewport)
     let articlePath = fileReview.descendants(matching: .any).matching(
       NSPredicate(
         format: "label CONTAINS %@ OR value CONTAINS %@",
         "repopress-studio-publishing-flow", "repopress-studio-publishing-flow")
     ).firstMatch
     XCTAssertNotNil(
-      scrollToReveal(
-        [articlePath], in: scopedConfirmation.descendants(matching: .scrollView).firstMatch,
-        window: window, maxSteps: 8), fileReview.debugDescription)
+      scrollToReveal([articlePath], in: filesViewport, window: window, maxSteps: 8),
+      fileReview.debugDescription)
     attachWindowScreenshot(named: "publish-this-confirmation-no-publish")
     let cancel = scopedConfirmation.buttons["取消"]
     XCTAssertTrue(cancel.waitForExistence(timeout: 5))
@@ -884,6 +886,7 @@ extension WorkspaceAccessibilityUITests {
         XCTAssertFalse(element(identifier: "publish-worktree-confirm").isEnabled)
         clickScrollableControl(
           history, in: allConfirmation.descendants(matching: .scrollView).firstMatch)
+        XCTAssertEqual(String(describing: history.value ?? ""), "1")
       }
       XCTAssertTrue(element(identifier: "publish-worktree-confirm").isEnabled)
       attachWindowScreenshot(named: "publish-all-confirmation-no-publish")
@@ -999,7 +1002,10 @@ extension WorkspaceAccessibilityUITests {
       assertUniqueIdentifier("publish-outcome-tracking-progress")
     }
     attachWindowScreenshot(named: "\(name)-outcome")
-    element(identifier: "publish-outcome-done").click()
+    let done = element(identifier: "publish-outcome-done")
+    XCTAssertTrue(done.waitForExistence(timeout: 5))
+    XCTAssertTrue(done.isEnabled)
+    done.typeKey(.return, modifierFlags: [])
     assertIdentifierDisappears("publish-outcome")
     let head = try acceptanceGit(["rev-parse", "HEAD"], at: root)
     if name == "publish-this" {
@@ -1045,7 +1051,7 @@ extension WorkspaceAccessibilityUITests {
     let window = application.windows.firstMatch
     let scrollContainer = repositoryScrollContainer(in: window)
     let commitPrefix = String(commitSHA.prefix(8))
-    for _ in 0..<32 {
+    for step in 0..<32 {
       let records = application.descendants(matching: .any).matching(
         NSPredicate(
           format: "identifier MATCHES %@",
@@ -1084,7 +1090,7 @@ extension WorkspaceAccessibilityUITests {
             progressFrame.maxY > viewport.maxY
             ? -(progressFrame.maxY - viewport.maxY + 24)
             : viewport.minY - progressFrame.minY + 24
-          scrollContainer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+          scrollContainer.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5))
             .scroll(byDeltaX: 0, deltaY: delta)
         }
         XCTAssertTrue(viewport.contains(status.frame.union(message.frame)))
@@ -1092,7 +1098,8 @@ extension WorkspaceAccessibilityUITests {
         return true
       }
       application.activate()
-      scrollContainer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+      let location = CGVector(dx: step.isMultiple(of: 2) ? 0.97 : 0.15, dy: 0.75)
+      scrollContainer.coordinate(withNormalizedOffset: location)
         .scroll(byDeltaX: 0, deltaY: -280)
     }
     return false
