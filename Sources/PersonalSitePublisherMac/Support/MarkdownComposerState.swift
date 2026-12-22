@@ -242,6 +242,7 @@ enum MarkdownWritingContextPanel: String, CaseIterable, Identifiable {
 }
 
 struct MarkdownComposerPresentationState {
+  var showsDuplicateTitleActions = true
   var isShortcutHelpPresented = false
   var activeWritingContextPanel: MarkdownWritingContextPanel?
   var isInternalLinkPickerPresented = false

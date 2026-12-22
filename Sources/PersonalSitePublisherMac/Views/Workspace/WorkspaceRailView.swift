@@ -9,6 +9,7 @@ struct WorkspacePrimaryNavigationRail: View {
   static let width = WorkbenchLayoutMode.primaryNavigationRailWidth
   static let primarySections = WorkspaceNavigationRouteDescriptor.primarySections
 
+  @AppStorage("workspace.pinnedModule") private var pinned = ""
   @WorkspaceModuleVisibilityStorage private var moduleVisibility
   @Environment(\.workbenchAccentColor) private var workbenchAccentColor
   @Environment(\.colorScheme) private var colorScheme
@@ -49,8 +50,18 @@ struct WorkspacePrimaryNavigationRail: View {
 
   var body: some View {
     VStack(spacing: WorkbenchSpacing.tight) {
-      ForEach(moduleVisibility.primarySections) { section in
+      let sections = moduleVisibility.primarySections
+      let ordered =
+        sections.filter { $0.rawValue == pinned } + sections.filter { $0.rawValue != pinned }
+      ForEach(ordered) { section in
         sectionButton(section)
+          .contextMenu {
+            if pinned == section.rawValue {
+              Button("取消置顶") { pinned = "" }
+            } else {
+              Button("置顶工作区") { pinned = section.rawValue }
+            }
+          }
       }
 
       Spacer(minLength: WorkbenchSpacing.control)

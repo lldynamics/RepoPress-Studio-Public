@@ -83,27 +83,22 @@ extension MacMarkdownComposerView {
       .controlSize(.small)
       .help("保留正文标题，并关闭此站点的重复标题提示。")
       .accessibilityIdentifier("markdown-keep-duplicate-body-title")
-      ViewThatFits(in: .horizontal) {
-        HStack(spacing: WorkbenchSpacing.control) {
-          noticeLabel
-          removeButton
-          keepButton
-        }
-        .fixedSize(horizontal: true, vertical: false)
-        VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
-          noticeLabel
+      DisclosureGroup(isExpanded: $presentationState.showsDuplicateTitleActions) {
+        ViewThatFits(in: .horizontal) {
           HStack(spacing: WorkbenchSpacing.control) {
             removeButton
             keepButton
           }
+          .fixedSize(horizontal: true, vertical: false)
+          VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+            removeButton
+            keepButton
+          }
         }
-        .fixedSize(horizontal: true, vertical: false)
-        VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
-          noticeLabel
-          removeButton
-          keepButton
-        }
+      } label: {
+        noticeLabel
       }
+      .onChange(of: requestedDraftID) { presentationState.showsDuplicateTitleActions = true }
       .font(.workbenchMetadata)
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(.horizontal, WorkbenchSpacing.content)

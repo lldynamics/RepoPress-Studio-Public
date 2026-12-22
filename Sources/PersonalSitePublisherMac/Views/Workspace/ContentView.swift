@@ -22,6 +22,13 @@ struct ContentView: View {
   private var rssBackgroundRefreshIntervalMinutes =
     RSSReaderUserPreferences.defaultBackgroundRefreshIntervalMinutes
   @AppStorage("didCompleteFirstRunSetup") private var didCompleteFirstRunSetup = false
+  @AppStorage("writing.preferredLayout") private var preferredLayout = "standard"
+  @AppStorage("writing.compactFormatting") private var compactFormatting = false
+  @AppStorage("writing.showSummary") private var showSummary = false
+  @AppStorage("writing.showCover") private var showCover = false
+  @AppStorage("writing.toolbarLabels") private var toolbarLabels = false
+  @State private var floatingAssistant = false
+  @State private var selectedLayout = "standard"
   @State var isFocusMode = false
   @State private var isSidebarPresented = true
   @State private var revealsSidebarInCompactWorkspace = false
@@ -218,6 +225,28 @@ struct ContentView: View {
         externalBrowserPreviewCoordinator.cancelPendingOpen(ifDraftIsNoLongerCurrent: draftID)
       }
       .background(MainWindowInitialSizeBridge())
+      .background {
+        if floatingAssistant {
+          WritingAssistantPanel(
+            presented: $floatingAssistant,
+            content: AIChatContextInspectorView(
+              store: store, selectedDraftID: windowSession.selectedDraftID,
+              usesWindowDraftSelection: true, surfaceState: $aiChatInspectorSurfaceState,
+              operationSession: aiChatInspectorOperationSession
+            )
+            .environment(\.workspaceWindowSession, windowSession)
+            .environment(\.settingsWorkspaceCommandAction, settingsWorkspaceCommandAction)
+            .environmentObject(sceneCommandRouter)
+            .workbenchTypography()
+          )
+        }
+      }
+      .onChange(of: windowSession.inspectorTab) { _, tab in
+        if tab == .assistant { floatingAssistant = false }
+      }
+      .onChange(of: windowSession.selectedSection) { _, section in
+        if section != .writing { floatingAssistant = false }
+      }
   }
 
   private var workspaceLifecycleContent: some View {
@@ -776,6 +805,9 @@ struct ContentView: View {
     if !didApplyInitialWorkbenchPreferences {
       // AI is an explicit writing tool; a previous session must not reclaim the Inspector on launch.
       presentationState.prepareInitialWindowPresentation()
+      if preferredLayout != "standard", windowSession.selectedSection == .writing {
+        applyWritingLayout(preferredLayout)
+      }
       if scanRepositoryOnLaunch, !store.isSafeMode {
         Task {
           await store.repository.scanAsync()
@@ -947,11 +979,12 @@ struct ContentView: View {
         )
 
         if windowSession.selectedSection == .writing {
+          writingLayoutMenu
           WorkspaceWritingFocusButton(isActive: $isFocusMode, compact: isCompactLayout)
         }
         WorkspacePreviewToolbarButton(
           availability: previewAvailability,
-          showsTitle: !isCompactLayout,
+          showsTitle: !isCompactLayout || toolbarLabels,
           openLivePreview: openLocalSitePreview,
           openBrowserPreview: {
             guard let selectedDraftID = windowSession.selectedDraftID else { return }
@@ -977,11 +1010,57 @@ struct ContentView: View {
     }
   }
 
+  private var writingLayoutMenu: some View {
+    Menu {
+      Button("标准三栏") { applyWritingLayout("standard") }
+      Button("写作与列表") { applyWritingLayout("writing") }
+      Button("校对与信息") { applyWritingLayout("review") }
+      Button("发布与检查") { applyWritingLayout("publish") }
+      Divider()
+      Button("记住当前布局预设") { preferredLayout = selectedLayout }
+      Button("恢复默认启动布局") { preferredLayout = "standard" }
+      Divider()
+      Button(floatingAssistant ? String(localized: "收起浮动助手") : String(localized: "浮动 AI 助手")) {
+        if !floatingAssistant && windowSession.inspectorTab == .assistant {
+          windowSession.inspectorTab = .information
+        }
+        floatingAssistant.toggle()
+      }
+      Toggle("精简格式工具栏", isOn: $compactFormatting)
+      Toggle("显示工具文字", isOn: $toolbarLabels)
+      Toggle("列表显示摘要", isOn: $showSummary)
+      Toggle("列表显示封面", isOn: $showCover)
+      SiteImagePresetControls(profileID: store.activeProfile.id).id(store.activeProfile.id)
+    } label: {
+      Label("写作布局", systemImage: "rectangle.3.group")
+        .labelStyle(.iconOnly)
+    }
+    .help("写作布局").accessibilityIdentifier("writing-layout-menu")
+  }
+
+  private func applyWritingLayout(_ preset: String) {
+    selectedLayout = preset
+    isFocusMode = false
+    isSidebarPresented = preset == "standard" || preset == "writing"
+    windowSession.inspectorTab = preset == "publish" ? .publish : .information
+    if preset == "writing" {
+      windowSession.revealsInspectorInCompactWorkspace = false
+      hideInspectorIfNeeded()
+    } else {
+      if preset != "standard" { _ = prepareInspectorForUserRequest() }
+      store.setInspectorPresented(true)
+    }
+  }
+
   private var aiAssistantToolbarButton: some View {
     Button {
       _ = openAIAssistantWorkspace(for: windowSession.selectedDraftID)
     } label: {
-      Label(String(localized: "AI 助手"), systemImage: "sparkles")
+      if toolbarLabels && !isCompactLayout {
+        Label(String(localized: "AI 助手"), systemImage: "sparkles").labelStyle(.titleAndIcon)
+      } else {
+        Label(String(localized: "AI 助手"), systemImage: "sparkles")
+      }
     }
     .buttonStyle(
       WorkspaceToolbarIconButtonStyle(isActive: isAIAssistantWorkspaceVisible)

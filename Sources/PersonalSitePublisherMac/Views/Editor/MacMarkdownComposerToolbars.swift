@@ -49,6 +49,7 @@ struct MacMarkdownEditorToolbar: View {
     self.formattingToolbar = formattingToolbar
   }
 
+  @AppStorage("writing.compactFormatting") private var compactFormatting = false
   var body: some View {
     MarkdownEditorColumnLayout(preferredBodyWidth: CGFloat(bodyWidth), geometry: columnGeometry) {
       HStack(spacing: WorkbenchSpacing.tight) {
@@ -126,10 +127,12 @@ struct MacMarkdownEditorToolbar: View {
 
   private var editingTools: some View {
     ViewThatFits(in: .horizontal) {
-      editingToolsRow(formattingLayout: .compact, collapsesWritingTools: false)
-        .fixedSize(horizontal: true, vertical: false)
-      editingToolsRow(formattingLayout: .compact, collapsesWritingTools: true)
-        .fixedSize(horizontal: true, vertical: false)
+      if !compactFormatting {
+        editingToolsRow(formattingLayout: .compact, collapsesWritingTools: false)
+          .fixedSize(horizontal: true, vertical: false)
+        editingToolsRow(formattingLayout: .compact, collapsesWritingTools: true)
+          .fixedSize(horizontal: true, vertical: false)
+      }
       editingToolsRow(formattingLayout: .essential, collapsesWritingTools: true)
         .fixedSize(horizontal: true, vertical: false)
       editingToolsRow(formattingLayout: .scrollable, collapsesWritingTools: true)

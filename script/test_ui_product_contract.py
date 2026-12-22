@@ -280,7 +280,15 @@ class UIProductContractTests(unittest.TestCase):
             ROOT / "Sources/PersonalSitePublisherMac/Support/WorkspaceModuleVisibility.swift"
         ).read_text()
         self.assertIn("WorkspaceNavigationRouteDescriptor.primarySections.filter(allows)", visibility)
-        self.assertIn("ForEach(moduleVisibility.primarySections)", full_rail)
+        self.assertIn("let sections = moduleVisibility.primarySections", full_rail)
+        self.assertIn(
+            "sections.filter { $0.rawValue == pinned } + sections.filter { $0.rawValue != pinned }",
+            full_rail,
+        )
+        self.assertIn("ForEach(ordered) { section in", full_rail)
+        self.assertIn("sectionButton(section)", full_rail)
+        self.assertIn('Button("置顶工作区")', full_rail)
+        self.assertIn('Button("取消置顶")', full_rail)
         self.assertIn(
             '.accessibilityIdentifier("workspace-sidebar-\\(section.rawValue)")',
             full_rail,
