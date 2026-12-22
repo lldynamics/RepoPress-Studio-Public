@@ -1067,7 +1067,6 @@ export class ReadingStore {
 
   async transcribeBuffer(bytes, ext) {
     const readyWAV = ext === 'wav' && isSpeechWAV(bytes);
-    this.transcribing = true;
     let dir;
     try {
       dir = await mkdtemp(join(tmpdir(), 'repopress-audio-'));
@@ -1080,7 +1079,7 @@ export class ReadingStore {
         await writeFile(srcFile, bytes, { mode: 0o600 });
         try {
           await execFileAsync(this.tools.ffmpeg || 'ffmpeg', [
-            '-y', '-i', srcFile, '-vn', '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wavFile
+            '-nostdin', '-protocol_whitelist', 'file', '-y', '-i', srcFile, '-vn', '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wavFile
           ], { timeout: 120_000, maxBuffer: 1024 * 1024, env: { PATH: process.env.PATH } });
         } catch {
           throw new WorkbenchError(422, 'Transcoding non-16kHz WAV audio requires ffmpeg on the server.');
@@ -1095,7 +1094,6 @@ export class ReadingStore {
       if (err instanceof WorkbenchError) throw err;
       throw new WorkbenchError(422, 'Check the whisper.cpp model, installation and audio input.');
     } finally {
-      this.transcribing = false;
       if (dir) await rm(dir, { recursive: true, force: true });
     }
   }
@@ -1116,7 +1114,12 @@ export class ReadingStore {
     if (!ext) {
       throw new WorkbenchError(422, 'Select a WAV, MP3, M4A, OGG, FLAC, or WebM audio clip up to 6 MiB.');
     }
-    return this.transcribeBuffer(bytes, ext);
+    this.transcribing = true;
+    try {
+      return await this.transcribeBuffer(bytes, ext);
+    } finally {
+      this.transcribing = false;
+    }
   }
 
   async transcribe({ id, data, audioURL = '', confirmed }) {
@@ -1124,34 +1127,39 @@ export class ReadingStore {
     if (!this.tools.whisperModel || confirmed !== true) throw new WorkbenchError(422, 'Configure and confirm local transcription first.');
     if (this.transcribing) throw new WorkbenchError(409, 'Another transcription is running.');
 
-    let bytes;
-    let ext = 'wav';
-    if (audioURL) {
-      const allowedAudio = JSON.parse(entry.audio_json || '[]');
-      if (!allowedAudio.includes(audioURL)) {
-        throw new WorkbenchError(403, 'Audio URL does not belong to this podcast episode.');
+    this.transcribing = true;
+    try {
+      let bytes;
+      let ext = 'wav';
+      if (audioURL) {
+        const allowedAudio = JSON.parse(entry.audio_json || '[]');
+        if (!allowedAudio.includes(audioURL)) {
+          throw new WorkbenchError(403, 'Audio URL does not belong to this podcast episode.');
+        }
+        const fetched = await safeRemoteFetch(audioURL, {
+          allowHttp: false,
+          maxBytes: 32 * 1024 * 1024,
+          timeoutMs: 60_000,
+          accept: 'audio/*,*/*;q=0.5',
+          allowLoopbackForTest: this.allowLoopbackForTest
+        });
+        bytes = fetched.bytes;
+        ext = isSupportedAudioBytes(bytes);
+        if (!ext) throw new WorkbenchError(422, 'Podcast enclosure is not a supported audio format.');
+      } else {
+        bytes = Buffer.from(typeof data === 'string' ? data : '', 'base64');
+        if (!bytes.length || bytes.length > 6 * 1024 * 1024) {
+          throw new WorkbenchError(422, 'Select an audio file up to 6 MiB.');
+        }
+        ext = isSupportedAudioBytes(bytes);
+        if (!ext) throw new WorkbenchError(422, 'Select a WAV, MP3, M4A, OGG, FLAC, or WebM audio file up to 6 MiB.');
       }
-      const fetched = await safeRemoteFetch(audioURL, {
-        allowHttp: false,
-        maxBytes: 32 * 1024 * 1024,
-        timeoutMs: 60_000,
-        accept: 'audio/*,*/*;q=0.5',
-        allowLoopbackForTest: this.allowLoopbackForTest
-      });
-      bytes = fetched.bytes;
-      ext = isSupportedAudioBytes(bytes);
-      if (!ext) throw new WorkbenchError(422, 'Podcast enclosure is not a supported audio format.');
-    } else {
-      bytes = Buffer.from(typeof data === 'string' ? data : '', 'base64');
-      if (!bytes.length || bytes.length > 6 * 1024 * 1024) {
-        throw new WorkbenchError(422, 'Select an audio file up to 6 MiB.');
-      }
-      ext = isSupportedAudioBytes(bytes);
-      if (!ext) throw new WorkbenchError(422, 'Select a WAV, MP3, M4A, OGG, FLAC, or WebM audio file up to 6 MiB.');
-    }
 
-    const { markdown } = await this.transcribeBuffer(bytes, ext);
-    return { markdown };
+      const { markdown } = await this.transcribeBuffer(bytes, ext);
+      return { markdown };
+    } finally {
+      this.transcribing = false;
+    }
   }
 
   async summarizeEntry({ id, confirmed = false }) {

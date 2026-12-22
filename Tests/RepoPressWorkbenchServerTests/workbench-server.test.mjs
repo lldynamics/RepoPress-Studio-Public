@@ -6594,3 +6594,12 @@ test('Cross-language .rpworkspaceexchange interop: Node decodes, previews and im
   const media = (await api('media/list', {})).json;
   assert.equal(media.images.some(item => String(item.path || item.name || '').includes('cover')), true);
 });
+
+test('shared SVG examples', async () => {
+  const cases = JSON.parse(await readFile(new URL('../Fixtures/browser-static-svg.json', import.meta.url)));
+  for (const item of cases) {
+    const check = () => validateStaticSVG(Buffer.from(item.svg));
+    if (item.valid) assert.doesNotThrow(check);
+    else assert.throws(check, { status: 422 });
+  }
+});

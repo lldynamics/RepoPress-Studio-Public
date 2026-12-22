@@ -7,7 +7,7 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { assertBoundedRasterDimensions, detectImageMagic, probeRasterDimensions } from './media-store.mjs';
+import { buildSafeMediaToolEnv, assertBoundedRasterDimensions, detectImageMagic, probeRasterDimensions } from './media-store.mjs';
 import {
   createZipBuffer, extractBibliography, extractMHTML, extractRTFText, extractReadableHTML, extractZipEntries
 } from './document-extractors.mjs';
@@ -359,12 +359,12 @@ export class LibraryStore {
       const outPath = join(work, 'out.jpg');
       writeFileSync(inPath, bytes, { mode: 0o600 });
       const candidates = [
-        ['magick', ['-limit', 'memory', '128MiB', '-limit', 'area', '64MP', inPath, '-quality', '88', outPath]],
-        ['ffmpeg', ['-y', '-i', inPath, '-frames:v', '1', '-q:v', '3', outPath]]
+        ['magick', ['-limit', 'memory', '128MiB', '-limit', 'map', '256MiB', '-limit', 'area', '64MP', '-limit', 'time', '25', inPath, '-quality', '88', outPath]],
+        ['ffmpeg', ['-nostdin', '-protocol_whitelist', 'file', '-y', '-i', inPath, '-frames:v', '1', '-q:v', '3', outPath]]
       ];
       for (const [bin, args] of candidates) {
         try {
-          await execFileAsync(bin, args, { shell: false, timeout: 25_000, env: { PATH: process.env.PATH } });
+          await execFileAsync(bin, args, { shell: false, timeout: 25_000, env: buildSafeMediaToolEnv() });
           const out = readFileSync(outPath);
           const magic = detectImageMagic(out);
           if (magic?.mimeType === 'image/jpeg' && out.length <= MAX_IMPORT_BYTES) {

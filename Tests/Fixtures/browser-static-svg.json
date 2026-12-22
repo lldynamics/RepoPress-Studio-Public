@@ -1,0 +1,22 @@
+[
+  {
+    "valid": true,
+    "svg": "<svg aria-labelledby=\"title\"><title id=\"title\">Demo</title><filter id=\"blur\"><feGaussianBlur stdDeviation=\"1\"/></filter></svg>"
+  },
+  {
+    "valid": false,
+    "svg": "<svg><g id=\"x\"/><g id=\"x\"/></svg>"
+  },
+  {
+    "valid": false,
+    "svg": "<svg><g id=\"x\" id=\"y\"/></svg>"
+  },
+  {
+    "valid": false,
+    "svg": "<svg><use href=\"https://example.invalid/a\"/></svg>"
+  },
+  {
+    "valid": false,
+    "svg": "<svg><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><path/></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></svg>"
+  }
+]

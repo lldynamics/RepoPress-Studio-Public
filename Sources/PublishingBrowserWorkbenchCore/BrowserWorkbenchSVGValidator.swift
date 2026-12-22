@@ -2,9 +2,9 @@ import Foundation
 import PublishingDomainContracts
 
 public enum BrowserWorkbenchSVGValidator {
-  private static let maxSVGBytes = 6 * 1024 * 1024
-  private static let maxElementDepth = 64
-  private static let maxElementCount = 10_000
+  private static let maxSVGBytes = 2 * 1024 * 1024
+  private static let maxElementDepth = 32
+  private static let maxElementCount = 2_000
   private static let maxUseElementCount = 32
 
   private static let allowedNamespaces: Set<String> = [

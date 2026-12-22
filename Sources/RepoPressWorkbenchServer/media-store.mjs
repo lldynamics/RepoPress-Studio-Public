@@ -15,7 +15,7 @@ const execFileAsync = promisify(execFile);
 
 const SAFE_MEDIA_TOOL_ENV_KEYS = ['PATH', 'LANG', 'LC_ALL', 'TMPDIR', 'TEMP', 'TMP'];
 
-function buildSafeMediaToolEnv() {
+export function buildSafeMediaToolEnv() {
   const env = {};
   for (const key of SAFE_MEDIA_TOOL_ENV_KEYS) {
     if (process.env[key] !== undefined) env[key] = process.env[key];
@@ -35,24 +35,32 @@ const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.svg', '.he
 const PREVIEWABLE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml']);
 
 const ALLOWED_SVG_TAGS = new Set([
-  'svg', 'g', 'defs', 'title', 'desc', 'path', 'rect', 'circle', 'ellipse',
-  'line', 'polyline', 'polygon', 'text', 'tspan', 'lineargradient', 'radialgradient',
-  'stop', 'clippath', 'mask', 'pattern', 'symbol', 'use', 'marker'
+  'svg', 'g', 'defs', 'symbol', 'use', 'title', 'desc',
+  'metadata', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline',
+  'polygon', 'text', 'tspan', 'textpath', 'lineargradient', 'radialgradient', 'stop',
+  'clippath', 'mask', 'pattern', 'marker', 'switch', 'filter', 'fegaussianblur',
+  'feoffset', 'femerge', 'femergenode', 'feblend', 'fecolormatrix', 'fecomponenttransfer', 'fefuncr',
+  'fefuncg', 'fefuncb', 'fefunca', 'fecomposite', 'feflood', 'fedropshadow'
 ]);
 
 const ALLOWED_SVG_ATTRS = new Set([
-  'id', 'class', 'viewbox', 'width', 'height', 'xmlns', 'xmlns:xlink',
-  'preserveaspectratio', 'fill', 'fill-rule', 'fill-opacity', 'stroke',
-  'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray',
-  'stroke-dashoffset', 'stroke-miterlimit', 'stroke-opacity', 'opacity',
-  'transform', 'd', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r',
-  'rx', 'ry', 'points', 'offset', 'stop-color', 'stop-opacity', 'gradientunits',
-  'gradienttransform', 'spreadmethod', 'clip-path', 'clip-rule', 'mask',
-  'maskunits', 'patternunits', 'patterntransform', 'markerwidth', 'markerheight',
-  'refx', 'refy', 'orient', 'marker-start', 'marker-mid', 'marker-end',
-  'font-family', 'font-size', 'font-weight', 'font-style', 'letter-spacing',
-  'text-anchor', 'dominant-baseline', 'dx', 'dy', 'href', 'xlink:href',
-  'role', 'aria-label', 'aria-hidden', 'focusable', 'version'
+  'id', 'class', 'lang', 'space', 'viewbox', 'width', 'height',
+  'version', 'preserveaspectratio', 'color', 'fill', 'fill-rule', 'fill-opacity', 'stroke',
+  'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray', 'stroke-dashoffset', 'stroke-miterlimit', 'stroke-opacity',
+  'opacity', 'visibility', 'display', 'overflow', 'transform', 'd', 'x',
+  'y', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy',
+  'r', 'rx', 'ry', 'fx', 'fy', 'fr', 'points',
+  'pathlength', 'offset', 'stop-color', 'stop-opacity', 'gradientunits', 'gradienttransform', 'spreadmethod',
+  'clip-path', 'clip-rule', 'clippathunits', 'mask', 'maskunits', 'maskcontentunits', 'patternunits',
+  'patterncontentunits', 'patterntransform', 'markerwidth', 'markerheight', 'markerunits', 'refx', 'refy',
+  'orient', 'marker-start', 'marker-mid', 'marker-end', 'font-family', 'font-size', 'font-weight',
+  'font-style', 'letter-spacing', 'word-spacing', 'text-anchor', 'text-decoration', 'dominant-baseline', 'alignment-baseline',
+  'dx', 'dy', 'rotate', 'startoffset', 'textlength', 'lengthadjust', 'href',
+  'role', 'focusable', 'tabindex', 'filter', 'filterunits', 'primitiveunits', 'in',
+  'in2', 'result', 'stddeviation', 'mode', 'type', 'values', 'operator',
+  'k1', 'k2', 'k3', 'k4', 'flood-color', 'flood-opacity', 'slope',
+  'intercept', 'amplitude', 'exponent', 'tablevalues', 'edge-mode', 'edgemode', 'color-interpolation-filters',
+  'shape-rendering', 'text-rendering', 'vector-effect', 'paint-order', 'xmlns', 'xmlns:xlink', 'xlink:href'
 ]);
 
 const LOCAL_REF_RE = /^#[A-Za-z_][A-Za-z0-9_.:-]*$/u;
@@ -259,6 +267,7 @@ export function validateStaticSVG(bytes) {
   const tagPattern = /<(\/?)([A-Za-z_][A-Za-z0-9:._-]*)((?:\s+[^<>]*?)?)(\/?)>/gu;
   const stack = [];
   const ancestorIDs = [];
+  const ids = new Set();
   let nodeCount = 0;
   let useCount = 0;
   const useGraph = new Map();
@@ -295,7 +304,7 @@ export function validateStaticSVG(bytes) {
       if (rawAttrs.trim() || selfClosing) throw new WorkbenchError(422, 'Invalid SVG closing tag.');
       const top = stack.pop();
       ancestorIDs.pop();
-      if (top !== lowerName) throw new WorkbenchError(422, 'Unbalanced XML tags in SVG.');
+      if (top !== rawName) throw new WorkbenchError(422, 'Unbalanced XML tags in SVG.');
       continue;
     }
 
@@ -318,6 +327,7 @@ export function validateStaticSVG(bytes) {
 
     // Parse and validate every attribute strictly (decoding XML character entities first).
     let attrPos = 0;
+    const seenAttributes = new Set();
     let elementID = '';
     const useTargets = [];
     const attrRegex = /\s+([A-Za-z_][A-Za-z0-9:._-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/gu;
@@ -330,10 +340,16 @@ export function validateStaticSVG(bytes) {
       const attrName = attrMatch[1].toLowerCase();
       const attrVal = decodeXMLEntities(attrMatch[2] ?? attrMatch[3] ?? '').trim();
 
-      if (attrName.startsWith('on') || attrName === 'style' || !ALLOWED_SVG_ATTRS.has(attrName)) {
+      if (attrName.startsWith('on') || attrName === 'style' || (!ALLOWED_SVG_ATTRS.has(attrName) && !attrName.startsWith('aria-'))) {
         throw new WorkbenchError(422, `Disallowed SVG attribute: ${attrMatch[1]}.`);
       }
-      if (attrName === 'id') elementID = attrVal;
+      if (seenAttributes.has(attrName)) throw new WorkbenchError(422, 'Duplicate SVG attribute.');
+      seenAttributes.add(attrName);
+      if (attrName === 'id') {
+        if (!attrVal || ids.has(attrVal)) throw new WorkbenchError(422, 'Invalid or duplicate SVG id.');
+        ids.add(attrVal);
+        elementID = attrVal;
+      }
       if (attrName === 'xmlns' && attrVal !== 'http://www.w3.org/2000/svg') {
         throw new WorkbenchError(422, 'Disallowed SVG namespace.');
       }
@@ -380,12 +396,10 @@ export function validateStaticSVG(bytes) {
       }
     }
 
+    if (stack.length >= MAX_SVG_DEPTH) throw new WorkbenchError(422, 'SVG nesting depth exceeds limit.');
     if (!selfClosing) {
-      stack.push(lowerName);
+      stack.push(rawName);
       ancestorIDs.push(elementID);
-      if (stack.length > MAX_SVG_DEPTH) {
-        throw new WorkbenchError(422, 'SVG nesting depth exceeds limit.');
-      }
     }
   }
 
@@ -791,7 +805,7 @@ export class MediaStore {
       writeFileSync(inputPath, bytes, { mode: 0o600 });
       const args = proc === 'magick'
         ? ['-limit', 'memory', '128MiB', '-limit', 'map', '256MiB', '-limit', 'area', '64MP', '-limit', 'time', '30', inputPath, '-quality', '88', outputPath]
-        : ['-y', '-i', inputPath, '-frames:v', '1', '-q:v', '3', outputPath];
+        : ['-nostdin', '-protocol_whitelist', 'file', '-y', '-i', inputPath, '-frames:v', '1', '-q:v', '3', outputPath];
       await execFileAsync(proc, args, { shell: false, timeout: 25_000, env: buildSafeMediaToolEnv() });
       const out = readFileSync(outputPath);
       const magic = detectImageMagic(out);
@@ -824,7 +838,7 @@ export class MediaStore {
       writeFileSync(inputPath, bytes, { mode: 0o600 });
       const args = proc === 'magick'
         ? ['-limit', 'memory', '128MiB', '-limit', 'map', '256MiB', '-limit', 'area', '64MP', '-limit', 'time', '15', inputPath, '-auto-orient', '-thumbnail', '360x360>', '-quality', '80', outputPath]
-        : ['-y', '-i', inputPath, '-vf', "scale='min(360,iw)':'min(360,ih)':force_original_aspect_ratio=decrease", '-frames:v', '1', '-q:v', '5', outputPath];
+        : ['-nostdin', '-protocol_whitelist', 'file', '-y', '-i', inputPath, '-vf', "scale='min(360,iw)':'min(360,ih)':force_original_aspect_ratio=decrease", '-frames:v', '1', '-q:v', '5', outputPath];
       await execFileAsync(proc, args, { shell: false, timeout: 15_000, env: buildSafeMediaToolEnv() });
       const out = readFileSync(outputPath);
       if (detectImageMagic(out)?.mimeType === 'image/jpeg') {
@@ -855,7 +869,7 @@ export class MediaStore {
       writeFileSync(inputPath, bytes, { mode: 0o600 });
       const args = proc === 'magick'
         ? ['-limit', 'memory', '128MiB', '-limit', 'map', '256MiB', '-limit', 'area', '64MP', '-limit', 'time', '30', inputPath, '-strip', '-interlace', 'Plane', '-quality', '82', outputPath]
-        : ['-y', '-i', inputPath, '-frames:v', '1', '-q:v', '4', outputPath];
+        : ['-nostdin', '-protocol_whitelist', 'file', '-y', '-i', inputPath, '-frames:v', '1', '-q:v', '4', outputPath];
       await execFileAsync(proc, args, { shell: false, timeout: 25_000, env: buildSafeMediaToolEnv() });
       const out = readFileSync(outputPath);
       if (detectImageMagic(out)?.mimeType !== 'image/jpeg') {
@@ -881,7 +895,7 @@ export class MediaStore {
       writeFileSync(inputPath, bytes, { mode: 0o600 });
       const args = proc === 'magick'
         ? ['-limit', 'memory', '128MiB', '-limit', 'map', '256MiB', '-limit', 'area', '64MP', '-limit', 'time', '30', inputPath, '-quality', '84', outputPath]
-        : ['-y', '-i', inputPath, '-frames:v', '1', '-quality', '84', outputPath];
+        : ['-nostdin', '-protocol_whitelist', 'file', '-y', '-i', inputPath, '-frames:v', '1', '-c:v', 'libwebp', '-quality', '84', outputPath];
       await execFileAsync(proc, args, { shell: false, timeout: 25_000, env: buildSafeMediaToolEnv() });
       const out = readFileSync(outputPath);
       const magic = detectImageMagic(out);
@@ -1419,7 +1433,7 @@ export class MediaStore {
         ? `![${nextAlt}](${ref.rawPath} "${nextCaption}")`
         : `![${nextAlt}](${ref.rawPath})`;
       if (replacement !== ref.fullMatch) {
-        lines[ref.line - 1] = lines[ref.line - 1].replace(ref.fullMatch, replacement);
+        lines[ref.line - 1] = lines[ref.line - 1].replace(ref.fullMatch, () => replacement);
         changed++;
       }
     }
@@ -1479,7 +1493,7 @@ export class MediaStore {
     if (!lines[idx]?.includes(entry.from)) {
       throw new WorkbenchError(409, 'The broken reference line changed.');
     }
-    lines[idx] = lines[idx].replace(`(${entry.from}`, `(${entry.to}`);
+    lines[idx] = lines[idx].replace(`(${entry.from}`, () => `(${entry.to}`);
     this.markdownStore.save({ id: doc.id, version: doc.version, body: lines.join('\n') });
     return { ok: true };
   }
@@ -1646,7 +1660,7 @@ export class MediaStore {
         const outFile = join(workDir, 'output.webp');
         const args = proc === 'magick'
           ? ['-limit', 'memory', '128MiB', '-limit', 'map', '256MiB', '-limit', 'area', '64MP', '-limit', 'time', '30', inFile, '-auto-orient', '-strip', '-quality', String(safeQuality), outFile]
-          : ['-y', '-i', inFile, '-map_metadata', '-1', '-c:v', 'libwebp', '-quality', String(safeQuality), '-frames:v', '1', outFile];
+          : ['-nostdin', '-protocol_whitelist', 'file', '-y', '-i', inFile, '-map_metadata', '-1', '-c:v', 'libwebp', '-quality', String(safeQuality), '-frames:v', '1', outFile];
         await execFileAsync(proc, args, { shell: false, timeout: 30_000, env: buildSafeMediaToolEnv() });
         const outBytes = readFileSync(outFile);
         if (detectImageMagic(outBytes)?.mimeType !== 'image/webp' || outBytes.length > MAX_IMAGE_BYTES) {
@@ -1709,11 +1723,11 @@ export class MediaStore {
           }
         } else {
           if (op === 'resize') {
-            args = ['-y', '-i', inFile, '-map_metadata', '-1', '-vf', `scale='min(${safeMaxDim},iw)':'min(${safeMaxDim},ih)':force_original_aspect_ratio=decrease`, '-frames:v', '1', outFile];
+            args = ['-nostdin', '-protocol_whitelist', 'file', '-y', '-i', inFile, '-map_metadata', '-1', '-vf', `scale='min(${safeMaxDim},iw)':'min(${safeMaxDim},ih)':force_original_aspect_ratio=decrease`, '-frames:v', '1', outFile];
           } else if (op === 'crop16x9') {
-            args = ['-y', '-i', inFile, '-map_metadata', '-1', '-vf', "crop='min(iw,ih*16/9)':'min(ih,iw*9/16)',scale='min(1920,iw)':'min(1080,ih)':force_original_aspect_ratio=decrease", '-frames:v', '1', outFile];
+            args = ['-nostdin', '-protocol_whitelist', 'file', '-y', '-i', inFile, '-map_metadata', '-1', '-vf', "crop='min(iw,ih*16/9)':'min(ih,iw*9/16)',scale='min(1920,iw)':'min(1080,ih)':force_original_aspect_ratio=decrease", '-frames:v', '1', outFile];
           } else {
-            args = ['-y', '-i', inFile, '-map_metadata', '-1', '-frames:v', '1', outFile];
+            args = ['-nostdin', '-protocol_whitelist', 'file', '-y', '-i', inFile, '-map_metadata', '-1', '-frames:v', '1', outFile];
           }
         }
         await execFileAsync(proc, args, { shell: false, timeout: 30_000, env: buildSafeMediaToolEnv() });

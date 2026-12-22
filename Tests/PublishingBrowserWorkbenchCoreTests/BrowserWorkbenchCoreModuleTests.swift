@@ -383,6 +383,18 @@ final class BrowserWorkbenchCoreModuleTests: XCTestCase {
     XCTAssertEqual(genericFailure.status, 500)
   }
 
+  func testSharedSVGExamples() throws {
+    struct Example: Decodable {
+      let valid: Bool
+      let svg: String
+    }
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent().appendingPathComponent("Fixtures/browser-static-svg.json")
+    for item in try JSONDecoder().decode([Example].self, from: Data(contentsOf: url)) {
+      XCTAssertEqual(BrowserWorkbenchSVGValidator.isSafeStaticSVG(Data(item.svg.utf8)), item.valid)
+    }
+  }
+
   func testSVGValidatorRejectsCSSBackslashAndCommentObfuscation() {
     let escapedURL = Data(
       #"<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10" fill="u\72 l(https://evil.example/a.svg#p)"/></svg>"#
@@ -434,6 +446,10 @@ final class BrowserWorkbenchCoreModuleTests: XCTestCase {
     XCTAssertThrowsError(try access.pair(code: validCode, origin: origin)) {
       XCTAssertEqual(($0 as? BrowserWorkbenchFailure)?.status, 429)
     }
+
+    let otherURL = try access.pairingURL(remote: false)
+    let otherCode = String(try XCTUnwrap(otherURL.fragment?.dropFirst("code=".count)))
+    XCTAssertNoThrow(try access.pair(code: otherCode, origin: origin, peer: "other"))
 
     // After the 60s window expires, valid pairing succeeds again.
     clock = clock.advanced(by: .seconds(61))
