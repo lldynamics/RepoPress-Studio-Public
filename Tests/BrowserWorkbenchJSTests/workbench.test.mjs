@@ -1712,10 +1712,30 @@ test('Offline capture retry keeps rejected items, concurrent additions and separ
 });
 
 
+test('Writing shortcuts and citations preserve paragraphs and label the source', () => {
+  const editor = require(path.join(RESOURCES_DIR, 'workbench-editor.js'));
+  assert.equal(editor.slashStart('a\n  ', 4), true);
+  assert.equal(editor.slashStart('https:', 6), false);
+  assert.equal(editor.slashStart('    ', 4), false);
+  assert.equal(editor.sourceLine('book', 'file:///tmp'), 'book');
+  assert.equal(editor.citation('a\nb', 'doc', 'https://example.org/'),
+    '\n\n> a\n> b\n>\n> — [doc](<https://example.org/>)\n\n');
+});
+
 test('Media presets clamp dimensions and similarity only suggests close thumbnails', () => {
   const assets = require(path.join(RESOURCES_DIR, 'workbench-assets.js'));
   assert.deepEqual(assets.options({quality:108,dimension:120,format:'svg'}),
     {quality:100,dimension:320,format:'original'});
   assert.equal(assets.distance([1,2,3,4],[1,2,3,4]),0);
   assert.ok(assets.distance([0,0,0,255],[255,255,255,255])>9);
+});
+
+test('Source triage combines annotations and suggests normalized URL or title matches', () => {
+  const notes = require(path.join(RESOURCES_DIR, 'workbench-notebook.js'));
+  const items = [{id:'1',title:'A Note',sourceURL:'https://example.org/a'},
+    {id:'2',title:' A   note '}, {id:'3',title:'other',url:'https://example.org/a?utm_source=news#top'},
+    {id:'4',title:'different'}];
+  assert.deepEqual(notes.duplicates(items[0], items).map(i=>i.id),['2','3']);
+  assert.equal(notes.excerpt({body:'body',annotations:[{quote:'First',note:'my note'},{quote:'Second'}]}),
+    'First\nmy note\n\nSecond');
 });

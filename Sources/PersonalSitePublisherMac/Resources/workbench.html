@@ -29,6 +29,8 @@
   <script defer src="/workbench-publish.js"></script>
   <script defer src="/workbench-search.js"></script>
   <script defer src="/workbench-assets.js"></script>
+  <script defer src="/workbench-notebook.js"></script>
+  <script defer src="/workbench-editor.js"></script>
   <script defer src="/workbench.js"></script>
   <script defer src="/workbench-ai.js"></script>
 </head>
@@ -176,6 +178,7 @@
         <ul id="drafts"></ul><p id="empty-list" class="muted" role="status" hidden>还没有文章。</p>
         <button id="search-retry" class="text-button" type="button" hidden>重试</button>
         <div class="writing-sidebar-footer">
+          <button type="button" id="saved-views">常用筛选</button>
           <button type="button" id="show-calendar">写作日历</button>
           <details id="recycled-drafts"><summary>回收站</summary><div id="recycled-list"></div></details>
         </div>
@@ -233,6 +236,7 @@
             <button id="open-find" class="icon-button" data-action="find" type="button" aria-label="查找与替换" title="查找与替换" aria-controls="editor-find-bar" aria-expanded="false"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg></button>
             <button id="insert-block-btn" class="icon-button" data-action="insert-block" type="button" aria-label="插入块" title="可视化插入表格/代码块/提示框/脚注" aria-haspopup="dialog"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M12 8v8M8 12h8"/></svg></button>
             <button class="touch-format-pill" data-action="quick-ai" type="button" aria-label="AI 助手" title="AI 助手">AI</button>
+            <button id="reference-picker" type="button">素材</button>
             <button id="format-more" type="button" aria-controls="format-toolbar" aria-expanded="false">更多格式</button>
             <input id="image-file" type="file" multiple accept=".png,.jpg,.jpeg,.webp,.heic,.heif,image/png,image/jpeg,image/webp,image/heic,image/heif" hidden>
           </div>
@@ -355,13 +359,14 @@
             <section class="detail-group detail-card-stack" aria-label="发布状态与预览">
               <label class="site-draft-option" id="site-draft-option"><input id="site-draft" type="checkbox"> 网站草稿（暂不上线）</label>
               <label class="save-preference"><input type="checkbox" id="autosave-mac" checked> 自动保存到 Mac</label>
+              <details class="file-actions"><summary>导出与文件操作</summary>
               <div class="inspector-btn-grid">
                 <button id="site-preview" type="button"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg><span>站点实景</span></button>
                 <button id="second-window" type="button">在新窗口编辑</button>
                 <button id="export-md" type="button">导出完整文章</button>
                 <button id="export-body" type="button">仅导出正文</button>
               </div>
-              <button id="trash-draft" type="button" class="danger-outline-btn">移到回收站</button>
+              <button id="trash-draft" type="button" class="danger-outline-btn">移到回收站</button></details>
             </section>
             <section class="detail-group detail-card-stack">
               <details open data-section="metadata"><summary>编辑文章信息</summary><div class="area-form">
@@ -467,6 +472,7 @@
         <div id="inspectorPanelPreflight" class="inspector-panel hidden" role="tabpanel" aria-labelledby="inspectorTabPreflight">
           <div id="publishStatusBanner" class="preflight-banner" role="status"></div>
           <div class="preflight-controls">
+            <button id="compare-deployed" type="button" hidden>对比已验证上线版本</button>
             <button id="preflightRefresh" type="button">刷新检查</button>
             <span id="preflightSummary" role="status" class="muted"></span>
           </div>

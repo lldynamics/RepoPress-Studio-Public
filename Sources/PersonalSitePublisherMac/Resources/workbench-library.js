@@ -1,23 +1,12 @@
 'use strict';
 
 (() => {
-  function node(tag, text, className) {
-    const item = document.createElement(tag);
-    if (text) item.textContent = text;
-    if (className) item.className = className;
-    return item;
-  }
+  const { node, field } = window.RepoPressFlow;
 
   function button(text, action, className) {
     const item = node('button', text, className);
     item.type = 'button';
     item.addEventListener('click', action);
-    return item;
-  }
-
-  function field(label, input) {
-    const item = node('label', label);
-    item.append(input);
     return item;
   }
 
@@ -2455,7 +2444,7 @@
         setInspectorOpen(!ctx.root.classList.contains('inspector-open'));
       }, 'library-inspector-toggle');
       syncInspectorToggle();
-      toolbar.append(addFeedBtn, refreshBtn, inspectorToggleBtn);
+      toolbar.append(Object.assign(addFeedBtn, { id:'add-feed' }), Object.assign(refreshBtn, { id:'refresh-feeds' }), inspectorToggleBtn);
 
       const listHeader = node('div', '', 'library-list-header');
       const listHeadingGroup = node('div', '', 'library-list-heading-group');
@@ -2952,6 +2941,7 @@
         });
         readingCountsCache = response.counts || { all: 0, unread: 0, starred: 0 };
         feedIDs = new Set(readingFeedsCache.map(feed => feed.id));
+        toolbar.classList.toggle('feeds-empty', !feedIDs.size);
         scope.replaceChildren(new Option(ui("所有订阅"), 'all'), new Option(ui("未读"), 'unread'),
           new Option(ui("收藏"), 'starred'));
         function addGroup(label, options) {
@@ -3608,6 +3598,7 @@
         noteInspectorBtn.setAttribute('aria-pressed', String(ctx.root.classList.contains('inspector-open')));
         actions.append(noteInspectorBtn);
       }
+      if (doc.id) actions.append(window.RepoPressNotebook.organize(area,doc,currentItemsCache));
       if (doc.id) actions.append(button(ui("阅读与标注"), () => replace(async () => { showReading(await call('reference', { id: doc.id })); ctx.showDetail(); })));
       if (doc.id) actions.append(button(ui("转为文章草稿"), () => run(() => convertDocumentToDraft(doc.id))));
       if (doc.id && isLinuxHost) {
@@ -3709,7 +3700,7 @@
         more.hidden = !Number.isInteger(nextOffset);
       }));
       more.hidden = !Number.isInteger(nextOffset);
-      actions.append(more);
+      actions.append(more, window.RepoPressNotebook.organize(area,doc,currentItemsCache));
 
       let historyPanel = null;
       if (isLibrary) {
@@ -4062,6 +4053,7 @@
           target: target.value, targetVersion: target.dataset.version
         });
         showReading(await call(isLibrary && doc.kind === 'note' ? 'reference' : 'open', { id: doc.id }));
+        window.RepoPressNotebook.markCited(area,doc.id,target.value);
         ctx.notice(result.backlink === false ? ui("摘录已保存，反向引用写入失败。") : ui("摘录已保存到目标文章。"));
       }), 'primary');
       citation.append(node('summary', ui("引用到文章")), citeQuotePreview, field(ui("目标文章"), targets), citeButton);

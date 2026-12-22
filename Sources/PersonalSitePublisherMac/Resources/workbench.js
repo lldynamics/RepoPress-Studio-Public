@@ -3043,11 +3043,9 @@
     remember(activeKey,null);
     await list(); await readRecycleBin(); renderControls(); showList();
   });
+  window.RepoPressNotebook = window.RepoPressNotebook.connect(environment);
   window.workbenchAssets = window.RepoPressAssets.connect(environment);
-  $('format-more').onclick = () => {
-    const expanded = $('format-toolbar').classList.toggle('expanded');
-    $('format-more').setAttribute('aria-expanded', String(expanded));
-  };
+  window.RepoPressEditor.connect(environment);
   function downloadMarkdown(text, name) {
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob([text], {type:'text/markdown;charset=utf-8'}));
@@ -3075,6 +3073,7 @@
   const listMenus = document.querySelector('.article-list-menus');
   const listItems = [
     [$('article-filter'), $('compact-article-filters')], [document.querySelector('.list-options'), $('compact-article-filters')],
+    [$('saved-views'), $('compact-list-tools')],
     [$('show-calendar'), $('compact-list-tools')], [$('recycled-drafts'), $('compact-list-tools')]
   ].map(([item, menu]) => {
     const place = document.createComment(item.id || item.className);
