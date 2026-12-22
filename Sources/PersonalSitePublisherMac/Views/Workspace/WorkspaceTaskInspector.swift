@@ -1,4 +1,5 @@
 import AppKit
+import PublishingCoreSupport
 import PublishingKnowledgeCore
 import PublishingWorkbenchCore
 import SwiftUI
@@ -484,3 +485,105 @@ struct InspectorFrontMatterPreviewSection: View {
     }
   }
 }
+
+struct WorkspaceTaskChecksSection: View {
+  let state: WorkspaceTaskChecksState
+  let actions: WorkspaceTaskChecksActions
+  @Environment(\.showPublishChecks) private var showPublishChecks
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      InspectorSection("摘要") {
+        InspectorStatRow(title: "错误", value: "\(state.errorCount)", systemImage: "xmark.octagon")
+        InspectorStatRow(
+          title: "警告", value: "\(state.warningCount)", systemImage: "exclamationmark.triangle")
+        InspectorStatRow(
+          title: "公开风险", value: state.publicRisk.statusTitle,
+          systemImage: state.publicRisk.isClear ? "lock.open" : "lock.shield")
+
+        Button {
+          actions.rerunPreflight()
+        } label: {
+          Label("重新检查", systemImage: "arrow.clockwise")
+        }
+        .controlSize(.small)
+      }
+
+      InspectorSection("公开风险") {
+        publicRiskSummaryBlock(state.publicRisk)
+      }
+
+      if let deploymentStatus = state.deploymentStatus,
+        deploymentStatus.level == .failed
+          || deploymentStatus.level == .running
+          || deploymentStatus.signals.contains(where: { !$0.logExcerpt.isEmpty })
+      {
+        WorkspaceDeploymentLogInspectorSection(
+          snapshot: deploymentStatus, sourceContext: state.deploymentSourceContext)
+      }
+
+      InspectorSection("问题") {
+        if state.issues.isEmpty {
+          Label("当前文章检查通过", systemImage: "checkmark.circle")
+            .font(.workbenchMetadata)
+            .foregroundStyle(.workbenchSecondary)
+        } else {
+          PublishChecksLink(
+            summary: String(
+              localized: "\(state.errorCount) 个错误 · \(state.warningCount) 个警告"),
+            action: showPublishChecks
+          )
+        }
+      }
+    }
+  }
+
+  private func publicRiskSummaryBlock(_ summary: PublicRiskSummary) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      HStack(spacing: 8) {
+        Image(systemName: summary.isClear ? "lock.open" : "lock.shield")
+          .foregroundStyle(
+            summary.isClear
+              ? WorkbenchTheme.neutral
+              : (summary.errorCount > 0 ? WorkbenchTheme.risk : WorkbenchTheme.warning)
+          )
+          .frame(width: 16)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(summary.statusTitle)
+            .font(.workbenchBody.weight(.medium))
+          Text(summary.statusMessage)
+            .font(.workbenchMetadata)
+            .foregroundStyle(.workbenchSecondary)
+            .lineLimit(3)
+        }
+      }
+
+      if !summary.isClear {
+        HStack(spacing: 10) {
+          Label("\(summary.errorCount) 错误", systemImage: "xmark.octagon")
+            .foregroundStyle(
+              summary.errorCount > 0 ? WorkbenchTheme.risk : WorkbenchTheme.secondaryText)
+          Label("\(summary.warningCount) 警告", systemImage: "exclamationmark.triangle")
+            .foregroundStyle(
+              summary.warningCount > 0 ? WorkbenchTheme.warning : WorkbenchTheme.secondaryText)
+        }
+        .font(.workbenchMetadata)
+
+        ForEach(summary.issues.prefix(3)) { issue in
+          let issueTitle = "\(issue.severity.localizedDisplayName) · \(issue.title)"
+          Text(issueTitle)
+            .font(.workbenchMetadata)
+            .foregroundStyle(.workbenchSecondary)
+            .workbenchTruncatedTitle(issueTitle)
+        }
+      }
+    }
+    .padding(WorkbenchSpacing.control)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(
+      WorkbenchBackgroundStyle.card,
+      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
+  }
+}
+
+/// Article issues are listed and fixed only in 发布检查; other surfaces link there.

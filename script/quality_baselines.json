@@ -48,7 +48,7 @@
       "Sources/PersonalSitePublisherMac/Views/Workspace/ContentView.swift": 1401,
       "Sources/PersonalSitePublisherMac/Views/Workspace/FirstRunSetupView.swift": 898,
       "Sources/PersonalSitePublisherMac/Views/Workspace/WorkspaceCommandPalette.swift": 1066,
-      "Sources/PersonalSitePublisherMac/Views/Workspace/WorkspaceTaskInspectorSections.swift": 742,
+      "Sources/PersonalSitePublisherMac/Views/Workspace/WorkspaceTaskInspectorSections.swift": 677,
       "Sources/PublishingAICore/Services/AIChatCompletionClient+Streaming.swift": 652,
       "Sources/PublishingAICore/Services/AIModelDiscoveryService.swift": 658,
       "Sources/PublishingKnowledgeCore/KnowledgeWebDownloadClient.swift": 622,

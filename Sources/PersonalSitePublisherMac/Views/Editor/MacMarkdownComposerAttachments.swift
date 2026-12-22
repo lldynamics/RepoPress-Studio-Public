@@ -41,6 +41,7 @@ extension MacMarkdownComposerView {
     automaticallyConvertToWebP: Bool = false
   ) {
     guard requireBodyEditingContext() else { return }
+    let preset = SiteImagePresetControls.read(profileID: draft.siteProfileID)
     let imageURLs = ImageFileSupport.supportedImageURLs(in: urls)
     guard !imageURLs.isEmpty else {
       selectionActionMessage = String(localized: "没有可插入的图片文件。")
@@ -83,10 +84,16 @@ extension MacMarkdownComposerView {
 
       for url in imageURLs {
         do {
+          try Task.checkCancellation()
+          let prepared = try await Task.detached(priority: .userInitiated) {
+            try preset.prepare(url)
+          }.value
+          defer { prepared.discard() }
+          try Task.checkCancellation()
           var attachment: DraftAttachment
           if automaticallyConvertToWebP {
             let result = try await store.makeAutomaticWebPAttachment(
-              from: url,
+              from: prepared.url,
               draft: importReservationDraft,
               fileStore: fileStore
             )
@@ -94,7 +101,7 @@ extension MacMarkdownComposerView {
             attachment = result.attachment
           } else {
             attachment = try await store.makeAttachment(
-              from: url,
+              from: prepared.url,
               draft: sourceDraft,
               fileStore: fileStore
             )
@@ -573,5 +580,15 @@ extension MacMarkdownComposerView {
     if activeWritingContextPanel == .imageInfo {
       activeWritingContextPanel = nil
     }
+  }
+}
+
+extension SiteImagePresetControls {
+  static func read(profileID: UUID, defaults: UserDefaults = .standard) -> SiteImageImportPreset {
+    let base = key(profileID)
+    return SiteImageImportPreset(
+      maxEdge: defaults.integer(forKey: base + ".edge"),
+      jpegQuality: defaults.integer(forKey: base + ".quality"),
+      uniqueName: defaults.bool(forKey: base + ".unique"))
   }
 }

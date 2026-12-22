@@ -8,6 +8,30 @@ import XCTest
 @testable import PublishingWorkbenchCore
 
 final class SiteImageWorkbenchServiceTests: XCTestCase {
+  func testImportPresetKeepsOriginalAndResizesOnlyTheManagedInput() throws {
+    let root = try makeTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = root.appendingPathComponent("source.jpg")
+    try writeTestImage(at: url, width: 1600, height: 800, type: .jpeg)
+    let bytes = try Data(contentsOf: url)
+    let untouched = try SiteImageImportPreset(maxEdge: 0, jpegQuality: 0, uniqueName: false)
+      .prepare(url)
+    XCTAssertEqual(untouched.url, url)
+    untouched.discard()
+    let smaller = try SiteImageImportPreset(maxEdge: 1280, jpegQuality: 75, uniqueName: true)
+      .prepare(url)
+    defer { smaller.discard() }
+    XCTAssertNotEqual(smaller.url.lastPathComponent, url.lastPathComponent)
+    let size = try XCTUnwrap(SiteImageWorkbenchService().imageDimensions(at: smaller.url))
+    XCTAssertEqual(size.width, 1280)
+    XCTAssertEqual(size.height, 640)
+    XCTAssertEqual(try Data(contentsOf: url), bytes)
+    let renamed = try SiteImageImportPreset(maxEdge: 0, jpegQuality: 0, uniqueName: true).prepare(
+      url)
+    defer { renamed.discard() }
+    XCTAssertEqual(try Data(contentsOf: renamed.url), bytes)
+  }
+
   func testReportIgnoresVideoAttachments() {
     let profile = SiteProfile.defaultProfile
     let video = DraftAttachment(

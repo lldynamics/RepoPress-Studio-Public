@@ -52,7 +52,9 @@ struct WorkspaceTaskSEOSection: View {
     var id: String { rawValue }
   }
 
-  let draft: ArticleDraft
+  @Binding var draft: ArticleDraft
+  @AppStorage("writing.refreshSocial") private var autoRefresh = false
+  @State private var enlarged = false
   let store: WorkbenchStore
   @Environment(\.showPublishChecks) private var showPublishChecks
   @StateObject private var seoObservation: WorkbenchSEOInspectorFeatureFacade
@@ -63,8 +65,8 @@ struct WorkspaceTaskSEOSection: View {
   @State private var selectedSocialSubtab: SocialPreviewSubtab = .cards
   @State private var showsFrontMatter = false
 
-  init(draft: ArticleDraft, store: WorkbenchStore) {
-    self.draft = draft
+  init(draft: Binding<ArticleDraft>, store: WorkbenchStore) {
+    _draft = draft
     self.store = store
     _seoObservation = StateObject(wrappedValue: WorkbenchSEOInspectorFeatureFacade(store: store))
   }
@@ -110,6 +112,13 @@ struct WorkspaceTaskSEOSection: View {
           }
         }
         .controlSize(.small)
+        Toggle("停笔后刷新分享预览", isOn: $autoRefresh)
+          .font(.workbenchMetadata)
+          .onChange(of: autoRefresh) { _, enabled in
+            if enabled && cachePresentation.needsManualRefresh {
+              store.refreshSEOSocialPreview(for: draft)
+            }
+          }
         Label(cachePresentation.message, systemImage: cachePresentation.state.systemImage)
           .font(.workbenchMetadata)
           .foregroundStyle(
@@ -128,11 +137,31 @@ struct WorkspaceTaskSEOSection: View {
             imagePath: snapshot.imagePath,
             imageDimensions: snapshot.imageDimensions
           )
-          WorkspaceTaskSEOSocialImageSummary(
-            value: imagePresentation.value,
-            warning: imagePresentation.warning,
-            sourceName: snapshot.imageSource.workbenchLocalizedDisplayName
-          )
+          if cachePresentation.state == .stale {
+            Label("上次预览，刷新后再核对图片", systemImage: "clock").font(.workbenchMetadata)
+          } else {
+            WorkspaceTaskSEOSocialImageSummary(
+              value: imagePresentation.value,
+              warning: imagePresentation.warning,
+              sourceName: snapshot.imageSource.workbenchLocalizedDisplayName
+            )
+            if imagePresentation.warning != nil && !store.privateContentDisplay(for: draft).isMasked
+            {
+              ArticleCoverPicker(draft: $draft) { store.refreshSEOSocialPreview(for: draft) }
+            }
+          }
+          Button("放大分享预览") { enlarged = true }
+            .sheet(isPresented: $enlarged) {
+              VStack {
+                Button("关闭") { enlarged = false }.keyboardShortcut(.cancelAction)
+                ScrollView {
+                  ForEach(snapshot.cards) { card in
+                    socialPreviewBudgetSummary(card)
+                    socialPreviewCard(card)
+                  }
+                }
+              }.padding().frame(width: 650, height: 540)
+            }
           Text(snapshot.canonicalURLText)
             .font(.workbenchMetadata.monospaced())
             .foregroundStyle(.workbenchSecondary)
@@ -248,6 +277,13 @@ struct WorkspaceTaskSEOSection: View {
         candidate.draftID == draft.id
       else { return }
       presentation = candidate
+      if autoRefresh && candidate.cachePresentation.needsManualRefresh {
+        try await Task.sleep(for: .milliseconds(650))
+        guard !Task.isCancelled, expectedKey == presentationKey,
+          draft.id == candidate.draftID, store.activeProfileID == draft.siteProfileID
+        else { return }
+        store.refreshSEOSocialPreview(for: draft)
+      }
     } catch is CancellationError {
       return
     } catch {
@@ -601,127 +637,7 @@ struct WorkspaceTaskSEOSection: View {
   }
 }
 
-struct WorkspaceTaskChecksState {
-  let issues: [PreflightIssue]
-  let publicRisk: PublicRiskSummary
-  let deploymentStatus: DeploymentStatusSnapshot?
-  let deploymentSourceContext: DeploymentSourceContext?
-
-  var errorCount: Int {
-    issues.filter { $0.severity == .error }.count
-  }
-
-  var warningCount: Int {
-    issues.filter { $0.severity == .warning }.count
-  }
-}
-
-struct WorkspaceTaskChecksActions {
-  let rerunPreflight: () -> Void
-}
-
-struct WorkspaceTaskChecksSection: View {
-  let state: WorkspaceTaskChecksState
-  let actions: WorkspaceTaskChecksActions
-  @Environment(\.showPublishChecks) private var showPublishChecks
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 14) {
-      InspectorSection("摘要") {
-        InspectorStatRow(title: "错误", value: "\(state.errorCount)", systemImage: "xmark.octagon")
-        InspectorStatRow(
-          title: "警告", value: "\(state.warningCount)", systemImage: "exclamationmark.triangle")
-        InspectorStatRow(
-          title: "公开风险", value: state.publicRisk.statusTitle,
-          systemImage: state.publicRisk.isClear ? "lock.open" : "lock.shield")
-
-        Button {
-          actions.rerunPreflight()
-        } label: {
-          Label("重新检查", systemImage: "arrow.clockwise")
-        }
-        .controlSize(.small)
-      }
-
-      InspectorSection("公开风险") {
-        publicRiskSummaryBlock(state.publicRisk)
-      }
-
-      if let deploymentStatus = state.deploymentStatus,
-        deploymentStatus.level == .failed
-          || deploymentStatus.level == .running
-          || deploymentStatus.signals.contains(where: { !$0.logExcerpt.isEmpty })
-      {
-        WorkspaceDeploymentLogInspectorSection(
-          snapshot: deploymentStatus, sourceContext: state.deploymentSourceContext)
-      }
-
-      InspectorSection("问题") {
-        if state.issues.isEmpty {
-          Label("当前文章检查通过", systemImage: "checkmark.circle")
-            .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
-        } else {
-          PublishChecksLink(
-            summary: String(
-              localized: "\(state.errorCount) 个错误 · \(state.warningCount) 个警告"),
-            action: showPublishChecks
-          )
-        }
-      }
-    }
-  }
-
-  private func publicRiskSummaryBlock(_ summary: PublicRiskSummary) -> some View {
-    VStack(alignment: .leading, spacing: 6) {
-      HStack(spacing: 8) {
-        Image(systemName: summary.isClear ? "lock.open" : "lock.shield")
-          .foregroundStyle(
-            summary.isClear
-              ? WorkbenchTheme.neutral
-              : (summary.errorCount > 0 ? WorkbenchTheme.risk : WorkbenchTheme.warning)
-          )
-          .frame(width: 16)
-        VStack(alignment: .leading, spacing: 2) {
-          Text(summary.statusTitle)
-            .font(.workbenchBody.weight(.medium))
-          Text(summary.statusMessage)
-            .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
-            .lineLimit(3)
-        }
-      }
-
-      if !summary.isClear {
-        HStack(spacing: 10) {
-          Label("\(summary.errorCount) 错误", systemImage: "xmark.octagon")
-            .foregroundStyle(
-              summary.errorCount > 0 ? WorkbenchTheme.risk : WorkbenchTheme.secondaryText)
-          Label("\(summary.warningCount) 警告", systemImage: "exclamationmark.triangle")
-            .foregroundStyle(
-              summary.warningCount > 0 ? WorkbenchTheme.warning : WorkbenchTheme.secondaryText)
-        }
-        .font(.workbenchMetadata)
-
-        ForEach(summary.issues.prefix(3)) { issue in
-          let issueTitle = "\(issue.severity.localizedDisplayName) · \(issue.title)"
-          Text(issueTitle)
-            .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
-            .workbenchTruncatedTitle(issueTitle)
-        }
-      }
-    }
-    .padding(WorkbenchSpacing.control)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(
-      WorkbenchBackgroundStyle.card,
-      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
-  }
-}
-
-/// Article issues are listed and fixed only in 发布检查; other surfaces link there.
-private struct PublishChecksLink: View {
+struct PublishChecksLink: View {
   let summary: String
   let action: (@MainActor () -> Void)?
 
@@ -739,4 +655,23 @@ private struct PublishChecksLink: View {
       }
     }
   }
+}
+
+struct WorkspaceTaskChecksState {
+  let issues: [PreflightIssue]
+  let publicRisk: PublicRiskSummary
+  let deploymentStatus: DeploymentStatusSnapshot?
+  let deploymentSourceContext: DeploymentSourceContext?
+
+  var errorCount: Int {
+    issues.filter { $0.severity == .error }.count
+  }
+
+  var warningCount: Int {
+    issues.filter { $0.severity == .warning }.count
+  }
+}
+
+struct WorkspaceTaskChecksActions {
+  let rerunPreflight: () -> Void
 }

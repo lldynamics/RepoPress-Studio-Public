@@ -407,7 +407,7 @@ struct ArticleInspectorTabs: View {
   }
 
   private var seoContent: some View {
-    WorkspaceTaskSEOSection(draft: draft, store: store)
+    WorkspaceTaskSEOSection(draft: $draft, store: store)
   }
 
   private var imageContent: some View {
