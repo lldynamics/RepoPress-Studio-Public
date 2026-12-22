@@ -50,7 +50,9 @@ struct SettingsView: View {
     self.revokeActiveBrowserSessions = revokeActiveBrowserSessions
     _navigationSession = State(
       initialValue: SettingsNavigationSession(
-        selectedRoute: initialRoute ?? Self.initialSettingsRoute()
+        selectedRoute: initialRoute
+          ?? SettingsNavigation.restoredRoute(
+            defaults: .standard, recoveryURL: SettingsNavigation.tabRecoveryURL)
       )
     )
   }
@@ -73,15 +75,14 @@ struct SettingsView: View {
     .navigationTitle("设置")
     .onAppear {
       applyRequestedSettingsTab(requestedSettingsTabID)
-      lastViewedSettingsTabID = selectedSettingsTab.id
       store.setAutomaticallyRefreshPreflightOnEdit(autoRunPreflight)
       requestDetailScroll(to: selectedSubsection)
     }
     .onChange(of: requestedSettingsTabID) { _, requestedTabID in
       applyRequestedSettingsTab(requestedTabID)
     }
-    .onChange(of: navigationSession.selectedRoute) { _, route in
-      lastViewedSettingsTabID = route.tab.id
+    .onChange(of: navigationSession.selectedRoute, initial: true) { _, route in
+      rememberTab(route.tab)
     }
     .onChange(of: matchingSearchItems.map(\.id)) { _, _ in
       searchSession.reconcileResults(matchingSearchItems)
@@ -405,14 +406,10 @@ struct SettingsView: View {
     )
   }
 
-  private static func initialSettingsRoute() -> SettingsRoute {
-    WorkspaceModuleVisibility.load(defaults: .standard).resolvedSettingsRoute(
-      SettingsRoute.restored(
-        lastViewedID: UserDefaults.standard.string(
-          forKey: SettingsNavigation.lastViewedTabStorageKey
-        )
-      )
-    )
+  private func rememberTab(_ tab: SettingsTab) {
+    lastViewedSettingsTabID = tab.id
+    WorkbenchPreferenceRecovery.record(
+      tab.id, at: SettingsNavigation.tabRecoveryURL, flushed: UserDefaults.standard.synchronize())
   }
 
   private var activeProfileBinding: Binding<SiteProfile> {

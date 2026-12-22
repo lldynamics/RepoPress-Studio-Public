@@ -40,7 +40,7 @@
       "Sources/PersonalSitePublisherMac/Views/RSS/RSSReaderView+ArticleActions.swift": 712,
       "Sources/PersonalSitePublisherMac/Views/Repository/RepositoryMergeConflictView.swift": 778,
       "Sources/PersonalSitePublisherMac/Views/Repository/RepositoryWorkspaceOverviewSections.swift": 754,
-      "Sources/PersonalSitePublisherMac/Views/Settings/SettingsView.swift": 616,
+      "Sources/PersonalSitePublisherMac/Views/Settings/SettingsView.swift": 613,
       "Sources/PersonalSitePublisherMac/Views/Settings/StorageManagementView.swift": 623,
       "Sources/PersonalSitePublisherMac/Views/Shared/SharedViews.swift": 658,
       "Sources/PersonalSitePublisherMac/Views/Site/ContentHealthDetailView.swift": 680,

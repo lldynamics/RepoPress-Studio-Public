@@ -14,7 +14,7 @@ struct AppearanceSettingsView: View {
   private var accentPaletteRawValue = WorkbenchAccentPalette.emerald.rawValue
   @AppStorage(WorkbenchAppearanceMode.storageKey)
   private var appearanceModeRawValue = WorkbenchAppearanceMode.system.rawValue
-  @AppStorage(WorkbenchTextScalePreference.storageKey)
+  @AppStorage(WorkbenchTextScalePreference.registeredStorageKey)
   private var textScaleRawValue = WorkbenchTextScalePreference.standard.rawValue
   @WorkspaceModuleVisibilityStorage
   private var moduleVisibility
@@ -154,7 +154,7 @@ struct AppearanceSettingsView: View {
   private func textScalePicker() -> some View {
     WorkbenchScaledMenuPicker(
       title: String(localized: "界面字号"),
-      selection: $textScaleRawValue,
+      selection: WorkbenchTextScalePreference.recoverableSelection($textScaleRawValue),
       options: WorkbenchTextScalePreference.allCases.map {
         .init(value: $0.rawValue, title: $0.title)
       },

@@ -125,6 +125,17 @@ enum SettingsDestination: Hashable, Identifiable, Sendable {
 enum SettingsNavigation {
   static let requestedTabStorageKey = "settingsRequestedTabID"
   static let lastViewedTabStorageKey = "settingsLastViewedTabID"
+  static let tabRecoveryURL = WorkbenchPreferenceRecovery.location(
+    home: URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true),
+    bundleID: Bundle.main.bundleIdentifier, name: "unsaved-settings-tab")
+
+  static func restoredRoute(defaults: UserDefaults, recoveryURL: URL) -> SettingsRoute {
+    let tabID =
+      defaults.string(forKey: lastViewedTabStorageKey)
+      ?? WorkbenchPreferenceRecovery.read(recoveryURL)
+    return WorkspaceModuleVisibility.load(defaults: defaults).resolvedSettingsRoute(
+      SettingsRoute.restored(lastViewedID: tabID))
+  }
 
   static func initialTab(lastViewedTabID: String?) -> SettingsTab {
     SettingsTab.tab(forRequestedID: lastViewedTabID ?? "") ?? .token

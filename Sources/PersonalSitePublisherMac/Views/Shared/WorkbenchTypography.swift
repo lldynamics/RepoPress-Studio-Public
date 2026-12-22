@@ -13,7 +13,8 @@ enum WorkbenchTextScale {
   static let standard: CGFloat = 1
   static let shared = WorkbenchTextScaleState(
     preference: .resolved(
-      rawValue: UserDefaults.standard.string(forKey: WorkbenchTextScalePreference.storageKey))
+      rawValue: UserDefaults.standard.string(
+        forKey: WorkbenchTextScalePreference.registeredStorageKey))
   )
 
   static var current: CGFloat {
@@ -46,7 +47,7 @@ final class WorkbenchTextScaleState: Observable, Sendable {
 }
 
 private struct WorkbenchTypographyModifier: ViewModifier {
-  @AppStorage(WorkbenchTextScalePreference.storageKey)
+  @AppStorage(WorkbenchTextScalePreference.registeredStorageKey)
   private var preferenceRawValue = WorkbenchTextScalePreference.standard.rawValue
 
   func body(content: Content) -> some View {
