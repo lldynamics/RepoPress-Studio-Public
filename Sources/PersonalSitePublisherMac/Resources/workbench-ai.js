@@ -854,14 +854,7 @@ window.workbenchAI = (() => {
       dismissProposal();
       return;
     }
-    currentProposal = {
-      original,
-      proposedTitle: payload.proposedTitle,
-      proposedSummary: payload.proposedSummary,
-      proposedSlug: payload.proposedSlug,
-      proposedTags: payload.proposedTags,
-      proposedBodyMarkdown: payload.proposedBodyMarkdown
-    };
+    currentProposal = { ...payload, original };
     const availableFields = [];
     const hasTitle = typeof payload.proposedTitle === 'string' && Boolean(payload.proposedTitle.trim());
     const hasSummary = typeof payload.proposedSummary === 'string' && Boolean(payload.proposedSummary.trim());
@@ -933,8 +926,9 @@ window.workbenchAI = (() => {
     if (hasSlug) appendField('slug', ui("建议网址别名"), payload.proposedSlug);
     if (hasTags) appendField('tags', ui("建议标签"), payload.proposedTags.join('、'));
     if (hasBody) {
-      const ctx = readDraftContext();
-      appendField('body', ui("建议正文对比"), buildStructuredDiffElement(ctx.bodyMarkdown, payload.proposedBodyMarkdown));
+      const view=buildStructuredDiffElement(original.bodyMarkdown,payload.proposedBodyMarkdown);
+      window.RepoPressTools.selectionDiff(view,original,payload.proposedBodyMarkdown,ui);
+      appendField('body', ui("建议正文对比"),view);
     }
 
     const actions = document.createElement('div');

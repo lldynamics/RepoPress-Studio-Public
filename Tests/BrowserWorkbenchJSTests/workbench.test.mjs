@@ -1740,6 +1740,14 @@ test('Source triage combines annotations and suggests normalized URL or title ma
     'First\nmy note\n\nSecond');
 });
 
+test('AI selection review identifies a change that also rewrites the rest of the article', () => {
+  const tools = require(path.join(RESOURCES_DIR, 'workbench-tools.js'));
+  const original={bodyMarkdown:'a海洋b',selectionStart:1,selectionEnd:3,selectedText:'海洋'};
+  assert.deepEqual(tools.selectionChange(original,'a山川b'),{before:'海洋',after:'山川'});
+  assert.deepEqual(tools.selectionChange(original,'x山川b'),{outside:true});
+  assert.equal(tools.selectionChange({...original,selectedText:'stale'},'a山川b'),null);
+});
+
 test('Dashboard limits published trends to public site articles and groups only reviewed files', () => {
   const studio = require(path.join(RESOURCES_DIR, 'workbench-studio.js'));
   const publish = require(path.join(RESOURCES_DIR, 'workbench-publish.js'));

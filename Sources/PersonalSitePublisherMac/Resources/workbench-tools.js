@@ -118,12 +118,67 @@
     return configs;
   }
 
+  function selectionChange(original,proposed) {
+    const {bodyMarkdown:body,selectionStart:start,selectionEnd:end,selectedText}=original;
+    if (!selectedText || !Number.isInteger(start) || !Number.isInteger(end) ||
+        typeof body!=='string' || body.slice(start,end)!==selectedText) return null;
+    const head=body.slice(0,start),tail=body.slice(end);
+    if (!proposed.startsWith(head) || !proposed.endsWith(tail) || proposed.length<head.length+tail.length) return {outside:true};
+    return {before:selectedText,after:proposed.slice(start,proposed.length-tail.length)};
+  }
+  function selectionDiff(view,original,proposed,ui) {
+    const change=selectionChange(original,proposed);
+    if (!change) return;
+    const {node}=window.RepoPressFlow;
+    const summary=node('section',null,'selection-review');
+    if (change.outside) summary.append(node('strong',ui('建议还涉及选区外内容，请核对完整差异。')));
+    else summary.append(node('strong',ui('原选区')),node('pre',change.before,'review-removed'),
+      node('strong',ui('建议选区')),node('pre',change.after,'review-added'));
+    view.prepend(summary);
+  }
   function personalize(ctx) {
+    const { $,ui,modal,notice }=ctx;
+    const {read,write,node,button,field}=window.RepoPressFlow;
+    $('ai-example').onclick=()=>{
+      const dlg=modal('ai-examples',ui('写作预设与范例'));
+      const storage='repopress.examples.'+ctx.scope();
+      const list=node('div',null,'tool-picks');
+      const name=node('input'), instruction=node('textarea'),example=node('textarea');
+      name.maxLength=40;instruction.rows=3;example.rows=5;example.maxLength=2800;
+      function paint() {
+        list.replaceChildren();
+        for(const item of read(storage,[])) {
+          list.append(button(item.name,()=>{
+            name.value=item.name;instruction.value=item.instruction;example.value=item.example;
+          }),button(ui('移除'),()=>{
+            write(storage,read(storage,[]).filter(i=>i.name!==item.name));paint();
+          }));
+        }
+      }
+      dlg.append(node('p',ui('预设保存在本浏览器。填入对话后可继续编辑，点击发送才会提交。'),'muted'),list,
+        field(ui('预设名称'),name),field(ui('写作要求'),instruction),field(ui('参考范例'),example),
+        button(ui('保存预设'),()=>{
+          const title=name.value.trim();
+          if(!title || !instruction.value.trim()) return (title ? instruction : name).focus();
+          if (!write(storage,[{name:title,instruction:instruction.value,example:example.value},
+            ...read(storage,[]).filter(i=>i.name!==title)].slice(0,16))) return notice(ui('浏览器无法保存偏好。'),true);
+          paint();
+        }),button(ui('填入对话'),()=>{
+          if(storage!=='repopress.examples.'+ctx.scope()) return dlg.close();
+          const input=$('aiChatInput');
+          input.value=[input.value,instruction.value,example.value.trim()?ui('参考范例')+'\n'+example.value:'']
+            .filter(Boolean).join('\n\n');
+          input.dispatchEvent(new Event('input',{bubbles:true}));
+          dlg.close();input.focus();
+        },'primary'));
+      paint();dlg.showModal();
+    };
     window.addEventListener('workbench-disconnect',()=>{
+      $('ai-examples')?.close();
       try {for(const k of Object.keys(localStorage)) if(k.startsWith('repopress.pins.') && k.endsWith('.recent')) localStorage.removeItem(k);} catch {}
     });
   }
-  const exported={setupQueries,personalize,splitters};
+  const exported={setupQueries,personalize,selectionDiff,selectionChange,splitters};
   if(typeof window!=='undefined') window.RepoPressTools=exported;
   if(typeof module!=='undefined') module.exports=exported;
 })();
