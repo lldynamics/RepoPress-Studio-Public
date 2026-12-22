@@ -30,6 +30,7 @@
   <script defer src="/workbench-search.js"></script>
   <script defer src="/workbench-assets.js"></script>
   <script defer src="/workbench-notebook.js"></script>
+  <script defer src="/workbench-studio.js"></script>
   <script defer src="/workbench-editor.js"></script>
   <script defer src="/workbench.js"></script>
   <script defer src="/workbench-ai.js"></script>
@@ -178,6 +179,7 @@
         <ul id="drafts"></ul><p id="empty-list" class="muted" role="status" hidden>还没有文章。</p>
         <button id="search-retry" class="text-button" type="button" hidden>重试</button>
         <div class="writing-sidebar-footer">
+          <button type="button" id="studio-home-button">写作首页</button>
           <button type="button" id="saved-views">常用筛选</button>
           <button type="button" id="show-calendar">写作日历</button>
           <details id="recycled-drafts"><summary>回收站</summary><div id="recycled-list"></div></details>
@@ -246,6 +248,7 @@
             <details><summary>查看 Mac 当前版本</summary><pre id="remote-body"></pre></details>
             <div class="button-row"><button id="preview-merge" type="button" class="primary" hidden>预览合并</button><button id="merge" type="button">使用我的编辑结果</button><button id="use-remote" type="button">采用 Mac 版本</button></div>
           </section>
+          <p id="peer-status" class="review-panel" role="status" hidden></p>
           <section id="publish-panel" class="review-panel" hidden aria-labelledby="publish-title">
             <h2 id="publish-title">确认单篇发布</h2><p id="publish-summary"></p>
             <ul id="publish-files"></ul>
@@ -359,6 +362,7 @@
             <section class="detail-group detail-card-stack" aria-label="发布状态与预览">
               <label class="site-draft-option" id="site-draft-option"><input id="site-draft" type="checkbox"> 网站草稿（暂不上线）</label>
               <label class="save-preference"><input type="checkbox" id="autosave-mac" checked> 自动保存到 Mac</label>
+              <button type="button" id="offline-shelf">离线写作</button>
               <details class="file-actions"><summary>导出与文件操作</summary>
               <div class="inspector-btn-grid">
                 <button id="site-preview" type="button"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg><span>站点实景</span></button>

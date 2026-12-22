@@ -1135,6 +1135,7 @@
     detail.replaceChildren();
     function dayDetail(entry) {
       detail.replaceChildren();
+      window.workbenchStudio.agenda(entry.day,detail);
       for (const [label, items] of [[ui("发表的文章"), entry.articles], [ui("正文保存记录"), entry.changes]]) {
         const heading = document.createElement('h3');
         heading.textContent = entry.day + ' · ' + label + '（' + items.length + '）';
@@ -1156,6 +1157,10 @@
       cell.textContent = String(index + 1);
       cell.setAttribute('aria-label', entry.day + ui("，发表 ") + entry.articles.length + ui(" 篇，修改 ") + entry.changes.length + ui(" 篇"));
       if (entry.articles.length || entry.changes.length) cell.classList.add('active-day');
+      if (window.workbenchStudio.reviews(entry.day).length) {
+        cell.classList.add('review-day');
+        cell.setAttribute('aria-label',cell.getAttribute('aria-label')+' · '+ui('计划复查'));
+      }
       cell.onclick = () => { for (const other of grid.querySelectorAll('button')) other.removeAttribute('aria-current');
         cell.setAttribute('aria-current','date'); dayDetail(entry); };
       grid.append(cell);
@@ -3043,6 +3048,7 @@
     remember(activeKey,null);
     await list(); await readRecycleBin(); renderControls(); showList();
   });
+  window.workbenchStudio = window.RepoPressStudio.connect(environment);
   window.RepoPressNotebook = window.RepoPressNotebook.connect(environment);
   window.workbenchAssets = window.RepoPressAssets.connect(environment);
   window.RepoPressEditor.connect(environment);
@@ -3073,7 +3079,7 @@
   const listMenus = document.querySelector('.article-list-menus');
   const listItems = [
     [$('article-filter'), $('compact-article-filters')], [document.querySelector('.list-options'), $('compact-article-filters')],
-    [$('saved-views'), $('compact-list-tools')],
+    [$('studio-home-button'), $('compact-list-tools')], [$('saved-views'), $('compact-list-tools')],
     [$('show-calendar'), $('compact-list-tools')], [$('recycled-drafts'), $('compact-list-tools')]
   ].map(([item, menu]) => {
     const place = document.createComment(item.id || item.className);

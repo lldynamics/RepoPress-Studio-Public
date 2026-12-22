@@ -135,6 +135,14 @@
       const shift = isMac ? '⇧' : 'Shift+';
       return [
         {
+          label: ui('写作首页'), keywords:['home','dashboard'],
+          available:()=>areas.writing,run:()=>$('studio-home-button').click()
+        },
+        {
+          label: ui('离线写作'), keywords:['offline'],
+          available:()=>areas.writing,run:()=>$('offline-shelf').click()
+        },
+        {
           label: ui("新建站点文章"),
           keywords: ['new', 'create', 'draft', 'post'],
           available: () => areas.writing && !$('new').disabled,

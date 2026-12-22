@@ -1739,3 +1739,15 @@ test('Source triage combines annotations and suggests normalized URL or title ma
   assert.equal(notes.excerpt({body:'body',annotations:[{quote:'First',note:'my note'},{quote:'Second'}]}),
     'First\nmy note\n\nSecond');
 });
+
+test('Dashboard limits published trends to public site articles and groups only reviewed files', () => {
+  const studio = require(path.join(RESOURCES_DIR, 'workbench-studio.js'));
+  const publish = require(path.join(RESOURCES_DIR, 'workbench-publish.js'));
+  const row={date:'2026-05-19',siteDraft:false,updatedAt:'2026-01-15'};
+  const data=studio.activity([row,{...row,siteDraft:true},{...row,isPrivate:true},{...row,date:'2026-06-01'}],
+    new Date(2026,4,20));
+  assert.deepEqual(data.weeks,[0,0,0,1]);
+  const grouped=publish.fileGroups({files:['a','c'],changedFiles:[{path:'a',status:'D'},{path:'b',status:'A'}]},x=>x);
+  assert.deepEqual(Array.from(grouped.values()).flat(),['a','c']);
+  assert.deepEqual(grouped.get('删除'),['a']);
+});
