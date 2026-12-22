@@ -39,6 +39,10 @@ extension WorkbenchStore {
       recovery.writingActivity = nil
       recovery.workspaceExchangeMetadata = nil
       recovery.publishReminderAt = nil
+      recovery.reviewDueAt = nil
+      recovery.reviewIntervalDays = nil
+      recovery.seriesName = nil
+      recovery.seriesPosition = nil
       recovery.createdAt = Date()
       recovery.markMetadataUpdated(at: recovery.createdAt)
       recoveryID = recovery.id

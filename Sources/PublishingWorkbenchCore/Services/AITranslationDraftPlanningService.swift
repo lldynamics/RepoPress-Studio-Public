@@ -225,6 +225,10 @@ public enum AITranslationDraftPlanningService {
     translated.translationLink = link
     // Reminders belong to each article and are never copied into a translation.
     translated.publishReminderAt = nil
+    translated.reviewDueAt = nil
+    translated.reviewIntervalDays = nil
+    translated.seriesName = nil
+    translated.seriesPosition = nil
     if let profile, profile.siteKind != .hugo {
       translated.translationKey = nil
     }

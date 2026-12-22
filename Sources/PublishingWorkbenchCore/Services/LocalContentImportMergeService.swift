@@ -63,6 +63,10 @@ public struct LocalContentImportMergeService: Sendable {
         updated.translationLink = existing.translationLink
         // Reminder scheduling is local state and is never carried by Markdown.
         updated.publishReminderAt = existing.publishReminderAt
+        updated.reviewDueAt = existing.reviewDueAt
+        updated.reviewIntervalDays = existing.reviewIntervalDays
+        updated.seriesName = existing.seriesName
+        updated.seriesPosition = existing.seriesPosition
         guard existing != updated else { continue }
 
         replacedDrafts.append(existing)

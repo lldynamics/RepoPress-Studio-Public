@@ -146,6 +146,10 @@ public struct ArticleDraftMetadataProjection: Encodable, Equatable, Hashable, Se
   public let permalink: String?
   public let translationKey: String?
   public let publishReminderAt: Date?
+  public let reviewDueAt: Date?
+  public let reviewIntervalDays: Int?
+  public let seriesName: String?
+  public let seriesPosition: Int?
   public let draft: Bool
   public let visibility: ArticleVisibility
   public let summary: String
@@ -178,6 +182,10 @@ public struct ArticleDraftMetadataProjection: Encodable, Equatable, Hashable, Se
     permalink = draft.permalink
     translationKey = draft.translationKey
     publishReminderAt = draft.publishReminderAt
+    reviewDueAt = draft.reviewDueAt
+    reviewIntervalDays = draft.reviewIntervalDays
+    seriesName = draft.seriesName
+    seriesPosition = draft.seriesPosition
     self.draft = draft.draft
     visibility = draft.visibility
     summary = draft.summary

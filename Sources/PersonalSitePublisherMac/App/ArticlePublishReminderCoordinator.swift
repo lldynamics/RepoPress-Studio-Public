@@ -50,6 +50,11 @@ final class ArticlePublishReminderCoordinator: NSObject, UNUserNotificationCente
     }
   }
 
+  func refreshAfterPermissionChange() {
+    requestedPlans = nil
+    scheduleReconciliation()
+  }
+
   private func scheduleReconciliation() {
     let plans = currentPlans()
     guard plans != requestedPlans else { return }
@@ -94,7 +99,7 @@ final class ArticlePublishReminderCoordinator: NSObject, UNUserNotificationCente
       // center; replace a request only when its date or title changed.
       if let existing = pendingByID[plan.identifier], Self.matches(existing, plan) { continue }
       let content = UNMutableNotificationContent()
-      content.title = String(localized: "文章到期发布提醒")
+      content.title = plan.isReview ? String(localized: "复查文章内容与链接") : String(localized: "文章到期发布提醒")
       content.body = plan.title
       content.sound = .default
       content.userInfo = ["draftID": plan.draftID.uuidString]

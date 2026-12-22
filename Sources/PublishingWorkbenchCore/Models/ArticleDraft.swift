@@ -95,6 +95,11 @@ public struct ArticleDraft: Identifiable, Codable, Hashable, Sendable {
   public var translationLink: AITranslationDraftLink?
   /// Optional local reminder, independent from the article's public date.
   public var publishReminderAt: Date?
+  /// Local editorial metadata, excluded from site front matter.
+  public var reviewDueAt: Date?
+  public var reviewIntervalDays: Int?
+  public var seriesName: String?
+  public var seriesPosition: Int?
   /// Stable identity for built-in software guides. This is intentionally
   /// independent from the editable title and slug so user content with the
   /// same slug is never mistaken for an installed guide.
@@ -308,30 +313,6 @@ public struct ArticleDraft: Identifiable, Codable, Hashable, Sendable {
   public var pendingSlugRedirectPaths: [String] {
     get { pendingSlugRedirectPathsStorage ?? [] }
     set { pendingSlugRedirectPathsStorage = newValue.isEmpty ? nil : newValue }
-  }
-
-  public mutating func recordPendingSlugRedirectPath(_ path: String) {
-    let normalized = Self.normalizedRedirectPath(path)
-    guard normalized != "/", !pendingSlugRedirectPaths.contains(normalized) else { return }
-    pendingSlugRedirectPaths.append(normalized)
-  }
-
-  public mutating func clearPendingSlugRedirectPaths() {
-    pendingSlugRedirectPathsStorage = nil
-  }
-
-  private static func normalizedRedirectPath(_ value: String) -> String {
-    var path = value.trimmedForPublishing
-    path = String(path.split(separator: "#", maxSplits: 1).first ?? "")
-    path = String(path.split(separator: "?", maxSplits: 1).first ?? "")
-    guard !path.isEmpty,
-      !path.contains("://"),
-      !path.hasPrefix("//"),
-      !path.contains("\\")
-    else { return "/" }
-    let components = path.split(separator: "/").map(String.init)
-    guard !components.contains("..") else { return "/" }
-    return "/" + components.joined(separator: "/") + "/"
   }
 
   public var scope: ArticleDraftScope {

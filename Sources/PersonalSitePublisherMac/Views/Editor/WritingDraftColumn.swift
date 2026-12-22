@@ -411,7 +411,12 @@ struct WritingCalendarHost: View {
 
   /// Keep the snapshot and open actions accessible to window-free behavior tests.
   var calendarView: WritingCalendarView {
-    WritingCalendarView(
+    let progress = EditorialPlanning.progress(
+      store.drafts.filter {
+        $0.scope == scope && !store.privateContentDisplay(for: $0).isMasked
+      })
+    return WritingCalendarView(
+      weeklyAdded: progress.added, writingStreak: progress.streak,
       scopeTitle: scope.isGeneral ? String(localized: "仅本地草稿") : profile.name,
       loadMonth: { month, start, end, timeZone in
         await loadMonth(month, start: start, end: end, timeZone: timeZone)

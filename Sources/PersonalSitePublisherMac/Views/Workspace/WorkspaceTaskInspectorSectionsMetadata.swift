@@ -92,6 +92,9 @@ struct WorkspaceTaskMetadataSection: View {
         }
       }
       .accessibilityIdentifier("article-metadata-advanced")
+      if !store.privateContentDisplay(for: draft).isMasked {
+        EditorialPlanningSection(draft: $draft, store: store).id(draft.id)
+      }
       LocalArticleRecommendationSection(draft: draft, store: store)
         .id(draft.id)
       ArticleBacklinksSection(draft: draft, store: store)

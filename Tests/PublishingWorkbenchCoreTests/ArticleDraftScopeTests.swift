@@ -1,4 +1,5 @@
 import Foundation
+import PublishingDomainContracts
 import PublishingSyncCore
 import XCTest
 @testable import PublishingWorkbenchCore
@@ -429,5 +430,89 @@ final class WorkbenchArticleStateTests: XCTestCase {
     XCTAssertEqual(store.selectedDraftID, second.id)
     store.setArticleState(.published, for: first.id)
     XCTAssertEqual(store.draft(for: first.id), updated)
+  }
+}
+
+final class EditorialPlanningTests: XCTestCase {
+  private let profile = SiteProfile.defaultProfile
+
+  private func article(_ slug: String, position: Int) -> ArticleDraft {
+    var value = ArticleDraft(
+      siteProfileID: profile.id, title: slug, slug: slug, draft: false,
+      status: .published)
+    value.seriesName = "Tutorials"
+    value.seriesPosition = position
+    return value
+  }
+
+  func testSeriesOrderAndDirectoryExcludeOtherSitesPrivateAndUnpublishedLinks() {
+    var second = article("second", position: 2)
+    second.title = "Second [edition]"
+    let first = article("first", position: 1)
+    var hidden = article("hidden", position: 3)
+    hidden.visibility = .private
+    var general = ArticleDraft.emptyGeneralDraft(editingProfile: profile)
+    general.seriesName = "Tutorials"
+    var other = ArticleDraft(siteProfileID: UUID(), title: "Another site")
+    other.seriesName = "Tutorials"
+    var pending = article("pending", position: 4)
+    pending.draft = true
+    let result = EditorialPlanning.series(
+      for: first, among: [second, hidden, other, first, general, pending], profile: profile)
+    XCTAssertEqual(result.map(\.id), [first.id, second.id, pending.id])
+    let directory = EditorialPlanning.directory(result, profile: profile)
+    XCTAssertTrue(directory.contains("[first]("))
+    XCTAssertTrue(directory.contains("[Second &#91;edition&#93;]("))
+    XCTAssertFalse(directory.contains("pending"))
+    XCTAssertTrue(EditorialPlanning.series(for: hidden, among: result, profile: profile).isEmpty)
+  }
+
+  func testReviewAndSeriesPersistWithoutChangingPublishedContentOrDate() throws {
+    var draft = article("planning", position: 2)
+    let before = draft
+    let now = Date(timeIntervalSince1970: 1_000)
+    draft.reviewDueAt = now.addingTimeInterval(600)
+    draft.reviewIntervalDays = 30
+    draft.publishReminderAt = now.addingTimeInterval(600)
+    draft.seriesName = "Lessons"
+    draft.seriesPosition = 3
+    let decoded = try JSONDecoder().decode(ArticleDraft.self, from: JSONEncoder().encode(draft))
+    XCTAssertEqual(decoded.reviewDueAt, draft.reviewDueAt)
+    XCTAssertEqual(decoded.reviewIntervalDays, 30)
+    XCTAssertEqual(decoded.seriesName, "Lessons")
+    XCTAssertEqual(decoded.seriesPosition, 3)
+    XCTAssertEqual(decoded.repositoryContentFingerprint, before.repositoryContentFingerprint)
+    XCTAssertEqual(decoded.date, before.date)
+    XCTAssertNotEqual(
+      ArticleDraftMetadataProjection(draft: decoded), ArticleDraftMetadataProjection(draft: before))
+    let plans = ArticlePublishReminderPlan.plans(for: [decoded], now: now)
+    XCTAssertEqual(plans.map(\.isReview), [false, true])
+    XCTAssertEqual(Set(plans.map(\.identifier)).count, 2)
+    XCTAssertTrue(
+      ArticlePublishReminderPlan.plans(for: [decoded], now: now.addingTimeInterval(601)).isEmpty)
+    draft.visibility = .private
+    XCTAssertEqual(ArticlePublishReminderPlan.plans(for: [draft], now: now).last?.title, "")
+  }
+
+  func testWeekStartsOnMondayAndStreakCountsDistinctSaveDaysAcrossWeeks() throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+    let monday = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 21)))
+    let sunday = monday.addingTimeInterval(-86400)
+    var first = article("first", position: 1)
+    var previous = first
+    first.bodyMarkdown = "one"
+    first.recordLocalBodySave(replacing: previous, at: sunday, timeZone: calendar.timeZone)
+    previous = first
+    first.bodyMarkdown = "one two three"
+    first.recordLocalBodySave(replacing: previous, at: monday, timeZone: calendar.timeZone)
+    let progress = EditorialPlanning.progress([first], today: monday, calendar: calendar)
+    XCTAssertEqual(progress.added, 2)
+    XCTAssertEqual(progress.streak, 2)
+    XCTAssertEqual(
+      EditorialPlanning.progress(
+        [first], today: monday.addingTimeInterval(86400), calendar: calendar
+      ).streak, 0)
+    XCTAssertEqual(EditorialPlanning.progress([], today: monday, calendar: calendar).added, 0)
   }
 }
