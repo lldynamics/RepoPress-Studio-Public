@@ -5,13 +5,14 @@ const PAIRING_TTL_MS = 2 * 60_000;
 const SESSION_TTL_MS = 8 * 60 * 60_000;
 const REMEMBER_HTTPS_TTL_MS = 365 * 24 * 60 * 60_000;
 const REMEMBER_PLAIN_HTTP_TTL_MS = 14 * 24 * 60 * 60_000;
-const MAX_PAIRINGS = 8;
+const MAX_PAIRINGS = 24;
 const MAX_SESSIONS = 32;
 const MAX_REMEMBERED_DEVICES = 32;
 const PAIR_RATE_WINDOW_MS = 60_000;
 const MAX_FAILED_PAIR_ATTEMPTS = 20;
+const MAX_GLOBAL_FAILURES = 200;
 export const DEVICE_COOKIE_NAME = '__Host-RepoPressDevice';
-const DEVICE_KEY_RE = /^[\x21-\x7e]{16,128}$/u;
+const DEVICE_KEY_RE = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 const HEX64_RE = /^[a-f0-9]{64}$/u;
 const SHORT_ID_RE = /^[0-9A-F]{8}$/u;
 
@@ -28,12 +29,16 @@ export function parseCookieHeader(rawHeader) {
   return cookies;
 }
 
-export function buildDeviceCookieHeader(token, maxAgeSeconds) {
-  return `${DEVICE_COOKIE_NAME}=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAgeSeconds}`;
+function deviceCookieName(origin) {
+  return origin?.startsWith('http:') ? 'RepoPressLoopbackDevice' : DEVICE_COOKIE_NAME;
 }
 
-export function buildClearDeviceCookieHeader() {
-  return `${DEVICE_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`;
+export function buildDeviceCookieHeader(token, maxAgeSeconds, origin) {
+  return `${deviceCookieName(origin)}=${token}; Path=/; HttpOnly;${origin?.startsWith('http:') ? '' : ' Secure;'} SameSite=Strict; Max-Age=${maxAgeSeconds}`;
+}
+
+export function buildClearDeviceCookieHeader(origin) {
+  return buildDeviceCookieHeader('', 0, origin);
 }
 
 export function randomSecretHex(bytes = 32) {
@@ -78,7 +83,7 @@ export class AuthStore {
     for (const [key, entry] of this.sessions) {
       if (entry.expiresAt <= t) this.sessions.delete(key);
     }
-    while (this.failedPairAttempts.length && this.failedPairAttempts[0] <= t - PAIR_RATE_WINDOW_MS) {
+    while (this.failedPairAttempts.length && this.failedPairAttempts[0].time <= t - PAIR_RATE_WINDOW_MS) {
       this.failedPairAttempts.shift();
     }
     if (this.database?.persistent && (forceDB || t - this.lastDevicePruneAt >= 60_000)) {
@@ -98,15 +103,16 @@ export class AuthStore {
     return { code, link: `${origin}/#code=${code}`, origin, expiresAt };
   }
 
-  pair({ code, name, origin, plainHTTP = false }) {
+  pair({ code, name, origin, plainHTTP = false, peer = "unknown" }) {
     this.prune();
-    if (this.failedPairAttempts.length >= MAX_FAILED_PAIR_ATTEMPTS) {
+    if (this.failedPairAttempts.length >= MAX_GLOBAL_FAILURES ||
+        this.failedPairAttempts.filter(entry => entry.peer === peer).length >= MAX_FAILED_PAIR_ATTEMPTS) {
       throw new WorkbenchError(429, 'Too many failed pairing attempts. Try again shortly.');
     }
     const key = typeof code === 'string' && HEX64_RE.test(code) ? sha256Hex(code) : null;
     const entry = key ? this.pairings.get(key) : null;
     if (!entry || entry.origin !== origin || entry.plainHTTP !== Boolean(plainHTTP)) {
-      this.failedPairAttempts.push(this.now());
+      this.failedPairAttempts.push({ time: this.now(), peer });
       throw new WorkbenchError(401, 'The pairing link is invalid or expired.');
     }
     if (this.sessions.size >= MAX_SESSIONS) {
@@ -139,6 +145,9 @@ export class AuthStore {
     this.prune();
     const authHeader = req.headers.authorization ?? '';
     const bearer = /^Bearer ([a-f0-9]{64})$/u.exec(authHeader)?.[1];
+    if (req.headers.authorization !== undefined && !bearer) {
+      throw new WorkbenchError(401, 'Invalid authorization header.');
+    }
     if (bearer) {
       const tokenHash = sha256Hex(bearer);
       const grant = this.sessions.get(tokenHash);
@@ -156,18 +165,24 @@ export class AuthStore {
       if (validFormat) {
         let secretMaterial = null;
         if (plainHTTP) {
-          secretMaterial = rawKey;
+          secretMaterial = 'http:' + rawKey;
         } else {
-          const cookieToken = parseCookieHeader(req.headers.cookie).get(DEVICE_COOKIE_NAME);
+          const cookieToken = parseCookieHeader(req.headers.cookie).get(deviceCookieName(origin));
           if (cookieToken && HEX64_RE.test(cookieToken)) {
             secretMaterial = `${cookieToken}:${rawKey}`;
           }
         }
         if (secretMaterial) {
-          const tokenHash = sha256Hex(secretMaterial);
-          const row = this.database.db.prepare(
+          let tokenHash = sha256Hex(secretMaterial);
+          const lookup = this.database.db.prepare(
             'SELECT token_hash, short_id, name, origin, plain_http, created_at, expires_at, last_seen_at FROM devices WHERE token_hash = ?'
-          ).get(tokenHash);
+          );
+          let row = lookup.get(tokenHash);
+          // Existing LAN grants remain usable until expiration or rotation.
+          if (!row && plainHTTP) {
+            tokenHash = sha256Hex(rawKey);
+            row = lookup.get(tokenHash);
+          }
           if (row && row.origin === origin && Boolean(row.plain_http) === Boolean(plainHTTP) && row.expires_at > this.now()) {
             const nowISO = new Date(this.now()).toISOString();
             this.database.db.prepare('UPDATE devices SET last_seen_at = ? WHERE token_hash = ?').run(nowISO, tokenHash);
@@ -206,7 +221,7 @@ export class AuthStore {
     let setCookie = null;
     if (auth.plainHTTP) {
       plainDeviceKey = randomSecretHex(32);
-      secretMaterial = plainDeviceKey;
+      secretMaterial = 'http:' + plainDeviceKey;
     } else {
       const provided = req.headers['x-repopress-device'];
       if (typeof provided !== 'string' || !DEVICE_KEY_RE.test(provided)) {
@@ -214,7 +229,7 @@ export class AuthStore {
       }
       const cookieToken = randomSecretHex(32);
       secretMaterial = `${cookieToken}:${provided}`;
-      setCookie = buildDeviceCookieHeader(cookieToken, Math.floor(REMEMBER_HTTPS_TTL_MS / 1000));
+      setCookie = buildDeviceCookieHeader(cookieToken, Math.floor(REMEMBER_HTTPS_TTL_MS / 1000), auth.origin);
     }
     const tokenHash = sha256Hex(secretMaterial);
     const existing = this.database.db.prepare('SELECT 1 FROM devices WHERE token_hash = ?').get(tokenHash);
@@ -271,7 +286,7 @@ export class AuthStore {
       this.sessions.delete(auth.tokenHash);
     }
     if (this.database?.persistent) {
-      const cookieToken = parseCookieHeader(req.headers.cookie).get(DEVICE_COOKIE_NAME);
+      const cookieToken = parseCookieHeader(req.headers.cookie).get(deviceCookieName(auth.origin));
       const rawHTTPS = req.headers['x-repopress-device'];
       if (cookieToken && HEX64_RE.test(cookieToken) && typeof rawHTTPS === 'string' && DEVICE_KEY_RE.test(rawHTTPS)) {
         const hash = sha256Hex(`${cookieToken}:${rawHTTPS}`);
@@ -280,9 +295,10 @@ export class AuthStore {
       }
       const rawLAN = req.headers['x-repopress-lan-device'];
       if (typeof rawLAN === 'string' && HEX64_RE.test(rawLAN)) {
-        const hash = sha256Hex(rawLAN);
-        const info = this.database.db.prepare('DELETE FROM devices WHERE token_hash = ?').run(hash);
-        if (info.changes > 0) revokedKeys.push(`device:${hash}`);
+        for (const hash of [sha256Hex('http:' + rawLAN), sha256Hex(rawLAN)]) {
+          const info = this.database.db.prepare('DELETE FROM devices WHERE token_hash = ?').run(hash);
+          if (info.changes > 0) revokedKeys.push(`device:${hash}`);
+        }
       }
     }
     return revokedKeys;

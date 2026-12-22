@@ -17,7 +17,7 @@ extension BrowserWorkbenchServer {
     return link
   }
 
-  func pairBrowser(code: String?, origin: String?, name: String?) throws
+  func pairBrowser(code: String?, origin: String?, name: String?, peer: String) throws
     -> BrowserWorkbenchHTTPResponse
   {
     let deviceName = name.flatMap { rawName -> String? in
@@ -28,7 +28,7 @@ extension BrowserWorkbenchServer {
       }
     }
     guard let code, let origin,
-      let token = try access?.pair(code: code, origin: origin, deviceName: deviceName),
+      let token = try access?.pair(code: code, origin: origin, deviceName: deviceName, peer: peer),
       let profile = access?.sessionDeviceProfile(authorization: "Bearer " + token)
     else {
       throw BrowserWorkbenchFailure(status: 401, message: "配对链接无效。")

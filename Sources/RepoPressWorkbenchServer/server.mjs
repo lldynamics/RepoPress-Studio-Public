@@ -4,9 +4,9 @@ import { createServer as createHttpServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { pipeline } from 'node:stream/promises';
 import { buffer } from 'node:stream/consumers';
-import { promisify } from 'node:util';
-import { gzip } from 'node:zlib';
+
 import { AIService } from './ai-service.mjs';
+import { baseHeaders, eventWriter, sendAsset } from './http-transport.mjs';
 import { AuthStore, buildClearDeviceCookieHeader } from './auth-store.mjs';
 import { isLoopbackHost, normalizeOrigin } from './config.mjs';
 import { startControlSocket } from './control-socket.mjs';
@@ -99,22 +99,10 @@ const LIBRARY_CHANGE_ROUTES = new Set([
   '/api/library/source-apply', '/api/library/reclean', '/api/library/restore', '/api/library/convert-to-draft',
   '/api/library/rpnotes-import-confirm', '/api/library/voice-note'
 ]);
-const maximumStreams = 32;
-const MAIN_CSP = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; frame-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src https: blob:; connect-src 'self'; manifest-src 'self'";
-const DIAGRAM_CSP = "sandbox allow-scripts; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; script-src 'self'; style-src 'unsafe-inline'; img-src data:";
-
-const baseHeaders = {
-  'Cache-Control': 'no-store',
-  'Content-Security-Policy': MAIN_CSP,
-  'Referrer-Policy': 'no-referrer',
-  'X-Content-Type-Options': 'nosniff',
-  'X-Frame-Options': 'DENY'
-};
-
+const maximumStreams = 16;
 const resources = new URL('../PersonalSitePublisherMac/Resources/', import.meta.url);
 const javascript = 'text/javascript; charset=utf-8';
 const htmlType = 'text/html; charset=utf-8';
-const compressAsset = promisify(gzip);
 const requestDecoder = new TextDecoder('utf-8', { fatal: true });
 
 function prepareAsset(body, type, { diagram = false, serviceWorker = false } = {}) {
@@ -361,54 +349,11 @@ function sendJSON(res, status, body, extraHeaders = null) {
   res.end(output);
 }
 
-async function sendAsset(req, res, asset) {
-  const acceptsGzip = typeof req.headers['accept-encoding'] === 'string' &&
-    /\bgzip\b/iu.test(req.headers['accept-encoding']);
-  let payload = asset.body;
-  if (acceptsGzip && asset.body.length >= 256) {
-    asset.compression ??= compressAsset(asset.body, { level: 6 })
-      .then(bytes => bytes.length < asset.body.length ? bytes : null)
-      .catch(() => { asset.compression = null; return null; });
-    payload = await asset.compression ?? asset.body;
-  }
-  const useGzip = payload !== asset.body;
-  const etag = useGzip ? asset.gzipEtag : asset.etag;
-  const assetHeaders = asset.diagram
-    ? {
-      'Cache-Control': 'no-cache',
-      'Content-Security-Policy': DIAGRAM_CSP,
-      'Referrer-Policy': 'no-referrer',
-      'X-Content-Type-Options': 'nosniff',
-      'X-Frame-Options': 'SAMEORIGIN',
-      'Content-Type': asset.type,
-      ETag: etag,
-      Vary: 'Accept-Encoding'
-    }
-    : {
-      ...baseHeaders,
-      'Cache-Control': 'no-cache',
-      ...(asset.serviceWorker ? { 'Service-Worker-Allowed': '/' } : {}),
-      'Content-Type': asset.type,
-      ETag: etag,
-      Vary: 'Accept-Encoding'
-    };
-
-  if (req.headers['if-none-match'] === etag) {
-    res.writeHead(304, assetHeaders);
-    res.end();
-    return;
-  }
-  if (useGzip) assetHeaders['Content-Encoding'] = 'gzip';
-  assetHeaders['Content-Length'] = payload.length;
-  res.writeHead(200, assetHeaders);
-  res.end(payload);
-}
-
 function singleHeaders(req, names) {
   return names.every(name => (req.headersDistinct[name]?.length ?? 0) <= 1);
 }
 
-async function readJSON(req, maxBytes = maximumStandardRequestBytes) {
+async function readJSON(req, budget, maxBytes = maximumStandardRequestBytes) {
   if (!singleHeaders(req, ['content-type', 'content-length']) || req.headers['transfer-encoding'] ||
       req.headers['content-encoding'] || !/^application\/json(?:\s*;|$)/iu.test(req.headers['content-type'] ?? '')) {
     throw new WorkbenchError(400, 'Send a fixed-length JSON request.');
@@ -417,22 +362,30 @@ async function readJSON(req, maxBytes = maximumStandardRequestBytes) {
   if (!/^[0-9]+$/u.test(rawLength ?? '')) throw new WorkbenchError(400, 'The request length is missing.');
   const size = Number(rawLength);
   if (!Number.isSafeInteger(size) || size > maxBytes) throw new WorkbenchError(413, 'The request is too large.');
-  const bytes = [];
-  let received = 0;
-  for await (const value of req) {
-    received += value.length;
-    if (received > size) throw new WorkbenchError(400, 'The request length is invalid.');
-    bytes.push(value);
+  if (budget.bytes + size > 32 * 1024 * 1024) {
+    throw new WorkbenchError(429, 'Too many pending request bodies.');
   }
+  budget.bytes += size;
   try {
-    if (size !== received) throw new Error();
-    const body = bytes.length === 1 ? bytes[0] : Buffer.concat(bytes, received);
-    const text = requestDecoder.decode(body);
-    const object = JSON.parse(text);
-    if (!object || typeof object !== 'object' || Array.isArray(object)) throw new Error();
-    return object;
-  } catch {
-    throw new WorkbenchError(400, 'The JSON request is invalid.');
+    const bytes = [];
+    let received = 0;
+    for await (const value of req) {
+      received += value.length;
+      if (received > size) throw new WorkbenchError(400, 'The request length is invalid.');
+      bytes.push(value);
+    }
+    try {
+      if (size !== received) throw new Error();
+      const body = bytes.length === 1 ? bytes[0] : Buffer.concat(bytes, received);
+      const text = requestDecoder.decode(body);
+      const object = JSON.parse(text);
+      if (!object || typeof object !== 'object' || Array.isArray(object)) throw new Error();
+      return object;
+    } catch {
+      throw new WorkbenchError(400, 'The JSON request is invalid.');
+    }
+  } finally {
+    budget.bytes -= size;
   }
 }
 
@@ -443,6 +396,7 @@ export function createWorkbenchServer({
   database = null,
   allowLoopbackFetchForTest = false
 } = {}) {
+  const bodyBudget = { bytes: 0 };
   const mode = config ? config.mode : 'source-only';
   const listenCfg = config?.listen || {
     host: loopback,
@@ -466,8 +420,8 @@ export function createWorkbenchServer({
     for (const [stream, subscription] of streams) {
       if (!authStore.isKeyLive(subscription.key)) {
         stream.end();
-      } else if ((!exceptTab || subscription.tab !== exceptTab) && !stream.write(message)) {
-        stream.destroy();
+      } else if (!exceptTab || subscription.tab !== exceptTab) {
+        subscription.send(message);
       }
     }
   }
@@ -480,8 +434,9 @@ export function createWorkbenchServer({
       'X-Accel-Buffering': 'no',
       Connection: 'close'
     });
-    res.write(': connected\n\n');
-    streams.set(res, { key: auth.key, tab: req.headers['x-repopress-tab'] });
+    const send = eventWriter(res);
+    send(': connected\n\n');
+    streams.set(res, { send, key: auth.key, tab: req.headers['x-repopress-tab'] });
     res.on('close', () => streams.delete(res));
   }
 
@@ -492,7 +447,7 @@ export function createWorkbenchServer({
       if (!authStore.isKeyLive(subscription.key)) {
         stream.end();
       } else if (subscription.key === authKey && subscription.tab === tabID) {
-        if (!stream.write(message)) stream.destroy();
+        subscription.send(message);
       }
     }
   }
@@ -759,7 +714,7 @@ export function createWorkbenchServer({
     const parsed = new URL(origin);
     const transportIsHTTP = parsed.protocol === 'http:';
     const isPlainLanHTTP = transportIsHTTP && !isLoopbackHost(parsed.hostname);
-    return { origin, host: parsed.host, transportIsHTTP, isPlainLanHTTP };
+    return { origin, host: parsed.host, isPlainLanHTTP };
   }
 
   function effectiveCapabilities(site, isPlainLanHTTP) {
@@ -787,8 +742,8 @@ export function createWorkbenchServer({
 
   function issuePairingLink({ local = false } = {}) {
     const target = local ? localOrigin() : (external ?? localOrigin());
-    const { transportIsHTTP } = describeOrigin(target);
-    return authStore.issuePairing({ origin: target, plainHTTP: transportIsHTTP }).link;
+    const { isPlainLanHTTP } = describeOrigin(target);
+    return authStore.issuePairing({ origin: target, plainHTTP: isPlainLanHTTP }).link;
   }
 
   function closeStreamsForKeys(keys) {
@@ -820,7 +775,11 @@ export function createWorkbenchServer({
   async function handle(req, res) {
     const path = req.url;
     const requestOrigin = allowedOriginsList().find(value => value.host === req.headers.host);
-    if (!requestOrigin || !singleHeaders(req, ['host', 'origin', 'authorization', 'x-repopress-site', 'x-repopress-device', 'x-repopress-lan-device'])) {
+    const tab = req.headers['x-repopress-tab'];
+    if (tab !== undefined && !/^[a-f0-9]{64}$/u.test(tab)) {
+      throw new WorkbenchError(400, 'Invalid tab identifier.');
+    }
+    if (!requestOrigin || !singleHeaders(req, ['host', 'origin', 'authorization', 'x-repopress-tab', 'x-repopress-site', 'x-repopress-device', 'x-repopress-lan-device'])) {
       throw new WorkbenchError(403, 'This request host is not allowed.');
     }
     if (req.method === 'GET' && config?.edition === 'nas' && (path === '/capture' || path.startsWith('/capture?'))) {
@@ -830,36 +789,37 @@ export function createWorkbenchServer({
       return sendAsset(req, res, web.get(path));
     }
     if (req.method === 'GET' && path === '/api/events') {
-      const { origin: incoming, transportIsHTTP } = requestOrigin;
+      const { origin: incoming, isPlainLanHTTP } = requestOrigin;
       if (req.headers.origin && req.headers.origin !== incoming) {
         throw new WorkbenchError(403, 'This request origin is not allowed.');
       }
-      const auth = authStore.authenticate(req, { origin: incoming, plainHTTP: transportIsHTTP });
+      const auth = authStore.authenticate(req, { origin: incoming, plainHTTP: isPlainLanHTTP });
       return openEventStream(req, res, auth);
     }
     if (req.method !== 'POST' || !path?.startsWith('/api/')) {
       throw new WorkbenchError(404, 'This workbench route is unavailable.');
     }
-    const { origin: incoming, transportIsHTTP, isPlainLanHTTP } = requestOrigin;
+    const { origin: incoming, isPlainLanHTTP } = requestOrigin;
     if (req.headers.origin !== incoming) {
       throw new WorkbenchError(403, 'This request origin is not allowed.');
     }
 
     if (path === '/api/pair') {
-      const payload = await readJSON(req, maximumControlRequestBytes);
+      const payload = await readJSON(req, bodyBudget, maximumControlRequestBytes);
       sendJSON(res, 200, authStore.pair({
+        peer: req.socket.remoteAddress || "unknown",
         code: payload.code,
         name: payload.name,
         origin: incoming,
-        plainHTTP: transportIsHTTP
+        plainHTTP: isPlainLanHTTP
       }));
       return;
     }
 
-    const authContext = { origin: incoming, plainHTTP: transportIsHTTP };
+    const authContext = { origin: incoming, plainHTTP: isPlainLanHTTP };
     const auth = authStore.authenticate(req, authContext);
     const routeMaxBytes = UPLOAD_ROUTES.has(path) ? maximumRequestBytes : maximumStandardRequestBytes;
-    const payload = await readJSON(req, routeMaxBytes);
+    const payload = await readJSON(req, bodyBudget, routeMaxBytes);
     // Re-verify live session/device right before state-reading or writing.
     authStore.authenticate(req, authContext);
 
@@ -1016,7 +976,7 @@ export function createWorkbenchServer({
       case '/api/logout': {
         const revokedKeys = authStore.logout(req, auth);
         closeStreamsForKeys(revokedKeys);
-        sendJSON(res, 200, { ok: true }, transportIsHTTP ? null : { 'Set-Cookie': buildClearDeviceCookieHeader() });
+        sendJSON(res, 200, { ok: true }, isPlainLanHTTP ? null : { 'Set-Cookie': buildClearDeviceCookieHeader(incoming) });
         return;
       }
       case '/api/events':
@@ -1707,7 +1667,7 @@ export function createWorkbenchServer({
 
   const serverOptions = {
     headersTimeout: 10_000,
-    requestTimeout: 120_000,
+    requestTimeout: 180_000,
     connectionsCheckingInterval: 5_000,
     keepAliveTimeout: 4_000,
     maxHeaderSize: 16_384

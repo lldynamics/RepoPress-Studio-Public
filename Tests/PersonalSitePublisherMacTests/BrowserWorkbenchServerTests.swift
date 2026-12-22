@@ -9,6 +9,17 @@ import os
 
 @MainActor
 final class BrowserWorkbenchServerTests: XCTestCase {
+  func testPairingGroupsConnectionsByHostAndSharesAnUnknownPeerBudget() {
+    let first = NWEndpoint.hostPort(host: "192.0.2.7", port: 1234)
+    let second = NWEndpoint.hostPort(host: "192.0.2.7", port: 5678)
+    XCTAssertEqual(BrowserWorkbenchServer.pairingPeer(for: first), "192.0.2.7")
+    XCTAssertEqual(
+      BrowserWorkbenchServer.pairingPeer(for: first),
+      BrowserWorkbenchServer.pairingPeer(for: second))
+    XCTAssertEqual(BrowserWorkbenchServer.pairingPeer(for: nil), "unknown")
+    XCTAssertEqual(BrowserWorkbenchServer.pairingPeer(for: .unix(path: "/tmp/test")), "unknown")
+  }
+
   func testRememberedBrowserSurvivesListenerRestartAndCanSignOut() async throws {
     try await verifyRememberedBrowser(directHTTP: false)
   }

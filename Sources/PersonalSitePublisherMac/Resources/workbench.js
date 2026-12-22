@@ -37,7 +37,7 @@
   const deviceSession = 'remembered-device';
   let token = stored(tokenKey);
   let canRemember = false;
-  const plainHTTP = location.protocol === 'http:';
+  const plainHTTP = location.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
   const deviceKeyName = sessionPrefix + 'rememberedBrowser';
   const deviceNameKey = sessionPrefix + 'deviceName';
   let deviceProfile = null;
@@ -2976,7 +2976,7 @@
       if (plainHTTP) {
         localStorage.setItem(deviceKeyName + '.check', '1');
         localStorage.removeItem(deviceKeyName + '.check');
-      } else if (!deviceKey()) {
+      } else if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(deviceKey() || '')) {
         localStorage.setItem(deviceKeyName, crypto.randomUUID());
       }
     } catch { throw new Error(ui("请允许 Safari 保存此站点的数据，再启用记住设备。")); }

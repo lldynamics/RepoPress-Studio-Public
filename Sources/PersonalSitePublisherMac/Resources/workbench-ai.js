@@ -276,7 +276,7 @@ window.workbenchAI = (() => {
     try {
       const device = localStorage.getItem('repopress.rememberedBrowser');
       if (device && token === 'remembered-device') {
-        headers[location.protocol === 'http:' ? 'X-RepoPress-LAN-Device' : 'X-RepoPress-Device'] = device;
+        headers[location.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname) ? 'X-RepoPress-LAN-Device' : 'X-RepoPress-Device'] = device;
       }
     } catch {}
     const response = await fetch('/api/' + route.replace(/^\/?api\//, ''), {

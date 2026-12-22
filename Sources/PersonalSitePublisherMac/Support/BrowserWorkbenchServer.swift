@@ -31,6 +31,11 @@ final class BrowserWorkbenchServer {
     self.makeLANParameters = makeLANParameters
   }
 
+  static func pairingPeer(for endpoint: NWEndpoint?) -> String {
+    guard case .hostPort(let host, _) = endpoint else { return "unknown" }
+    return String(describing: host)
+  }
+
   typealias Handler = @MainActor (String, [String: Any]) async throws -> [String: Any]
 
   final class Client {
@@ -503,9 +508,10 @@ final class BrowserWorkbenchServer {
     let audience = try validate(head, via: kind)
     let fields = try Self.parseJSONObject(body)
     if head.path == "/api/pair" {
+      let peer = Self.pairingPeer(for: clients[clientID]?.connection.endpoint)
       return try pairBrowser(
         code: fields["code"] as? String, origin: head.headers["origin"],
-        name: fields["name"] as? String)
+        name: fields["name"] as? String, peer: peer)
     }
     if head.path == "/api/device" {
       guard let name = fields["name"] as? String,

@@ -14,12 +14,14 @@ import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { gunzipSync } from 'node:zlib';
+const tabKey = label => createHash('sha256').update(label).digest('hex');
 import { AIService } from '../../Sources/RepoPressWorkbenchServer/ai-service.mjs';
 import { buildRepoConfig, detectSSG, loadConfigFile } from '../../Sources/RepoPressWorkbenchServer/config.mjs';
 import { openWorkbenchDatabase } from '../../Sources/RepoPressWorkbenchServer/database.mjs';
 import { startControlSocket, sendControlCommand } from '../../Sources/RepoPressWorkbenchServer/control-socket.mjs';
 import { buildCompletions, computeLineDiff } from '../../Sources/RepoPressWorkbenchServer/editor-helpers.mjs';
 import { parseMarkdownDocument, serializeMarkdownDocument } from '../../Sources/RepoPressWorkbenchServer/front-matter.mjs';
+import { eventWriter } from '../../Sources/RepoPressWorkbenchServer/http-transport.mjs';
 import { GitService } from '../../Sources/RepoPressWorkbenchServer/git-service.mjs';
 import { LibraryStore } from '../../Sources/RepoPressWorkbenchServer/library-store.mjs';
 import { fileID, MarkdownStore } from '../../Sources/RepoPressWorkbenchServer/markdown-store.mjs';
@@ -393,16 +395,16 @@ test('events announce a real save to other tabs and stop after session logout', 
   const { token } = await pair();
   const stream = await fetch(`${origin}/api/events`, {
     method: 'POST',
-    headers: { origin, 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, 'X-RepoPress-Tab': 'watcher' },
+    headers: { origin, 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, 'X-RepoPress-Tab': tabKey('watcher') },
     body: '{}'
   });
   assert.equal(stream.status, 200);
   const reader = stream.body.getReader();
   const read = async () => new TextDecoder().decode((await reader.read()).value);
   assert.match(await read(), /: connected/u);
-  const { data: entry } = await api('create', { title: 'First draft' }, token, { 'X-RepoPress-Tab': 'writer' });
+  const { data: entry } = await api('create', { title: 'First draft' }, token, { 'X-RepoPress-Tab': tabKey('writer') });
   assert.match(await read(), /drafts-changed/u);
-  assert.equal((await api('save', { ...entry, body: 'New text' }, token, { 'X-RepoPress-Tab': 'writer' })).status, 200);
+  assert.equal((await api('save', { ...entry, body: 'New text' }, token, { 'X-RepoPress-Tab': tabKey('writer') })).status, 200);
   assert.match(await read(), /drafts-changed/u);
   assert.equal((await api('logout', {}, token)).status, 200);
   assert.equal((await reader.read()).done, true);
@@ -618,6 +620,25 @@ test('M1: SSG detection and multi-site config validation', async t => {
   assert.throws(() => loadConfigFile(badListen), /requires an HTTPS --origin/u);
 });
 
+test('SSE buffers slow connections until the outstanding count or UTF-8 byte bound', () => {
+  for (const [message, limit] of [['x', 64], ['📝'.repeat(65_536), 4]]) {
+    const callbacks = [];
+    const response = {
+      destroyed: false,
+      destroy() { this.destroyed = true; },
+      write(_value, done) { callbacks.push(done); return false; }
+    };
+    const send = eventWriter(response);
+    for (let i = 0; i < limit; i++) send(message);
+    callbacks.shift()();
+    send(message);
+    assert.equal(response.destroyed, false);
+    send('x');
+    assert.equal(response.destroyed, true);
+    assert.equal(callbacks.length, limit);
+  }
+});
+
 test('M1: full-mode static assets support ETag, gzip, 304 and Mermaid diagram sandbox', async t => {
   const root = await mkdtemp(join(tmpdir(), 'repopress-assets-test-'));
   t.after(() => rm(root, { recursive: true }));
@@ -638,6 +659,12 @@ test('M1: full-mode static assets support ETag, gzip, 304 and Mermaid diagram sa
   assert.ok(etag);
   const notModified = await fetch(origin, { headers: { 'If-None-Match': etag } });
   assert.equal(notModified.status, 304);
+
+  for (const value of ['*', 'W/' + etag, '"old", w/' + etag + ', "other"']) {
+    const response = await fetch(origin, { headers: { 'If-None-Match': value } });
+    assert.equal(response.status, 304);
+  }
+  assert.match(page.headers.get('content-security-policy'), /media-src https:;/u);
 
   // Verify raw gzip negotiation
   const gz = await new Promise((resolve, reject) => {
@@ -2133,7 +2160,7 @@ test('M2: bare-repo Git single/all publish, 3-way conflict resolution, parent .g
 
   const { api, pair } = await listenConfig(t, loadConfigFile(cfgPath), { allowLoopbackFetchForTest:true });
   const { token } = await pair();
-  const tabHeader = { 'X-RepoPress-Tab': 'tab-alpha' };
+  const tabHeader = { 'X-RepoPress-Tab': tabKey('tab-alpha') };
 
   // Preflight & build check
   const buildRes = await api('site/preflight', {}, token);
@@ -2214,7 +2241,7 @@ test('M2: bare-repo Git single/all publish, 3-way conflict resolution, parent .g
   // Confirm from wrong tab is rejected with 403
   assert.equal((await api('publish/confirm', {
     id: withImg.id, version: withImg.version, plan: prep.data.plan, acknowledgeWarnings: true
-  }, token, { 'X-RepoPress-Tab': 'other-tab' })).status, 403);
+  }, token, { 'X-RepoPress-Tab': tabKey('other-tab') })).status, 403);
 
   // Confirm from preparing tab succeeds & pushes to bare remote
   const conf = await api('publish/confirm', {
@@ -2500,7 +2527,7 @@ test('M3: AI streaming SSE is tab-scoped, secrets never leak, and OpenAI/Anthrop
         'Content-Type': 'application/json',
         'Content-Length': 2,
         Authorization: `Bearer ${token}`,
-        'X-RepoPress-Tab': tabID
+        'X-RepoPress-Tab': tabKey(tabID)
       }
     }, res => {
       assert.equal(res.statusCode, 200);
@@ -2532,7 +2559,7 @@ test('M3: AI streaming SSE is tab-scoped, secrets never leak, and OpenAI/Anthrop
     grade: 'fast',
     stream: true,
     streamID: 'stream-openai'
-  }, token, { 'X-RepoPress-Tab': 'tab-A' });
+  }, token, { 'X-RepoPress-Tab': tabKey('tab-A') });
   assert.equal(chatOpenAI.status, 200);
   assert.equal(chatOpenAI.data.reply, 'Hello OpenAI!');
 
@@ -2542,7 +2569,7 @@ test('M3: AI streaming SSE is tab-scoped, secrets never leak, and OpenAI/Anthrop
     grade: 'standard',
     stream: true,
     streamID: 'stream-anthropic'
-  }, token, { 'X-RepoPress-Tab': 'tab-A' });
+  }, token, { 'X-RepoPress-Tab': tabKey('tab-A') });
   assert.equal(chatAnth.status, 200);
   assert.equal(chatAnth.data.reply, 'Hello Claude!');
 
@@ -2551,7 +2578,7 @@ test('M3: AI streaming SSE is tab-scoped, secrets never leak, and OpenAI/Anthrop
     grade: 'strong',
     stream: true,
     streamID: 'stream-gemini'
-  }, token, { 'X-RepoPress-Tab': 'tab-A' });
+  }, token, { 'X-RepoPress-Tab': tabKey('tab-A') });
   assert.equal(chatGem.status, 200);
   assert.equal(chatGem.data.reply, 'Hello Gemini!');
 
@@ -3664,7 +3691,7 @@ test('Security & parity regressions: CSP sandbox/media, IPv6 SSRF, preview safet
   assert.equal(diagramPage.headers.get('x-frame-options'), 'SAMEORIGIN');
 
   // Anthropic split-chunk SSE + 3 newly supported AI actions + redacted missing key path
-  const chatRes = await api('ai/chat', { prompt: 'hi', stream: true, streamID: 's1' }, token, { 'X-RepoPress-Tab': 'tab-1' });
+  const chatRes = await api('ai/chat', { prompt: 'hi', stream: true, streamID: 's1' }, token, { 'X-RepoPress-Tab': tabKey('tab-1') });
   assert.equal(chatRes.status, 200);
   assert.equal(chatRes.data.reply, '分片成功');
   for (const action of ['title', 'continue', 'translate_zh']) {
@@ -3686,7 +3713,7 @@ test('Security & parity regressions: CSP sandbox/media, IPv6 SSRF, preview safet
   const cjkRow = listA.drafts.find(d => d.title === '中文标题');
   assert.ok(cjkRow);
   const cjkArticle = (await api('open', { id: cjkRow.id }, token)).data;
-  const prep = await api('publish/prepare', { id: cjkArticle.id, version: cjkArticle.version }, token, { 'X-RepoPress-Tab': 'tab-A' });
+  const prep = await api('publish/prepare', { id: cjkArticle.id, version: cjkArticle.version }, token, { 'X-RepoPress-Tab': tabKey('tab-A') });
   assert.equal(prep.status, 200);
   assert.equal(prep.data.changedFiles.length, 1);
   assert.equal(prep.data.changedFiles[0].path, 'content/posts/中文文章.md');
@@ -3696,7 +3723,7 @@ test('Security & parity regressions: CSP sandbox/media, IPv6 SSRF, preview safet
     403
   );
   // Matching X-RepoPress-Tab succeeds
-  const localArticle = await api('publish/confirm', { id: cjkArticle.id, version: cjkArticle.version, plan: prep.data.plan, acknowledgeWarnings: true }, token, { 'X-RepoPress-Tab': 'tab-A' });
+  const localArticle = await api('publish/confirm', { id: cjkArticle.id, version: cjkArticle.version, plan: prep.data.plan, acknowledgeWarnings: true }, token, { 'X-RepoPress-Tab': tabKey('tab-A') });
   assert.equal(localArticle.status, 200);
   assert.equal(localArticle.data.phase, 'committedLocally');
   assert.equal(localArticle.data.published, false);
@@ -4355,7 +4382,7 @@ test('NAS alignment: P0 fixes (article attachments, contextForAI long slicing, h
   const getSSEStatus = await new Promise((resolve, reject) => {
     const req = request(`${origin}/api/events`, {
       method: 'GET',
-      headers: { Authorization: `Bearer ${token}`, 'X-RepoPress-Tab': 'tab-get' }
+      headers: { Authorization: `Bearer ${token}`, 'X-RepoPress-Tab': tabKey('tab-get') }
     }, res => {
       const code = res.statusCode;
       res.destroy();
@@ -5080,7 +5107,7 @@ test('NAS alignment Track 2b & 3: 12 SSGs, Media SVG/EXIF/recycle, Git branches/
   assert.equal(metaAct.proposedSlug, 'better-title');
   assert.deepEqual(metaAct.proposedTags, ['ai', 'safety']);
 
-  const streamed = await api('ai/chat', { id: pubDraft.id, prompt: 'Continue', stream: true, streamID: 'usage-test' }, token, { 'X-RepoPress-Tab': 'fixture' });
+  const streamed = await api('ai/chat', { id: pubDraft.id, prompt: 'Continue', stream: true, streamID: 'usage-test' }, token, { 'X-RepoPress-Tab': tabKey('fixture') });
   assert.equal(streamed.data.reply, 'Ok.');
   const usage = (await api('ai/usage', { days: 30 }, token)).data;
   assert.equal(usage.requests, 3);
@@ -5696,21 +5723,34 @@ test('security: /api/remember rotation revokes prior remembered device credentia
     listen: { host: '127.0.0.1', port: 0, allowPlainLanHttp: true },
     sites: [{ name: 'Demo', repoPath: content, contentRoot: '' }]
   }));
-  const cfg = loadConfigFile(cfgPath);
+  const cfg = loadConfigFile(cfgPath, { origin: 'http://studio.local:18463', allowPlainLanHttp: true });
   const { app, api, pair } = await listenConfig(t, cfg);
-  const { token } = await pair();
-  const first = await api('remember', {}, token);
+  const { token, headers } = await pair({ local: false });
+  const local = await pair();
+  const key = randomUUID();
+  const device = { ...local.headers, 'X-RepoPress-Device': key };
+  const saved = await api('remember', {}, local.token, device);
+  assert.equal(saved.status, 200);
+  assert.equal(saved.data.deviceKey, undefined);
+  assert.match(saved.headers['set-cookie'][0], /HttpOnly/);
+  device.Cookie = saved.headers['set-cookie'][0].split(';')[0];
+  assert.equal((await api('list', {}, null, device)).status, 200);
+  assert.equal((await api('list', {}, null, { ...device, Authorization: 'invalid' })).status, 401);
+  assert.equal((await api('list', {}, null, { ...device, 'X-RepoPress-Tab': 'short' })).status, 400);
+  const logout = await api('logout', {}, null, device);
+  assert.match(logout.headers['set-cookie'][0], /RepoPressLoopbackDevice=;.*Max-Age=0/);
+  const first = await api('remember', {}, token, headers);
   assert.equal(first.status, 200);
   const key1 = first.data.deviceKey;
   assert.ok(key1, 'expected plain-HTTP device key');
-  const rotated = await api('remember', {}, null, { 'X-RepoPress-LAN-Device': key1 });
+  const rotated = await api('remember', {}, null, { ...headers, 'X-RepoPress-LAN-Device': key1 });
   assert.equal(rotated.status, 200);
   const key2 = rotated.data.deviceKey;
   assert.notEqual(key1, key2);
   // Old credential must be invalidated and only one device record should remain.
-  const staleCheck = await api('list', {}, null, { 'X-RepoPress-LAN-Device': key1 });
+  const staleCheck = await api('list', {}, null, { ...headers, 'X-RepoPress-LAN-Device': key1 });
   assert.equal(staleCheck.status, 401);
-  const liveCheck = await api('list', {}, null, { 'X-RepoPress-LAN-Device': key2 });
+  const liveCheck = await api('list', {}, null, { ...headers, 'X-RepoPress-LAN-Device': key2 });
   assert.equal(liveCheck.status, 200);
   assert.equal(app.authStore.listDevices().length, 1);
 });
@@ -5904,7 +5944,7 @@ printf '1\\n00:00:00,000 --> 00:00:02,000\\n灵感来自地铁语音速记。\\n
           'Content-Type': 'application/json',
           Origin: origin,
           Authorization: `Bearer ${token}`,
-          'X-RepoPress-Tab': 'tab-mobile'
+          'X-RepoPress-Tab': tabKey('tab-mobile')
         },
         body: JSON.stringify(body)
       });
@@ -6613,6 +6653,22 @@ test('IPv6 loopback origins and pinned streaming provider responses', async t =>
   const response = await post('/events');
   assert.equal(await response.text(), 'data: first\n\ndata: second\n\n');
   await assert.rejects(post('/redirect'), { status: 502 });
+});
+
+test('pairing failures are bounded by peer and by a global window', async () => {
+  const { AuthStore } = await import('../../Sources/RepoPressWorkbenchServer/auth-store.mjs');
+  let time = 0;
+  const store = new AuthStore({ now: () => time });
+  const origin = 'https://studio.example.test';
+  const attempt = peer => store.pair({ origin, peer, code: 'invalid' });
+  for (let i = 0; i < 20; i++) assert.throws(() => attempt('a'), { status: 401 });
+  assert.throws(() => attempt('a'), { status: 429 });
+  const { code } = store.issuePairing({ origin });
+  assert.ok(store.pair({ origin, code, peer: 'b' }).token);
+  for (let i = 0; i < 180; i++) assert.throws(() => attempt(String(i)), { status: 401 });
+  assert.throws(() => attempt('fresh'), { status: 429 });
+  time = 60001;
+  assert.throws(() => attempt('a'), { status: 401 });
 });
 
 test('shared SVG examples', async () => {
