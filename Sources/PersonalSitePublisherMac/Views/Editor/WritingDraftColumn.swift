@@ -148,6 +148,9 @@ struct WritingDraftColumn: View {
         .padding(.horizontal, WorkspaceSidebarMetrics.horizontalPadding)
         .padding(.vertical, WorkspaceSidebarMetrics.headerVerticalPadding)
 
+      if browserHandoff != nil {
+        browserHandoffEntry.padding(.horizontal, WorkspaceSidebarMetrics.horizontalPadding)
+      }
       headlessInboxBanner
 
       draftListToolbar
@@ -363,7 +366,19 @@ struct WritingDraftColumn: View {
           workspaceWindowSession?.registerEditorFocusRequest(request.id)
         }
       } label: {
-        Label("继续浏览器写作", systemImage: "laptopcomputer.and.iphone")
+        Label {
+          VStack(alignment: .leading) {
+            Text("继续浏览器写作").font(.workbenchSupporting.weight(.medium))
+            Text(
+              verbatim:
+                "\(item.deviceName) · \(item.savedAt.formatted(.relative(presentation: .named)))"
+            )
+            .font(.workbenchMetadata).lineLimit(1)
+            Text(store.privateContentDisplay(for: draft).title).lineLimit(1)
+          }
+        } icon: {
+          Image(systemName: "laptopcomputer.and.iphone")
+        }
       }
       .help(
         [store.privateContentDisplay(for: draft).title, item.deviceName, item.savedAt.formatted()]

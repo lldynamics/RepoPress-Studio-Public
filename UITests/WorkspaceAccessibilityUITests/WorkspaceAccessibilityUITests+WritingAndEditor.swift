@@ -933,6 +933,30 @@ extension WorkspaceAccessibilityUITests {
     add(screenshot)
   }
 
+  func testWritingCreateButtonPreservesLocalAndSiteScopes() {
+    launchApplication(surface: "writing", screenshotContentSize: CGSize(width: 1440, height: 900))
+    let picker = element(identifier: "writing-content-scope")
+    XCTAssertTrue(picker.waitForExistence(timeout: 10))
+    for (scope, label) in [("仅本地草稿", "新建仅本地草稿"), ("当前站点", "新建站点文章")] {
+      picker.click()
+      let choice = application.menuItems[scope].firstMatch
+      XCTAssertTrue(choice.waitForExistence(timeout: 5))
+      choice.click()
+      let create = element(identifier: "writing-create-article")
+      let ready = XCTNSPredicateExpectation(
+        predicate: NSPredicate(format: "label == %@", label), object: create)
+      XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
+      create.click()
+      let title = element(identifier: "markdown-article-title")
+      let created = XCTNSPredicateExpectation(
+        predicate: NSPredicate(
+          format: "value == %@", scope == "仅本地草稿" ? "未命名草稿" : "未命名文章"), object: title)
+      XCTAssertEqual(XCTWaiter.wait(for: [created], timeout: 10), .completed)
+      XCTAssertEqual(create.label, label)
+      XCTAssertEqual(picker.value as? String, scope)
+    }
+  }
+
   func testWritingArticleStateCanSwitchBetweenDraftAndReady() throws {
     launchApplication(surface: "writing", screenshotContentSize: CGSize(width: 1440, height: 900))
     let tabs = element(identifier: "workspace-inspector-tabs")

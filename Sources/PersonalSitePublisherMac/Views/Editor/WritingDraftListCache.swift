@@ -91,6 +91,25 @@ struct WritingDraftListCache {
   var sourceProfileID: UUID?
   var sourceContentScope: DraftListContentScope?
   var sourceDraftIDs: [UUID] = []
+  private var untitledOrdinals: [UUID: Int] = [:]
+
+  static func ordinals(for drafts: [ArticleDraft]) -> [UUID: Int] {
+    let untitled = String(localized: "未命名文章")
+    let groups = Dictionary(
+      grouping: drafts.filter {
+        let title = $0.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !$0.isPrivate
+          && (title.isEmpty || title == "未命名文章" || title == "未命名草稿" || title == untitled)
+      }, by: { floor($0.createdAt.timeIntervalSince1970 / 60) })
+    var result: [UUID: Int] = [:]
+    for group in groups.values where group.count > 1 {
+      let ordered = group.sorted {
+        ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString)
+      }
+      for (index, draft) in ordered.enumerated() { result[draft.id] = index + 1 }
+    }
+    return result
+  }
   var renderedDraftsByID: [UUID: ArticleDraft] = [:]
   var filteredDraftIDs: [UUID] = []
   var rowPresentations: [UUID: WritingDraftRowPresentation] = [:]
@@ -114,6 +133,7 @@ struct WritingDraftListCache {
   var lastLoadMoreTriggerCount = -1
 
   mutating func replaceRenderedSourceDrafts(_ drafts: [ArticleDraft]) {
+    untitledOrdinals = Self.ordinals(for: drafts)
     sourceDraftIDs = drafts.map(\.id)
     let retainedIDs = Set(sourceDraftIDs)
     repositoryEntries = repositoryEntries.filter { retainedIDs.contains($0.key) }
@@ -283,6 +303,7 @@ struct WritingDraftListCache {
     displayFor: (ArticleDraft) -> PrivateContentDisplay,
     attentionFor: (ArticleDraft) -> WritingDraftRowAttention = { _ in .none }
   ) {
+    untitledOrdinals = Self.ordinals(for: sourceDrafts)
     updateRowPresentations(
       sourceDraftIDs: Set(sourceDrafts.map(\.id)),
       visibleDrafts: visibleDrafts,
@@ -307,12 +328,13 @@ struct WritingDraftListCache {
       let profile = profileFor(draft)
       let display = displayFor(draft)
       let attention = attentionFor(draft)
-      let key = WritingDraftRowPresentationCacheKey(
+      var key = WritingDraftRowPresentationCacheKey(
         draft: draft,
         profile: profile,
         display: display,
         attention: attention
       )
+      key.untitledOrdinal = untitledOrdinals[draft.id]
       if rowPresentationKeys[draft.id] == key,
         rowPresentations[draft.id] != nil
       {
@@ -324,7 +346,8 @@ struct WritingDraftListCache {
         draft: draft,
         profile: profile,
         display: display,
-        attention: attention
+        attention: attention,
+        untitledOrdinal: key.untitledOrdinal
       )
       rowPresentationBuildCount += 1
     }

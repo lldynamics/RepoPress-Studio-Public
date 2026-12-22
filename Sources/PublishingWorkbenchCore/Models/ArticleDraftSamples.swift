@@ -64,7 +64,7 @@ extension ArticleDraft {
     }
   }
 
-  public static let currentSoftwareGuideSeedVersion = 12
+  public static let currentSoftwareGuideSeedVersion = 13
 
   public struct SoftwareGuideSynchronizationResult: Sendable {
     public let drafts: [ArticleDraft]
@@ -276,7 +276,7 @@ extension ArticleDraft {
         ## 顶部：先看站点、状态和入口
 
         - **站点切换与本地预览**：确认正在编辑哪个网站，并打开本地预览。
-        - **发布**：右上角的主按钮，数字表示当前文章待处理的检查项；点击后在右侧检查器打开“发布检查”。
+        - **发布**：在右栏打开“发布检查”。顶部状态可查看上线进度。“发布这篇”会准备文件清单，确认后才会提交与推送。
         - **全局搜索（⇧⌘K）**：搜索草稿、标签和应用指令。
         - **直接操作按钮**：常用功能直接显示；在“写作”中可打开 AI 助手或右侧检查器。
 
@@ -295,8 +295,8 @@ extension ArticleDraft {
         2. 还没有网站时，选择“暂不配置站点”；以后准备好仓库后再连接站点。
         3. 回到“写作”，新建或导入文章，补全标题、摘要、slug、标签和分类。
         4. 在“站点 → 站点检查”修复阻断问题，然后点击右上角“发布”。
-        5. 在右侧“发布检查”中审阅检查与差异，选择“保存到本地”或发布。
-        6. 发布后到“发布记录”核对提交、PR/MR、自动化任务和部署结果。
+        5. 单篇选择“发布这篇”，整个仓库选择“发布全部仓库改动”。核对文件差异后再确认。
+        6. 发布后到“发布历史”核对提交、PR/MR、自动化任务和部署结果。
 
         > 安全练习：修改本段文字，再打开右侧检查器查看文章信息。只要不执行保存或发布动作，仓库不会发生变化。
         """
@@ -312,7 +312,7 @@ extension ArticleDraft {
       bodyMarkdown: """
         ## 1. 先选文章范围
 
-        在“当前站点”中新建的文章属于当前网站，可以进入发布流程；在“仅本地草稿”中新建的草稿只保存在本机，适合积累提纲和素材。确认范围后，点击文章列表上方的 **＋**。
+        在“当前站点”中新建的文章属于当前网站，可以进入发布流程；在“仅本地草稿”中新建的草稿只保存在本机，适合积累提纲和素材。确认范围后，点击文章列表上方的铅笔按钮。
 
         先填写清晰标题，再检查自动生成的 slug。slug 会成为文章路径的一部分，发布后尽量不要频繁修改。
 
@@ -414,9 +414,9 @@ extension ArticleDraft {
       slug: "personal-site-publisher-safe-publishing",
       tags: ["使用指南", "Git", "发布"],
       categories: ["指南"],
-      summary: "配置仓库后按“检查 → 保存到本地 / 发布上线”完成发布，并在最终确认前审阅完整差异。",
+      summary: "核对单篇和整仓范围，在确认前审阅完整差异。",
       bodyMarkdown: """
-        最新发布流程集中回答两个问题：文件是否安全，以及这次只保存到本地还是发布上线。分支、远端、同步、历史和部署管理统一放在“站点”页面。
+        保存和发布是独立操作。首次设置时可先在演示站点练习发布。分支、远端、同步、历史和部署管理统一放在“站点”页面。
 
         ## 1. 配置站点
 
@@ -426,12 +426,12 @@ extension ArticleDraft {
 
         ## 2. 打开统一发布流程
 
-        点击右上角“发布”，右侧检查器会切到“发布检查”，并自动执行文章检查和文件预览：
+        打开右侧“发布检查”，核对当前文章。
 
         1. 先看“需要处理”中的阻断问题和提醒，以及变更内容。
         2. 有问题时先修复；不要通过最终确认绕过阻断项。
-        3. 展开“检查文件变化”，审阅全部检查结果和逐文件 Diff。
-        4. 最后再选择具体操作。
+        3. 选择发布范围，在确认页审阅文件和逐文件 Diff。
+        4. 确认无误才提交并推送。
 
         - 没有本机绝对路径、令牌、邮箱或其他敏感信息。
         - 标题、slug、摘要、封面和内部链接符合站点规则。
@@ -440,10 +440,10 @@ extension ArticleDraft {
 
         ## 3. 区分两个主要操作
 
-        - **保存到本地**：只更新本地站点文件，不执行 Git 提交，也不会上传网站。
-        - **发布所有变更**：汇总当前站点中所有通过检查且有变化的文章，进入最终确认后提交并推送。需要缩小范围时可选择“仅发布当前文章”。
+        - **保存到本地**是编辑器的保存行为，请看底部提示区分软件内保存和项目文件保存。保存不会提交或推送。
+        - **发布这篇**只选择当前文章和关联图片。**发布全部仓库改动**包括其他文章、配置及其他变更文件。两种操作都要核对已有待推送提交。
 
-        最终确认页会再次显示远端、分支、发布方式和完整文件清单。日常发布优先使用 PR/MR；完成后到“发布记录”核对提交、自动化任务、部署状态和最终页面。
+        最终确认页会再次显示远端、分支、发布方式和完整文件清单。完成后到“发布历史”核对提交、自动化任务、部署状态和最终页面。
         """
     ),
     SampleTemplate(
@@ -516,7 +516,7 @@ extension ArticleDraft {
         2. Without a site, start with local drafts and connect a site after its repository is ready.
         3. Return to Writing, create or import an article, and complete its title, summary, slug, tags, and category.
         4. Resolve blocking issues in Site › Site Checks, then open Publishing Status.
-        5. Review checks and file differences, then choose Save Locally or Publish All Changes.
+        5. Choose Publish This Article or Publish All Repository Changes. Review the file list before confirming.
         6. Verify commits, pull or merge requests, automation, and deployment in Release History.
 
         > Safe exercise: edit this paragraph, then open the inspector to review the article details. The repository stays unchanged until you explicitly save or publish.
@@ -639,9 +639,9 @@ extension ArticleDraft {
       tags: ["Guide", "Git", "Publishing"],
       categories: ["Guides"],
       summary:
-        "Configure a repository, follow Check → Save Locally or Publish Online, and review the complete diff before final confirmation.",
+        "Review article and repository scope and the complete diff before confirming.",
       bodyMarkdown: """
-        The current publishing flow answers two questions: are the files safe, and should this operation only save locally or go online? Branch, remote, synchronization, history, and deployment management live in Repository & Publish.
+        Saving is separate from publishing. Practice with the sample site during setup. Branch, remote, synchronization, history, and deployment management live in Repository & Publish.
 
         ## 1. Configure the site
 
@@ -651,12 +651,12 @@ extension ArticleDraft {
 
         ## 2. Open the unified publishing flow
 
-        Click Publishing Status in the top bar and open Publish. The drawer prepares article checks and a file preview:
+        Open Publishing Checks in the inspector for this article.
 
         1. Read file changes, blocking issues, and warnings in Publishing Preparation.
         2. Fix blockers instead of trying to bypass them in final confirmation.
-        3. Expand Review File Changes to inspect every check and per-file Diff.
-        4. Choose the operation only after the review.
+        3. Choose the scope and inspect the per-file diff in the confirmation window.
+        4. Confirm only after reviewing all files.
 
         - No local absolute path, token, email address, or sensitive value is exposed.
         - The title, slug, summary, cover, and internal links follow site rules.
@@ -665,10 +665,10 @@ extension ArticleDraft {
 
         ## 3. Distinguish the primary actions
 
-        - **Save Locally** updates site files only. It does not create a Git commit or upload the website.
-        - **Publish All Changes** collects every changed article in the current site that passed checks, then commits and pushes after final confirmation. Choose Publish Current Article when you need a narrower scope.
+        - **Save Locally** describes editor persistence. Check the status bar for app or project storage. Saving never commits or pushes.
+        - **Publish This Article** selects the article and its images. **Publish All Repository Changes** includes other articles, configuration and other changed files. Review outgoing commits in both cases.
 
-        Final confirmation repeats the remote, branch, publish method, and complete file list. Prefer a pull or merge request for routine work, then verify the commit, automation, deployment, and final page in Release History.
+        Final confirmation repeats the remote, branch, publish method, and complete file list. Verify the commit, automation, deployment, and final page in Release History.
         """
     ),
     SampleTemplate(

@@ -461,14 +461,17 @@ extension WritingDraftColumn {
         profile: store.profile(for: draft),
         display: store.privateContentDisplay(for: draft)
       )
-    return WritingDraftRow(presentation: presentation)
-      .tag(draft.id)
-      .listRowInsets(listRowInsets)
-      .listRowSeparator(.hidden)
-      .listRowBackground(Color.clear)
-      .contextMenu {
-        draftContextMenu(for: draft)
-      }
+    return WritingDraftRow(
+      presentation: presentation,
+      detail: store.privateContentDisplay(for: draft).isMasked ? nil : draft
+    )
+    .tag(draft.id)
+    .listRowInsets(listRowInsets)
+    .listRowSeparator(.hidden)
+    .listRowBackground(Color.clear)
+    .contextMenu {
+      draftContextMenu(for: draft)
+    }
   }
 }
 

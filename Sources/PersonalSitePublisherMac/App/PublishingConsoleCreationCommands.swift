@@ -23,7 +23,7 @@ enum PublishingConsoleCreationTarget: Equatable {
 
   var primaryTitle: String {
     switch self {
-    case .writing: return String(localized: "新建文章")
+    case .writing: return String(localized: "新建站点文章")
     case .knowledgeLibrary: return String(localized: "新建笔记")
     case .unavailable: return String(localized: "新建")
     }

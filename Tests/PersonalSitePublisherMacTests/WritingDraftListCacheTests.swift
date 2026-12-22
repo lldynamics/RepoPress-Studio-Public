@@ -6,6 +6,21 @@ import XCTest
 @testable import PublishingWorkbenchCore
 
 final class WritingDraftListCacheTests: XCTestCase {
+  func testUntitledOrdinalsAreStableAndOnlyUsedForSameMinuteCollisions() {
+    var first = ArticleDraft.empty(profile: .defaultProfile)
+    first.createdAt = Date(timeIntervalSince1970: 600)
+    var second = first
+    second.id = UUID()
+    second.createdAt = first.createdAt.addingTimeInterval(30)
+    var later = first
+    later.id = UUID()
+    later.createdAt = first.createdAt.addingTimeInterval(60)
+    XCTAssertEqual(
+      WritingDraftListCache.ordinals(for: [later, second, first]), [first.id: 1, second.id: 2])
+    second.visibility = .private
+    XCTAssertTrue(WritingDraftListCache.ordinals(for: [first, second, later]).isEmpty)
+  }
+
   func testUntitledRowsAreDistinguishableWithoutExposingMaskedContents() {
     let profile = SiteProfile.defaultProfile
     let first = ArticleDraft(

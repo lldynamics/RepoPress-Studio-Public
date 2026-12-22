@@ -11,7 +11,7 @@ final class PublishingConsoleCreationCommandsTests: XCTestCase {
     )
 
     XCTAssertEqual(target, .writing)
-    XCTAssertEqual(target.primaryTitle, String(localized: "新建文章"))
+    XCTAssertEqual(target.primaryTitle, String(localized: "新建站点文章"))
     XCTAssertTrue(target.isEnabled)
   }
 

@@ -163,6 +163,7 @@ enum WritingDraftRepositoryBadge: Hashable {
 
 struct WritingDraftRowPresentationCacheKey: Hashable {
   let attention: WritingDraftRowAttention
+  var untitledOrdinal: Int?
   let metadataUpdatedAt: Date
   let wordCount: Int
   let title: String
@@ -227,14 +228,21 @@ struct WritingDraftRowPresentation {
     draft: ArticleDraft,
     profile: SiteProfile,
     display: PrivateContentDisplay,
-    attention: WritingDraftRowAttention = .none
+    attention: WritingDraftRowAttention = .none,
+    untitledOrdinal: Int? = nil
   ) {
     let displayedTitle = display.title.trimmingCharacters(in: .whitespacesAndNewlines)
-    let untitled = String(localized: "未命名文章")
-    if displayedTitle.isEmpty || displayedTitle == "未命名文章" || displayedTitle == untitled {
-      // A short stable identifier distinguishes simultaneous untitled drafts
-      // without exposing their body or private metadata.
-      title = "\(untitled) · \(draft.id.uuidString.prefix(8))"
+    let untitled = draft.isGeneralDraft ? String(localized: "未命名草稿") : String(localized: "未命名文章")
+    if displayedTitle.isEmpty || displayedTitle == "未命名文章" || displayedTitle == "未命名草稿"
+      || displayedTitle == untitled
+    {
+      if display.isMasked {
+        let suffix = Int(draft.id.uuidString.prefix(8), radix: 16) ?? 0
+        title = "\(untitled) · \(suffix % 10000)"
+      } else {
+        let time = draft.createdAt.formatted(date: .numeric, time: .shortened)
+        title = "\(untitled) · \(time)" + (untitledOrdinal.map { " · \($0)" } ?? "")
+      }
     } else {
       title = display.title
     }
@@ -391,16 +399,39 @@ func writingDraftListDateText(
 
 struct WritingDraftRow: View {
   let presentation: WritingDraftRowPresentation
+  var detail: ArticleDraft? = nil
+  @AppStorage("writing.showSummary") private var showSummary = false
+  @AppStorage("writing.showCover") private var showCover = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
-      titleText
+      HStack {
+        if showCover, let detail, let id = detail.coverAttachmentID,
+          let path = detail.attachments.first(where: { $0.id == id })?.sourceFilePath,
+          path.hasPrefix("/")
+        {
+          WorkbenchThumbnailView(fileURL: URL(fileURLWithPath: path), maxPixelSize: 120)
+            .frame(width: 44, height: 36).clipped().accessibilityHidden(true)
+        }
+        titleText
+      }
+      if showSummary, let detail, !detail.summary.isEmpty {
+        Text(verbatim: detail.summary).font(.workbenchMetadata)
+          .foregroundStyle(.workbenchSecondary).lineLimit(2)
+      }
       statusAndMetadataLine
+      if let due = detail?.reviewDueAt, due <= Date() {
+        Label("已到复查日期", systemImage: "clock")
+          .font(.workbenchMetadata).foregroundStyle(.workbenchSecondary)
+      }
     }
     .padding(.vertical, WorkbenchSpacing.control)
     .help(presentation.help)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(presentation.help)
+    .accessibilityValue(
+      detail?.reviewDueAt.map { $0 <= Date() } == true
+        ? String(localized: "已到复查日期") : "")
   }
 }
 

@@ -63,21 +63,37 @@ extension WritingDraftColumn {
       .accessibilityLabel("写作日历")
       .accessibilityIdentifier("writing-open-calendar")
 
-      Button {
-        store.createDraft()
-      } label: {
-        WorkspaceSidebarHeaderIcon("square.and.pencil")
+      Group {
+        if store.draftListContentScope == .general {
+          Button {
+            store.createGeneralDraft()
+          } label: {
+            WorkspaceSidebarHeaderIcon("square.and.pencil")
+          }
+          .help(String(localized: "新建仅本地草稿"))
+          .accessibilityLabel("新建仅本地草稿")
+        } else {
+          Button {
+            store.createDraft()
+          } label: {
+            WorkspaceSidebarHeaderIcon("square.and.pencil")
+          }
+          .help(String(localized: "新建站点文章（⌘N）"))
+          .accessibilityLabel("新建站点文章")
+        }
       }
       .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
-      .help(String(localized: "新建站点文章（⌘N）"))
-      .accessibilityLabel("新建站点文章")
       .accessibilityIdentifier("writing-create-article")
 
       Menu {
-        browserHandoffEntry
         draftListArrangementMenus
         Divider()
         sitePagesEntry
+        Button {
+          store.createDraft()
+        } label: {
+          Label("新建站点文章", systemImage: "doc.badge.plus")
+        }
         Button {
           store.createGeneralDraft()
         } label: {

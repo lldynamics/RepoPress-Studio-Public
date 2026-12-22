@@ -25,10 +25,12 @@ final class ArticleDraftScopeTests: XCTestCase {
         .first { $0.softwareGuideID == "getting-started" }
     )
 
-    XCTAssertEqual(ArticleDraft.currentSoftwareGuideSeedVersion, 12)
+    XCTAssertEqual(ArticleDraft.currentSoftwareGuideSeedVersion, 13)
     XCTAssertTrue(guide.bodyMarkdown.contains("全局搜索（⇧⌘K）"))
     XCTAssertTrue(guide.bodyMarkdown.contains("五个一级入口"))
     XCTAssertTrue(guide.bodyMarkdown.contains("站点检查"))
+    XCTAssertTrue(guide.bodyMarkdown.contains("发布全部仓库改动"))
+    XCTAssertFalse(guide.bodyMarkdown.contains("选择“保存到本地”"))
     XCTAssertTrue(guide.bodyMarkdown.contains("仅本地草稿（Local-only Drafts）"))
     XCTAssertFalse(guide.bodyMarkdown.contains("编辑 / 预览 / 分屏"))
   }
