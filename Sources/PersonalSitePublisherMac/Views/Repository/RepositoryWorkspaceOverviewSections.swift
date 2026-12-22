@@ -247,7 +247,7 @@ extension RepositoryWorkspaceView {
         detail: "发布全部会提交并推送仓库里的所有改动；只发一篇请在写作页用“发布这篇”。",
         systemImage: "paperplane",
         tint: WorkbenchTheme.secondaryText,
-        actionTitle: "发布全部…",
+        actionTitle: "发布全部仓库改动…",
         action: openUnifiedPublishFlow
       )
     } else {

@@ -4,6 +4,19 @@ import XCTest
 @testable import PersonalSitePublisherMac
 
 final class PublishDrawerConnectionPresentationTests: XCTestCase {
+  func testConfirmationSeparatesRemovalsAndRenamesBeforeGroupingFiles() {
+    func group(_ kind: RepositoryWorktreePublishEntryKind, _ path: String) -> RepositoryChangeGroup
+    {
+      RepositoryChangeGroup.classify(.init(kind: kind, status: "test", path: path))
+    }
+    XCTAssertEqual(group(.deleted, "article.md"), .destructive)
+    XCTAssertEqual(group(.renamed, "cover.png"), .destructive)
+    XCTAssertEqual(group(.modified, "post.MD"), .articles)
+    XCTAssertEqual(group(.added, "image.webp"), .images)
+    XCTAssertEqual(group(.modified, "config.yaml"), .configuration)
+    XCTAssertEqual(group(.added, "unknown"), .other)
+  }
+
   func testGroupingPreservesAllDetailsStrongestSeverityAndDifferentPaths() {
     let issues: [PreflightIssue] = [
       .init(severity: .warning, title: "未选择仓库", message: "选择根目录", field: "repository"),

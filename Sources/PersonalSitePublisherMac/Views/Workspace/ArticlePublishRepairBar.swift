@@ -17,6 +17,7 @@ struct ArticlePublishRepairBar: View {
   let session: ArticlePublishRepairSession
   let isReturningToPublishChecks: Bool
   let returnToPublishChecks: () -> Void
+  var nextIssue: (() -> Void)? = nil
   let endRepair: () -> Void
 
   var body: some View {
@@ -35,6 +36,11 @@ struct ArticlePublishRepairBar: View {
 
       Spacer(minLength: 12)
 
+      if let nextIssue {
+        Button("复检并看下一项", action: nextIssue)
+          .disabled(isReturningToPublishChecks)
+          .accessibilityIdentifier("article-publish-repair-next")
+      }
       Button("结束修复", action: endRepair)
         .buttonStyle(.borderless)
         .disabled(isReturningToPublishChecks)

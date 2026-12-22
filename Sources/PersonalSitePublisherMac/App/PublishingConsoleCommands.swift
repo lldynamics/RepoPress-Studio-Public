@@ -184,7 +184,7 @@ struct PublishingConsoleCommands: Commands {
       .keyboardShortcut("p", modifiers: [.command, .option])
       .disabled(publishCommandAction?.canPublishCurrentArticle != true)
 
-      Button(String(localized: "发布全部…")) {
+      Button(String(localized: "发布全部仓库改动…")) {
         publishCommandAction?.publishAll()
       }
       .disabled(publishCommandAction?.canPublishAll != true)

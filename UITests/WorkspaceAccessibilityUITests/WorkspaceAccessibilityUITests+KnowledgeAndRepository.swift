@@ -938,7 +938,7 @@ extension WorkspaceAccessibilityUITests {
     let menu = element(identifier: "workspace-publish-menu")
     XCTAssertTrue(menu.waitForExistence(timeout: 10))
     menu.click()
-    let item = menu.menuItems["发布全部…"].firstMatch
+    let item = menu.menuItems["发布全部仓库改动…"].firstMatch
     XCTAssertTrue(item.waitForExistence(timeout: 5))
     item.click()
   }

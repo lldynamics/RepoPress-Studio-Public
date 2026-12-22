@@ -2,6 +2,31 @@ import AppKit
 import PublishingWorkbenchCore
 import SwiftUI
 
+enum RepositoryChangeGroup: Int, CaseIterable {
+  case destructive, articles, images, configuration, other
+
+  static func classify(_ entry: RepositoryWorktreePublishEntry) -> Self {
+    if entry.kind == .deleted || entry.kind == .renamed { return .destructive }
+    let url = URL(fileURLWithPath: entry.path)
+    switch url.pathExtension.lowercased() {
+    case "md", "mdx", "markdown", "mdown": return .articles
+    case "png", "jpeg", "jpg", "webp", "gif", "svg", "avif", "heic", "tif", "tiff": return .images
+    case "json", "toml", "yaml", "yml", "ini", "config", "xml": return .configuration
+    default: return url.lastPathComponent.contains(".config.") ? .configuration : .other
+    }
+  }
+
+  var title: String {
+    switch self {
+    case .destructive: String(localized: "删除与重命名")
+    case .articles: String(localized: "文章")
+    case .images: String(localized: "图片")
+    case .configuration: String(localized: "配置文件")
+    case .other: String(localized: "其他文件")
+    }
+  }
+}
+
 struct RepositoryWorktreeReviewFileList: View {
   let entries: [RepositoryWorktreePublishEntry]
   let reviews: [RepositoryWorktreeFileReview]
@@ -31,74 +56,85 @@ struct RepositoryWorktreeReviewFileList: View {
           .foregroundStyle(.workbenchSecondary)
       }
       LazyVStack(alignment: .leading, spacing: 8) {
-        ForEach(visibleEntries) { entry in
-          DisclosureGroup {
-            if let review = reviews.first(where: { $0.entryID == entry.id }) {
-              if let notice = review.notice {
-                Label(notice, systemImage: "exclamationmark.triangle")
-                  .foregroundStyle(WorkbenchTheme.warning)
-                  .fixedSize(horizontal: false, vertical: true)
-              }
-              if let data = review.imageData, let image = NSImage(data: data) {
-                Image(nsImage: image)
-                  .resizable()
-                  .scaledToFit()
-                  .frame(maxHeight: 260)
-                  .accessibilityLabel("本次审阅的图片：\(entry.path)")
-              }
-              if !review.patch.isEmpty {
-                let summary = RepositoryDiffPresentation.parse(review.patch)
-                ScrollView(.horizontal) {
-                  VStack(alignment: .leading, spacing: 1) {
-                    ForEach(summary.lines) { line in
-                      Text(verbatim: line.text.isEmpty ? " " : line.text)
-                        .font(.workbenchMetadata.monospaced())
-                        .foregroundStyle(patchLineColor(line.kind))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, WorkbenchSpacing.tight)
-                        .padding(.vertical, 1)
-                        .background(patchLineBackground(line.kind))
-                    }
+        let groups = Dictionary(grouping: visibleEntries, by: RepositoryChangeGroup.classify)
+        ForEach(RepositoryChangeGroup.allCases, id: \.self) { group in
+          if let items = groups[group] {
+            Text(verbatim: "\(group.title) · \(items.count)")
+              .font(.workbenchHeadline)
+              .foregroundStyle(
+                group == .destructive ? WorkbenchTheme.risk : WorkbenchTheme.secondaryText
+              )
+              .accessibilityAddTraits(.isHeader)
+            ForEach(items) { entry in
+              DisclosureGroup {
+                if let review = reviews.first(where: { $0.entryID == entry.id }) {
+                  if let notice = review.notice {
+                    Label(notice, systemImage: "exclamationmark.triangle")
+                      .foregroundStyle(WorkbenchTheme.warning)
+                      .fixedSize(horizontal: false, vertical: true)
                   }
-                  .textSelection(.enabled)
-                  .fixedSize(horizontal: true, vertical: true)
-                  .padding(.vertical, WorkbenchSpacing.icon)
+                  if let data = review.imageData, let image = NSImage(data: data) {
+                    Image(nsImage: image)
+                      .resizable()
+                      .scaledToFit()
+                      .frame(maxHeight: 260)
+                      .accessibilityLabel("本次审阅的图片：\(entry.path)")
+                  }
+                  if !review.patch.isEmpty {
+                    let summary = RepositoryDiffPresentation.parse(review.patch)
+                    ScrollView(.horizontal) {
+                      VStack(alignment: .leading, spacing: 1) {
+                        ForEach(summary.lines) { line in
+                          Text(verbatim: line.text.isEmpty ? " " : line.text)
+                            .font(.workbenchMetadata.monospaced())
+                            .foregroundStyle(patchLineColor(line.kind))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, WorkbenchSpacing.tight)
+                            .padding(.vertical, 1)
+                            .background(patchLineBackground(line.kind))
+                        }
+                      }
+                      .textSelection(.enabled)
+                      .fixedSize(horizontal: true, vertical: true)
+                      .padding(.vertical, WorkbenchSpacing.icon)
+                    }
+                  } else if review.notice == nil {
+                    Text("仅文件状态变化，没有文本差异。")
+                      .font(.workbenchMetadata)
+                      .foregroundStyle(.workbenchSecondary)
+                  }
+                } else {
+                  Text("此快照没有内容差异，请重新审阅。")
+                    .foregroundStyle(WorkbenchTheme.warning)
                 }
-              } else if review.notice == nil {
-                Text("仅文件状态变化，没有文本差异。")
-                  .font(.workbenchMetadata)
-                  .foregroundStyle(.workbenchSecondary)
+                DisclosureGroup(String(localized: "文件技术信息")) {
+                  Text(RepositoryWorktreePublishPresentation.metadataDescription(for: entry))
+                    .font(.workbenchMetadata.monospaced())
+                    .textSelection(.enabled)
+                }
+              } label: {
+                HStack(spacing: WorkbenchSpacing.control) {
+                  Image(systemName: entry.kind == .deleted ? "minus.circle" : "doc")
+                    .foregroundStyle(entryBadgeColor(entry.kind))
+                  Text(entry.kind.localizedName)
+                    .font(.workbenchMetadata.weight(.semibold))
+                    .foregroundStyle(entryBadgeColor(entry.kind))
+                    .padding(.horizontal, WorkbenchSpacing.tight)
+                    .padding(.vertical, 2)
+                    .background(entryBadgeColor(entry.kind).opacity(0.12), in: Capsule())
+                  Text(RepositoryWorktreePublishPresentation.pathDescription(for: entry))
+                    .font(.workbenchBody)
+                    .workbenchTruncatedIdentity(
+                      RepositoryWorktreePublishPresentation.pathDescription(for: entry))
+                }
+                .contentShape(Rectangle())
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(
+                  RepositoryWorktreePublishPresentation.accessibilityLabel(for: entry))
               }
-            } else {
-              Text("此快照没有内容差异，请重新审阅。")
-                .foregroundStyle(WorkbenchTheme.warning)
+              Divider()
             }
-            DisclosureGroup(String(localized: "文件技术信息")) {
-              Text(RepositoryWorktreePublishPresentation.metadataDescription(for: entry))
-                .font(.workbenchMetadata.monospaced())
-                .textSelection(.enabled)
-            }
-          } label: {
-            HStack(spacing: WorkbenchSpacing.control) {
-              Image(systemName: entry.kind == .deleted ? "minus.circle" : "doc")
-                .foregroundStyle(entryBadgeColor(entry.kind))
-              Text(entry.kind.localizedName)
-                .font(.workbenchMetadata.weight(.semibold))
-                .foregroundStyle(entryBadgeColor(entry.kind))
-                .padding(.horizontal, WorkbenchSpacing.tight)
-                .padding(.vertical, 2)
-                .background(entryBadgeColor(entry.kind).opacity(0.12), in: Capsule())
-              Text(RepositoryWorktreePublishPresentation.pathDescription(for: entry))
-                .font(.workbenchBody)
-                .workbenchTruncatedIdentity(
-                  RepositoryWorktreePublishPresentation.pathDescription(for: entry))
-            }
-            .contentShape(Rectangle())
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(
-              RepositoryWorktreePublishPresentation.accessibilityLabel(for: entry))
           }
-          Divider()
         }
       }
     }

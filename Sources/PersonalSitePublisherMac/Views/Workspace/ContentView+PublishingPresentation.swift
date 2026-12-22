@@ -2,6 +2,112 @@ import PublishingWorkbenchCore
 import SwiftUI
 
 extension ContentView {
+  func publishFromToolbar() {
+    if let draftID = publishableArticleID {
+      publishArticle(draftID)
+    }
+  }
+
+  var publishableArticleID: UUID? {
+    guard windowSession.selectedSection == .writing,
+      let draftID = windowSession.selectedDraftID,
+      let draft = store.draft(for: draftID),
+      !draft.isGeneralDraft,
+      draft.belongs(toSiteProfileID: store.activeProfileID)
+    else { return nil }
+    return draftID
+  }
+
+  var publishCommandAction: PublishCommandAction {
+    let draftID = publishableArticleID
+    var publishCurrent: (@MainActor @Sendable () -> Void)?
+    if let draftID {
+      publishCurrent = { publishArticle(draftID) }
+    }
+    var command = PublishCommandAction(
+      currentArticleID: draftID,
+      isBusy: publishSession.isBusy,
+      publishArticle: publishCurrent,
+      publishAll: { publishAllChanges() }
+    )
+    command.reviewInWriting = { id in
+      guard windowSession.selectedDraftID == id, let draft = store.draft(for: id),
+        draft.belongs(toSiteProfileID: store.activeProfileID), !draft.isGeneralDraft
+      else { return }
+      focusWindowDraft(id, section: .writing)
+      openPublishChecks()
+    }
+    return command
+  }
+
+  private func publishArticle(_ draftID: UUID) {
+    guard publishableArticleID == draftID, activateCurrentWindowSharedContext() else { return }
+    startPublish(.article(draftID))
+  }
+
+  private func publishAllChanges() {
+    guard activateCurrentWindowSharedContext() else { return }
+    startPublish(.all)
+  }
+
+  private func startPublish(_ target: WorkspacePublishSession.Target) {
+    clearArticlePublishRepair()
+    let currentContext: @MainActor () -> WorkspacePublishSession.Context? = {
+      publishSession.context(window: windowSession, store: store, target: target)
+    }
+    guard let context = currentContext() else { return }
+    publishSession.prepare(target, context: context, store: store, currentContext: currentContext)
+  }
+
+  func navigateToPublishIssue(draftID: UUID, target: PublishReadinessTarget) {
+    guard store.draft(for: draftID) != nil else { return }
+    clearArticlePublishRepair()
+    isFocusMode = false
+    let route = ArticlePublishRepairRoutePolicy.route(for: target)
+
+    switch route {
+    case .repository:
+      focusWindowDraft(draftID, section: route.workspaceSection)
+      repositoryContextStage = .overview
+
+    case .article(let articleTarget):
+      focusWindowDraft(draftID, section: route.workspaceSection)
+      let repairSession = ArticlePublishRepairSession(draftID: draftID, target: articleTarget)
+      articlePublishRepairSession = repairSession
+      let request = PublishReadinessNavigationRequest(draftID: draftID, target: articleTarget)
+      publishReadinessNavigationRequest = request
+      if let tab = articleTarget.inspectorTab {
+        windowSession.inspectorTab = .information
+        articleInspectorPresentation.select(tab, for: draftID, section: .writing)
+      }
+      switch articleTarget {
+      case .body(let text, let span):
+        store.requestEditorFocus(draftID: draftID, field: "body", query: text, selectedRange: span)
+        if let request = store.editorFocusRequest {
+          windowSession.registerEditorFocusRequest(request.id)
+        }
+      case .images(let attachmentID):
+        if let attachmentID {
+          _ = store.focusImageInspector(
+            draftID: draftID, attachmentID: attachmentID, section: .writing)
+        }
+        revealPublishIssueInspector(request)
+      case .metadata, .seo:
+        revealPublishIssueInspector(request)
+      case .repository:
+        break
+      }
+    }
+  }
+
+  private func revealPublishIssueInspector(_ request: PublishReadinessNavigationRequest) {
+    if prepareInspectorForUserRequest() {
+      store.setInspectorPresented(true)
+    } else {
+      readinessInspectorSheet = request
+    }
+  }
+
   /// Shows the 发布检查 panel: in the inspector when the window has room for
   /// it, otherwise in a sheet. Publishing still goes through its own sheet.
   func openPublishChecks(message: String? = nil) {
@@ -141,7 +247,8 @@ extension ContentView {
       currentManualRepairID: { articlePublishRepairSession?.id })
   }
 
-  func returnToPublishChecks(from repairSession: ArticlePublishRepairSession) {
+  func returnToPublishChecks(from repairSession: ArticlePublishRepairSession, advance: Bool = false)
+  {
     guard articlePublishRepairSession?.id == repairSession.id,
       !publishSession.isRefreshingChecks
     else { return }
@@ -160,7 +267,23 @@ extension ContentView {
       context: context, repairID: repairSession.id, store: store,
       currentContext: currentContext,
       currentRepairID: { articlePublishRepairSession?.id },
-      onResult: { openPublishChecks(message: String(localized: "发布检查已刷新。")) })
+      onResult: {
+        if advance, let draft = store.draft(for: repairSession.draftID),
+          windowSession.selectedDraftID == draft.id, draft.siteProfileID == store.activeProfileID
+        {
+          let readiness = ArticlePublishAttention.readiness(store: store, draft: draft)
+          if !readiness.isAwaitingPreflight, !readiness.isLoading,
+            let next = readiness.issueGroups.flatMap(\.issues).first(where: {
+              !$0.isOptionalOptimization && $0.draftID == draft.id
+                && $0.canNavigate(using: store.cachedPreflightResult(for: draft.id))
+            })
+          {
+            navigateToPublishIssue(draftID: draft.id, target: next.target)
+            return
+          }
+        }
+        openPublishChecks(message: String(localized: "发布检查已刷新。"))
+      })
   }
 
   func endArticlePublishRepair(

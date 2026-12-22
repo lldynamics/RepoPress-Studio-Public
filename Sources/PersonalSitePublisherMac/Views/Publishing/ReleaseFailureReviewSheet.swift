@@ -227,7 +227,7 @@ struct ReleaseFailureReviewSheet: View {
             }
             .help("回到写作页后，用“发布这篇”重新发布")
           }
-          Button("发布全部…") {
+          Button("发布全部仓库改动…") {
             dismiss()
             publishCommandAction?.publishAll()
           }

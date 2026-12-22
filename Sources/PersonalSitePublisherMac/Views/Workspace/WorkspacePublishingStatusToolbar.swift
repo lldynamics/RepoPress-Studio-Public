@@ -88,9 +88,11 @@ struct WorkspacePreparePublishToolbarButton: View {
             .accessibilityHidden(true)
         }
         Menu {
-          Button(String(localized: "发布这篇…")) { commandAction.publishCurrentArticle() }
-            .disabled(!commandAction.canPublishCurrentArticle)
-          Button(String(localized: "发布全部…")) { commandAction.publishAll() }
+          if showsArticleAction {
+            Button(String(localized: "发布这篇…")) { commandAction.publishCurrentArticle() }
+              .disabled(!commandAction.canPublishCurrentArticle)
+          }
+          Button(String(localized: "发布全部仓库改动…")) { commandAction.publishAll() }
             .disabled(!commandAction.canPublishAll)
           if let showChecksAction {
             Divider()

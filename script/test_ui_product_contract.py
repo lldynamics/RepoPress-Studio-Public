@@ -244,7 +244,7 @@ class UIProductContractTests(unittest.TestCase):
         self.assertIn("return .writing", core_policy)
         self.assertIn("return .sync", core_policy)
         self.assertIn("case .body, .metadata, .images, .seo:", core_policy)
-        self.assertIn("ArticlePublishRepairRoutePolicy.route(for: target)", content_view)
+        self.assertIn("ArticlePublishRepairRoutePolicy.route(for: target)", publishing_presentation)
         self.assertIn("ArticlePublishRepairSession", content_view)
         self.assertIn("returnToPublishChecks(from: repairSession)", content_view)
         self.assertIn("publishSession.refreshDraftChecks(", publishing_presentation)

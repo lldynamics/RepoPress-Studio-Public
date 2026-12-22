@@ -61,7 +61,7 @@ struct ContentView: View {
   @State var contentHealthFilter: ContentHealthContextFilter = .overview
   @State private var imageWorkbenchContextStage: ImageWorkbenchContextStage = .resources
   @State var imageBrowserSession = RepositoryImageBrowserSession()
-  @State private var repositoryContextStage: RepositoryContextStage = .overview
+  @State var repositoryContextStage: RepositoryContextStage = .overview
   @State private var repositoryChangedFileSelection: RepositoryChangedFileSelection?
   @State private var knowledgeInspectorPresentation = KnowledgeLibraryInspectorPresentationState()
   @StateObject private var localSitePreviewState: WorkbenchLocalSitePreviewFeatureFacade
@@ -153,6 +153,7 @@ struct ContentView: View {
               session: repairSession,
               isReturningToPublishChecks: publishSession.isRefreshingChecks,
               returnToPublishChecks: { returnToPublishChecks(from: repairSession) },
+              nextIssue: { returnToPublishChecks(from: repairSession, advance: true) },
               endRepair: { endArticlePublishRepair(repairSession) }
             )
             .transition(
@@ -1172,104 +1173,6 @@ struct ContentView: View {
 
   /// The primary action always retains article scope. Site-wide publication
   /// is an explicit menu or site-workspace action.
-  private func publishFromToolbar() {
-    if let draftID = publishableArticleID {
-      publishArticle(draftID)
-    }
-  }
-
-  private var publishableArticleID: UUID? {
-    guard windowSession.selectedSection == .writing,
-      let draftID = windowSession.selectedDraftID,
-      let draft = store.draft(for: draftID),
-      !draft.isGeneralDraft,
-      draft.belongs(toSiteProfileID: store.activeProfileID)
-    else { return nil }
-    return draftID
-  }
-
-  var publishCommandAction: PublishCommandAction {
-    let draftID = publishableArticleID
-    var publishCurrent: (@MainActor @Sendable () -> Void)?
-    if let draftID {
-      publishCurrent = { publishArticle(draftID) }
-    }
-    return PublishCommandAction(
-      currentArticleID: draftID,
-      isBusy: publishSession.isBusy,
-      publishArticle: publishCurrent,
-      publishAll: { publishAllChanges() }
-    )
-  }
-
-  private func publishArticle(_ draftID: UUID) {
-    guard publishableArticleID == draftID, activateCurrentWindowSharedContext() else { return }
-    startPublish(.article(draftID))
-  }
-
-  private func publishAllChanges() {
-    guard activateCurrentWindowSharedContext() else { return }
-    startPublish(.all)
-  }
-
-  private func startPublish(_ target: WorkspacePublishSession.Target) {
-    clearArticlePublishRepair()
-    let currentContext: @MainActor () -> WorkspacePublishSession.Context? = {
-      publishSession.context(window: windowSession, store: store, target: target)
-    }
-    guard let context = currentContext() else { return }
-    publishSession.prepare(target, context: context, store: store, currentContext: currentContext)
-  }
-
-  func navigateToPublishIssue(draftID: UUID, target: PublishReadinessTarget) {
-    guard store.draft(for: draftID) != nil else { return }
-    clearArticlePublishRepair()
-    isFocusMode = false
-    let route = ArticlePublishRepairRoutePolicy.route(for: target)
-
-    switch route {
-    case .repository:
-      focusWindowDraft(draftID, section: route.workspaceSection)
-      repositoryContextStage = .overview
-
-    case .article(let articleTarget):
-      focusWindowDraft(draftID, section: route.workspaceSection)
-      let repairSession = ArticlePublishRepairSession(draftID: draftID, target: articleTarget)
-      articlePublishRepairSession = repairSession
-      let request = PublishReadinessNavigationRequest(draftID: draftID, target: articleTarget)
-      publishReadinessNavigationRequest = request
-      if let tab = articleTarget.inspectorTab {
-        windowSession.inspectorTab = .information
-        articleInspectorPresentation.select(tab, for: draftID, section: .writing)
-      }
-      switch articleTarget {
-      case .body(let text, let span):
-        store.requestEditorFocus(draftID: draftID, field: "body", query: text, selectedRange: span)
-        if let request = store.editorFocusRequest {
-          windowSession.registerEditorFocusRequest(request.id)
-        }
-      case .images(let attachmentID):
-        if let attachmentID {
-          _ = store.focusImageInspector(
-            draftID: draftID, attachmentID: attachmentID, section: .writing)
-        }
-        revealPublishIssueInspector(request)
-      case .metadata, .seo:
-        revealPublishIssueInspector(request)
-      case .repository:
-        break
-      }
-    }
-  }
-
-  private func revealPublishIssueInspector(_ request: PublishReadinessNavigationRequest) {
-    if prepareInspectorForUserRequest() {
-      store.setInspectorPresented(true)
-    } else {
-      readinessInspectorSheet = request
-    }
-  }
-
   func seedGeneralAIChatInspectorPrompt(_ prompt: String, for conversationID: UUID) {
     let existing = aiChatInspectorSurfaceState.composerText(for: conversationID)
     let existingTrimmed = existing.trimmingCharacters(in: .whitespacesAndNewlines)

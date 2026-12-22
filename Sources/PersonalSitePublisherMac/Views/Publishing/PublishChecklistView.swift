@@ -46,6 +46,7 @@ struct PublishChecklistView: View {
           }
           if let draft = currentDraft {
             checks(for: draft)
+            ArticlePublicationImpactView(store: store, draft: draft).id(draft.id)
           } else {
             Text("选择一篇文章即可查看它的发布检查。")
               .font(.workbenchBody)
@@ -217,23 +218,33 @@ struct PublishChecklistView: View {
           .lineLimit(2)
           .accessibilityIdentifier("publish-drawer-feedback-message")
       }
-      Button {
-        publishCommandAction?.publishCurrentArticle()
-      } label: {
-        Label("发布这篇…", systemImage: "doc.badge.arrow.up")
-          .frame(maxWidth: .infinity)
+      if let currentDraft, let command = publishCommandAction,
+        command.currentArticleID == nil, let review = command.reviewInWriting
+      {
+        Button("回到写作，检查这篇") { review(currentDraft.id) }
+          .workbenchProminentActionStyle()
+          .disabled(command.isBusy || !isActive)
+          .accessibilityIdentifier("publish-return-to-writing")
+      } else {
+        Button {
+          publishCommandAction?.publishCurrentArticle()
+        } label: {
+          Label("发布这篇…", systemImage: "doc.badge.arrow.up")
+            .frame(maxWidth: .infinity)
+        }
+        .workbenchProminentActionStyle()
+        .disabled(
+          currentDraft == nil || !isRepositoryConfigured
+            || publishCommandAction?.canPublishCurrentArticle != true
+        )
+        .help("只提交并推送这篇文章和它的图片")
+        .accessibilityIdentifier("publish-drawer-action-publish-current")
       }
-      .workbenchProminentActionStyle()
-      .disabled(
-        currentDraft == nil || !isRepositoryConfigured
-          || publishCommandAction?.canPublishCurrentArticle != true
-      )
-      .help("只提交并推送这篇文章和它的图片")
-      .accessibilityIdentifier("publish-drawer-action-publish-current")
+      Divider()
       Button {
         publishCommandAction?.publishAll()
       } label: {
-        Label("发布全部…", systemImage: "paperplane")
+        Label("发布全部仓库改动…", systemImage: "paperplane")
           .frame(maxWidth: .infinity)
       }
       .disabled(!isRepositoryConfigured || publishCommandAction?.canPublishAll != true)
@@ -343,5 +354,62 @@ private struct BrokenLinkReviewSheet: View {
     }
     .onChange(of: selection.target) { review = nil }
     .onChange(of: selection.replacementID) { review = nil }
+  }
+}
+
+struct ArticlePublicationImpactView: View {
+  let store: WorkbenchStore
+  let draft: ArticleDraft
+  @State private var expanded = false
+  @State private var impact: ArticlePublicationImpact?
+
+  var body: some View {
+    if ArticleLinkRecommendation.supports(draft, in: store.activeProfile),
+      !store.privateContentDisplay(for: draft).isMasked
+    {
+      DisclosureGroup("发布影响预览", isExpanded: $expanded) {
+        if expanded {
+          VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
+            if let impact {
+              Text("按本站可见文章估算，实际提交以确认清单为准。")
+                .foregroundStyle(.workbenchSecondary)
+              paths(String(localized: "文章与附件"), impact.files)
+              paths(String(localized: "待处理的旧地址"), impact.redirects)
+              paths(String(localized: "可能共用的图片"), impact.sharedImages)
+              paths(String(localized: "引用本文的文章"), impact.backlinks.map(\.sourceTitle))
+            } else {
+              ProgressView().controlSize(.small)
+            }
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .task(id: store.draftMutationRevision) {
+            impact = nil
+            let profile = store.activeProfile
+            let visible = store.drafts.filter { !store.privateContentDisplay(for: $0).isMasked }
+            let target = draft
+            let result = await Task.detached(priority: .utility) {
+              ArticlePublicationImpact.make(for: target, among: visible, profile: profile)
+            }.value
+            guard !Task.isCancelled else { return }
+            impact = result
+          }
+        }
+      }.font(.workbenchMetadata)
+        .accessibilityIdentifier("article-publication-impact")
+    }
+  }
+
+  private func paths(_ label: String, _ values: [String]) -> some View {
+    DisclosureGroup {
+      ForEach(Array(values.enumerated()), id: \.offset) { item in
+        Text(verbatim: item.element).textSelection(.enabled).fixedSize(
+          horizontal: false, vertical: true)
+      }
+    } label: {
+      HStack {
+        Text(label)
+        Text(verbatim: "\(values.count)").monospacedDigit()
+      }
+    }.disabled(values.isEmpty)
   }
 }

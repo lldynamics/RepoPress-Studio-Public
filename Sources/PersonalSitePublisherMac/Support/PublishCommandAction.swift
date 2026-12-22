@@ -21,6 +21,8 @@ struct PublishCommandAction: Sendable {
     publishEverything = publishAll
   }
 
+  var reviewInWriting: (@MainActor @Sendable (UUID) -> Void)?
+
   var canPublishCurrentArticle: Bool {
     currentArticleID != nil && publishArticle != nil && !isBusy
   }

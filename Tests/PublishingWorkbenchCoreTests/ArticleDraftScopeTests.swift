@@ -517,4 +517,27 @@ final class EditorialPlanningTests: XCTestCase {
       ).streak, 0)
     XCTAssertEqual(EditorialPlanning.progress([], today: monday, calendar: calendar).added, 0)
   }
+
+  func testImpactShowsSharedImagesAndBacklinksWithinPublicSiteOnly() throws {
+    var target = article("target", position: 1)
+    target.pendingSlugRedirectPaths = ["/old/"]
+    target.attachments = [
+      DraftAttachment(
+        originalFilename: "a.png", relativePublishPath: "/images/a.png",
+        repositoryPath: "static/images/a.png")
+    ]
+    var source = article("source", position: 2)
+    source.bodyMarkdown =
+      "[target](\(MarkdownInternalLinkService.destination(for: target, profile: profile))) ![a](/images/a.png)"
+    var hidden = article("hidden", position: 3)
+    hidden.visibility = .private
+    hidden.bodyMarkdown = source.bodyMarkdown
+    let result = try XCTUnwrap(
+      ArticlePublicationImpact.make(for: target, among: [source, hidden, target], profile: profile))
+    XCTAssertEqual(result.files, [profile.markdownPath(for: target), "static/images/a.png"])
+    XCTAssertEqual(result.redirects, ["/old/"])
+    XCTAssertEqual(result.sharedImages, ["static/images/a.png"])
+    XCTAssertEqual(result.backlinks.map(\.sourceDraftID), [source.id])
+    XCTAssertNil(ArticlePublicationImpact.make(for: hidden, among: [source], profile: profile))
+  }
 }
