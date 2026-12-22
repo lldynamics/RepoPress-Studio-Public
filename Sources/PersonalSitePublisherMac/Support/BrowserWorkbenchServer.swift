@@ -247,6 +247,7 @@ final class BrowserWorkbenchServer {
     let descriptions =
       [
         ("/", "workbench", "html", "text/html; charset=utf-8"),
+        ("/workbench-layout.css", "workbench-layout", "css", "text/css; charset=utf-8"),
         ("/workbench.css", "workbench", "css", "text/css; charset=utf-8"),
         ("/mermaid.min.js", "mermaid.min", "js", "application/javascript; charset=utf-8"),
         ("/katex.min.js", "katex.min", "js", "application/javascript; charset=utf-8"),

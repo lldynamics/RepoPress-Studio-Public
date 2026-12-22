@@ -13,7 +13,7 @@ COPY LICENSE TRADEMARKS.md ./
 COPY Sources/RepoPressWorkbenchServer ./Sources/RepoPressWorkbenchServer
 COPY Sources/PersonalSitePublisherMac/Resources/AppIcon.icns \
      Sources/PersonalSitePublisherMac/Resources/workbench.html \
-     Sources/PersonalSitePublisherMac/Resources/workbench.css \
+     Sources/PersonalSitePublisherMac/Resources/workbench*.css \
      Sources/PersonalSitePublisherMac/Resources/workbench-en.json \
      Sources/PersonalSitePublisherMac/Resources/workbench*.js \
      ./Sources/PersonalSitePublisherMac/Resources/

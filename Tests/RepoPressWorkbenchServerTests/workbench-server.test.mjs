@@ -655,6 +655,16 @@ test('M1: full-mode static assets support ETag, gzip, 304 and Mermaid diagram sa
   const html = await page.text();
   assert.match(html, /data-workbench-host="linux" data-workbench-mode="full"/u);
   assert.equal(html.includes('workbench-standalone.css'), false);
+  const paths = [...html.matchAll(/(?:src|href)="(\/static\/[a-f0-9]{32}\/workbench[^"]+)"/gu)].map(m=>m[1]);
+  const worker = await (await fetch(origin+'/sw.js')).text();
+  assert.ok(paths.some(p=>p.endsWith('/workbench.js')));
+  assert.ok(paths.some(p=>p.endsWith('/workbench-layout.css')));
+  for (const path of paths) {
+    assert.ok(worker.includes(path),path);
+    const asset = await fetch(origin+path);
+    assert.equal(asset.status,200);
+    assert.equal(createHash('sha256').update(Buffer.from(await asset.arrayBuffer())).digest('hex').slice(0,32),path.split('/')[2]);
+  }
   const etag = page.headers.get('etag');
   assert.ok(etag);
   const notModified = await fetch(origin, { headers: { 'If-None-Match': etag } });

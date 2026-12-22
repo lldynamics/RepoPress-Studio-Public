@@ -45,7 +45,7 @@ files = {name: nas / name for name in ("README.md", "compose.yaml", "workbench.e
 files["LICENSE"] = root / "LICENSE"
 files["TRADEMARKS.md"] = root / "TRADEMARKS.md"
 assets = [*server.glob("*.mjs"), web / "AppIcon.icns", server / "document_text.py", server / "workbench-standalone.css", *web.glob("workbench*.js"),
-          web / "workbench.html", web / "workbench.css", web / "workbench-en.json"]
+          web / "workbench.html", *web.glob("workbench*.css"), web / "workbench-en.json"]
 for name in ("katex", "mermaid"):
     assets.extend(web / "BlockPreview" / (name + suffix) for suffix in (".min.js", "-LICENSE.txt"))
 for path in assets:
@@ -680,7 +680,7 @@ if [[ -d "$packaged_app_resource_bundle/Contents" ]]; then
   app_resource_info="$packaged_app_resource_bundle/Contents/Info.plist"
 fi
 # The paired server loads these files from the signed app, never the checkout.
-for asset in "$LOCALIZATION_SOURCE"/workbench*.js "$LOCALIZATION_SOURCE"/workbench.html "$LOCALIZATION_SOURCE"/workbench.css "$LOCALIZATION_SOURCE"/workbench-en.json; do
+for asset in "$LOCALIZATION_SOURCE"/workbench*.js "$LOCALIZATION_SOURCE"/workbench.html "$LOCALIZATION_SOURCE"/workbench*.css "$LOCALIZATION_SOURCE"/workbench-en.json; do
   cmp -s "$asset" "$packaged_app_resource_root/${asset##*/}" || {
     echo "Missing or stale browser asset: ${asset##*/}" >&2
     exit 1

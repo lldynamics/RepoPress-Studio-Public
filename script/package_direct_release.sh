@@ -304,7 +304,7 @@ validate_bundle_structure() {
   fi
   [[ -d "$app_resource_bundle" ]] || fail "app SwiftPM resource bundle is missing"
   local browser_asset
-  for browser_asset in "$ROOT_DIR"/Sources/PersonalSitePublisherMac/Resources/workbench*.js "$ROOT_DIR"/Sources/PersonalSitePublisherMac/Resources/workbench.{html,css} "$ROOT_DIR"/Sources/PersonalSitePublisherMac/Resources/workbench-en.json; do
+  for browser_asset in "$ROOT_DIR"/Sources/PersonalSitePublisherMac/Resources/workbench*.js "$ROOT_DIR"/Sources/PersonalSitePublisherMac/Resources/workbench.html "$ROOT_DIR"/Sources/PersonalSitePublisherMac/Resources/workbench*.css "$ROOT_DIR"/Sources/PersonalSitePublisherMac/Resources/workbench-en.json; do
     cmp -s "$browser_asset" "$app_resource_root/${browser_asset##*/}" || fail "Browser workbench resource is missing or stale: ${browser_asset##*/}"
   done
   "$PYTHON_TOOL" -I -B "$ROOT_DIR/script/release_artifact_manifest.py" block-preview \
