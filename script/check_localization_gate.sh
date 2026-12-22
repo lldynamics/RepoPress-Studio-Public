@@ -47,6 +47,15 @@ if [[ "${1:-}" == "--share-extension-only" ]]; then
   exit 0
 fi
 
+for catalog in Localizable AppShortcuts; do
+  output="$TMP_DIR/shortcut-$catalog"
+  xcrun xcstringstool compile "$ROOT_DIR/ShortcutExtension/$catalog.xcstrings" --output-directory "$output"
+  for language in zh-Hans en; do
+    plutil -lint "$output/$language.lproj/$catalog.strings" >/dev/null \
+      || fail "Shortcut $language $catalog.strings missing or invalid"
+  done
+done
+
 [[ -f "$PACKAGE_FILE" ]] || fail "Package.swift is missing"
 grep -q 'defaultLocalization: "zh-Hans"' "$PACKAGE_FILE" || fail "Package.swift must declare defaultLocalization: \"zh-Hans\""
 [[ -f "$CATALOG_FILE" ]] || fail "Localizable.xcstrings is missing"

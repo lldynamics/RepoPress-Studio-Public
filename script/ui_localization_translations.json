@@ -1945,7 +1945,6 @@
   "RSS / Atom 地址或博客首页": "RSS / Atom address or blog homepage",
   "RSS 已保存文章": {
     "en": "Saved RSS Articles",
-    "ja": "保存済み RSS 記事",
     "zh-Hans": "RSS 已保存文章"
   },
   "RSS 插入失败": "RSS Insert Failed",
@@ -4423,7 +4422,6 @@
   "下线 PR/MR 已关闭？": "Is the Unpublish PR/MR Closed?",
   "下线前检查引用影响": {
     "en": "Review link impact before unpublishing",
-    "ja": "非公開にする前にリンクの影響を確認",
     "zh-Hans": "下线前检查引用影响"
   },
   "下载": {
@@ -4955,7 +4953,6 @@
   },
   "仍然下线": {
     "en": "Unpublish anyway",
-    "ja": "それでも非公開にする",
     "zh-Hans": "仍然下线"
   },
   "仍然下线会把「%@」移到回收站、%@，并清理本地 Markdown；图片资源不会自动删除。失败项会保留在发布抽屉中重试。": {
@@ -5236,7 +5233,6 @@
   "优化表达流畅度与段落节奏": "Improve clarity and paragraph rhythm",
   "会在此文件夹中创建图片副本；资料库中的原图不会被修改。": {
     "en": "Image copies will be created in this folder; originals in the knowledge library will not be changed.",
-    "ja": "このフォルダに画像コピーを作成します。資料ライブラリ内の元画像は変更されません。",
     "zh-Hans": "会在此文件夹中创建图片副本；资料库中的原图不会被修改。"
   },
   "位置 %@": "Position %@",
@@ -6557,7 +6553,6 @@
   },
   "分享副本会移除 EXIF、GPS 等敏感元数据，可能重新编码；资料库中的原图不会被修改。": {
     "en": "Share copies remove sensitive metadata such as EXIF and GPS and may be re-encoded; originals in the knowledge library will not be changed.",
-    "ja": "共有コピーでは EXIF や GPS などの機密メタデータを削除します。再エンコードされる場合がありますが、資料ライブラリ内の元画像は変更されません。",
     "zh-Hans": "分享副本会移除 EXIF、GPS 等敏感元数据，可能重新编码；资料库中的原图不会被修改。"
   },
   "分享文案": {
@@ -6796,7 +6791,6 @@
   "创建私有仓库": "Create Private Repository",
   "创建移除敏感元数据的分享副本": {
     "en": "Create share copies with sensitive metadata removed",
-    "ja": "機密メタデータを削除した共有コピーを作成",
     "zh-Hans": "创建移除敏感元数据的分享副本"
   },
   "创建空白文章，立即开始写作": {
@@ -9979,7 +9973,6 @@
   "导出仅本地草稿": "Export Local-only Draft",
   "导出位置": {
     "en": "Export Location",
-    "ja": "書き出し先",
     "zh-Hans": "导出位置"
   },
   "导出全部本地笔记": {
@@ -10002,12 +9995,10 @@
   },
   "导出图片": {
     "en": "Export Images",
-    "ja": "画像を書き出し",
     "zh-Hans": "导出图片"
   },
   "导出图片…": {
     "en": "Export Images…",
-    "ja": "画像を書き出し…",
     "zh-Hans": "导出图片…"
   },
   "导出在线数据库备份 (.zip)": {
@@ -10448,7 +10439,6 @@
   "尚未选择当前站点的本地 Git 仓库文件夹。": "No local Git repository folder is selected for the current site.",
   "尚未选择文件夹": {
     "en": "No folder selected",
-    "ja": "フォルダが選択されていません",
     "zh-Hans": "尚未选择文件夹"
   },
   "尚未选择文章，请先选择一个写作目标。": "No article is selected. Choose a writing target first.",
@@ -10816,7 +10806,6 @@
   },
   "已保存的 RSS 文章中没有匹配结果。": {
     "en": "No matches were found in saved RSS articles.",
-    "ja": "保存済み RSS 記事に一致する結果はありません。",
     "zh-Hans": "已保存的 RSS 文章中没有匹配结果。"
   },
   "已保存站点写作风格。": {
@@ -13819,7 +13808,6 @@
   "打开文章%@": "Open Article %@",
   "打开文章处理引用": {
     "en": "Open article to handle references",
-    "ja": "記事を開いて参照を処理",
     "zh-Hans": "打开文章处理引用"
   },
   "打开文章并进入写作页面": "Open the article in Writing",
@@ -14020,7 +14008,6 @@
   },
   "批量导出图片": {
     "en": "Export Images in Batch",
-    "ja": "画像を一括書き出し",
     "zh-Hans": "批量导出图片"
   },
   "批量推荐标签": "Suggest Tags in Batch",
@@ -16647,7 +16634,6 @@
   "未命名设备": "Unnamed Device",
   "未命名资料": {
     "en": "Untitled Reference",
-    "ja": "無題の資料",
     "zh-Hans": "未命名资料"
   },
   "未在所选文件夹中发现 Git 仓库；可以先确认规则，但发布前需要初始化 Git。": "No Git repository was found in the selected folder. You can confirm the rules now, but Git must be initialized before publishing.",
@@ -16658,7 +16644,6 @@
   },
   "未导出“%@”：%@": {
     "en": "Not exported “%@”: %@",
-    "ja": "「%@」を書き出せませんでした：%@",
     "zh-Hans": "未导出“%@”：%@"
   },
   "未就绪": {
@@ -17022,7 +17007,6 @@
   },
   "本地检索失败：%@": {
     "en": "Local search failed: %@",
-    "ja": "ローカル検索に失敗しました: %@",
     "zh-Hans": "本地检索失败：%@"
   },
   "本地模型": "Local Model",
@@ -18287,7 +18271,6 @@
   "正在搜索…": "Searching…",
   "正在搜索已保存的内容…": {
     "en": "Searching saved content…",
-    "ja": "保存済みコンテンツを検索中…",
     "zh-Hans": "正在搜索已保存的内容…"
   },
   "正在搜索资料全文和本地语义索引": "Searching source text and the local semantic index",
@@ -23032,7 +23015,6 @@
   },
   "资料库正文和 OCR 中没有匹配结果。": {
     "en": "No matches were found in reference text or OCR content.",
-    "ja": "資料本文と OCR コンテンツに一致する結果はありません。",
     "zh-Hans": "资料库正文和 OCR 中没有匹配结果。"
   },
   "资料库清理": "Library Cleanup",
@@ -23197,7 +23179,6 @@
   },
   "跳过“%@”：%@": {
     "en": "Skipped “%@”: %@",
-    "ja": "「%@」をスキップしました：%@",
     "zh-Hans": "跳过“%@”：%@"
   },
   "跳过这篇草稿": {
@@ -23930,7 +23911,6 @@
   },
   "选择图片导出文件夹": {
     "en": "Choose Image Export Folder",
-    "ja": "画像書き出しフォルダを選択",
     "zh-Hans": "选择图片导出文件夹"
   },
   "选择备份": "Choose Backup",
@@ -23981,7 +23961,6 @@
   "选择文件…": "Choose Files…",
   "选择文件夹…": {
     "en": "Choose Folder…",
-    "ja": "フォルダを選択…",
     "zh-Hans": "选择文件夹…"
   },
   "选择文件夹后可切换子目录范围": "Select a folder to choose whether to include subfolders",
@@ -25106,7 +25085,6 @@
   },
   "默认导出原图文件，按原始字节复制；资料库中的原图不会被修改。": {
     "en": "By default, original image files are copied byte-for-byte; originals in the knowledge library will not be changed.",
-    "ja": "デフォルトでは元画像ファイルをバイト単位でコピーします。資料ライブラリ内の元画像は変更されません。",
     "zh-Hans": "默认导出原图文件，按原始字节复制；资料库中的原图不会被修改。"
   },
   "默认标签": "Default tags",
