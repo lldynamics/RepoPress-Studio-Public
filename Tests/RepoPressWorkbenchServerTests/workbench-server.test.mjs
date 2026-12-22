@@ -6595,6 +6595,26 @@ test('Cross-language .rpworkspaceexchange interop: Node decodes, previews and im
   assert.equal(media.images.some(item => String(item.path || item.name || '').includes('cover')), true);
 });
 
+test('IPv6 loopback origins and pinned streaming provider responses', async t => {
+  const { isLoopbackHost } = await import('../../Sources/RepoPressWorkbenchServer/config.mjs');
+  assert.equal(isLoopbackHost(new URL('http://[::1]:9876').hostname), true);
+  assert.equal(isLoopbackHost('[::2]'), false);
+  const server = createHttpServer((req, res) => {
+    if (req.url === '/redirect') return res.writeHead(307, { location: '/events' }).end();
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write('data: first\n\n');
+    res.end('data: second\n\n');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const ai = new AIService(null, { allowLoopbackForTest: true });
+  const post = path => ai.postToProfile({ isLocal: false }, 'http://localhost:' + server.address().port + path, {}, {});
+  const response = await post('/events');
+  assert.equal(await response.text(), 'data: first\n\ndata: second\n\n');
+  await assert.rejects(post('/redirect'), { status: 502 });
+});
+
 test('shared SVG examples', async () => {
   const cases = JSON.parse(await readFile(new URL('../Fixtures/browser-static-svg.json', import.meta.url)));
   for (const item of cases) {

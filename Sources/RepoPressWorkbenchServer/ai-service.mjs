@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { WorkbenchError } from './errors.mjs';
-import { assertSafeRemoteURL } from './ssrf-fetch.mjs';
+import { pinnedRemotePost } from './ssrf-fetch.mjs';
 
 const SUPPORTED_PROVIDERS = new Set(['openai-compatible', 'anthropic', 'gemini']);
 
@@ -328,12 +328,11 @@ export class AIService {
     return this.profiles.size > 0;
   }
 
-  async assertSafeProfileEndpoint(profile, endpoint) {
-    if (profile.isLocal) return;
-    await assertSafeRemoteURL(endpoint, {
-      allowHttp: this.allowLoopbackForTest,
-      allowLoopbackForTest: this.allowLoopbackForTest
-    });
+  postToProfile(profile, endpoint, headers, body) {
+    const options = { method: 'POST', redirect: 'error', headers,
+      body: JSON.stringify(body), signal: AbortSignal.timeout(150_000) };
+    if (profile.isLocal) return fetch(endpoint, options);
+    return pinnedRemotePost(endpoint, { ...options, allowLoopbackForTest: this.allowLoopbackForTest });
   }
 
   conversationCopies(action, payload, store) {
@@ -667,14 +666,7 @@ export class AIService {
         ]
       };
       const endpoint = `${profile.baseURL}/chat/completions`;
-      await this.assertSafeProfileEndpoint(profile, endpoint);
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        redirect: 'error',
-        headers,
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(150_000)
-      });
+      const res = await this.postToProfile(profile, endpoint, headers, body);
       if (!res.ok) {
         const errText = await readBoundedText(res, MAX_AI_ERROR_BYTES).catch(() => '');
         throw new WorkbenchError(502, `AI provider returned HTTP ${res.status}: ${errText.slice(0, 300)}`);
@@ -722,14 +714,7 @@ export class AIService {
         messages: formattedMessages
       };
       const endpoint = `${profile.baseURL}/v1/messages`;
-      await this.assertSafeProfileEndpoint(profile, endpoint);
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        redirect: 'error',
-        headers,
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(150_000)
-      });
+      const res = await this.postToProfile(profile, endpoint, headers, body);
       if (!res.ok) {
         const errText = await readBoundedText(res, MAX_AI_ERROR_BYTES).catch(() => '');
         throw new WorkbenchError(502, `Anthropic API returned HTTP ${res.status}: ${errText.slice(0, 300)}`);
@@ -776,14 +761,7 @@ export class AIService {
         ...(Number.isInteger(maxTokens) && maxTokens > 0 ? { generationConfig: { maxOutputTokens: maxTokens } } : {}),
         contents
       };
-      await this.assertSafeProfileEndpoint(profile, endpoint);
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        redirect: 'error',
-        headers,
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(150_000)
-      });
+      const res = await this.postToProfile(profile, endpoint, headers, body);
       if (!res.ok) {
         const errText = await readBoundedText(res, MAX_AI_ERROR_BYTES).catch(() => '');
         throw new WorkbenchError(502, `Gemini API returned HTTP ${res.status}: ${errText.slice(0, 300)}`);

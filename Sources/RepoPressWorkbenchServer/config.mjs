@@ -31,7 +31,7 @@ export function normalizeOrigin(value, { allowHttp = false } = {}) {
 }
 
 export function isLoopbackHost(host) {
-  return host === '127.0.0.1' || host === '::1' || host === 'localhost';
+  return host === '127.0.0.1' || host === '::1' || host === '[::1]' || host === 'localhost';
 }
 
 function assertSafeRelativeSubpath(relativePath, label) {

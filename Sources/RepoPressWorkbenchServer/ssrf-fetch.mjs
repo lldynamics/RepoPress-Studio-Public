@@ -1,4 +1,5 @@
 import { lookup } from 'node:dns/promises';
+import { Readable } from 'node:stream';
 import http from 'node:http';
 import https from 'node:https';
 import { isIP } from 'node:net';
@@ -180,7 +181,15 @@ export async function assertSafeRemoteURL(rawURL, options = {}) {
   return url;
 }
 
-function pinnedHttpRequest(targetURL, { pinnedAddress, pinnedFamily, method = 'GET', accept, headers: extraHeaders = null, body = null, maxBytes, signal }) {
+// Keep the original host for TLS and the HTTP Host header. Never follow provider redirects.
+export async function pinnedRemotePost(rawURL, { headers, body, signal, allowLoopbackForTest = false }) {
+  const target = await resolveAndValidateRemoteURL(rawURL, { allowLoopbackForTest });
+  return pinnedHttpRequest(target.url, {
+    ...target, method: 'POST', accept: '*/*', headers, body, signal, streamResponse: true
+  });
+}
+
+function pinnedHttpRequest(targetURL, { streamResponse = false, pinnedAddress, pinnedFamily, method = 'GET', accept, headers: extraHeaders = null, body = null, maxBytes, signal }) {
   return new Promise((resolve, reject) => {
     const isHttps = targetURL.protocol === 'https:';
     const transport = isHttps ? https : http;
@@ -202,6 +211,7 @@ function pinnedHttpRequest(targetURL, { pinnedAddress, pinnedFamily, method = 'G
       path: `${targetURL.pathname}${targetURL.search}`,
       method,
       headers: reqHeaders,
+      agent: false,
       // Pin the already-validated IP directly to prevent DNS rebinding TOCTOU.
       lookup: (_host, opts, cb) => {
         const callback = typeof opts === 'function' ? opts : cb;
@@ -218,6 +228,18 @@ function pinnedHttpRequest(targetURL, { pinnedAddress, pinnedFamily, method = 'G
     const req = transport.request(requestOptions, res => {
       const status = res.statusCode || 0;
       const headers = res.headers;
+
+      if (streamResponse) {
+        if (status < 200 || (status >= 300 && status < 400)) {
+          res.destroy();
+          reject(new WorkbenchError(502, 'Unexpected AI provider response or redirect.'));
+          return;
+        }
+        const body = status === 204 || status === 205 ? null : Readable.toWeb(res);
+        if (!body) res.resume();
+        resolve(new Response(body, { status, headers }));
+        return;
+      }
 
       if (status === 304 || (status >= 300 && status < 400)) {
         res.resume();
