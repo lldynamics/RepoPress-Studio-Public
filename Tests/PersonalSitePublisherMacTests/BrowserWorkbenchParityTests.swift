@@ -629,33 +629,50 @@ extension BrowserWorkbenchDraftsTests {
       if(document.documentElement.lang!=='zh-Hans')throw Error('Chinese');
       choose(q('#workbench-language'),'en');
       """#)
-    try await page.waitForWorkbench(
+    func waitForInterface(_ condition: String, line: UInt = #line) async throws {
+      do {
+        try await page.waitForWorkbench(condition)
+      } catch {
+        let diagnostic = try? await page.evaluateJavaScript(
+          """
+          JSON.stringify({
+            width:innerWidth, total:document.documentElement.scrollWidth, lang:document.documentElement.lang,
+            area:document.body.dataset.area, site:document.querySelector('#site-name')?.clientWidth,
+            required:document.querySelector('#site-name')?.scrollWidth,
+            selected:document.querySelector('[data-document=field-story]')?.getAttribute('aria-current')
+          })
+          """)
+        XCTFail(condition + " · " + (diagnostic as? String ?? ""), line: line)
+        throw error
+      }
+    }
+    try await waitForInterface(
       "document.documentElement.lang==='en' && !!document.querySelector('#drafts button')")
-    try await page.waitForWorkbench(
+    try await waitForInterface(
       "document.querySelector('#global-search').getAttribute('aria-label')==='Search'"
     )
-    try await page.waitForWorkbench(
+    try await waitForInterface(
       "document.querySelector('#writing-filter-pills').getAttribute('aria-label')==='Article Filters'"
     )
     for width in [390, 507, 651, 744, 900, 960, 1024, 1280] {
       window.setContentSize(NSSize(width: width, height: 900))
-      try await page.waitForWorkbench(
+      try await waitForInterface(
         """
         innerWidth===\(width) && document.documentElement.scrollWidth<=innerWidth &&
         document.querySelector('#compact-device').contains(document.querySelector('#device-profile'))===(innerWidth<900)
         """)
     }
     window.setContentSize(NSSize(width: 390, height: 805))
-    try await page.waitForWorkbench(
+    try await waitForInterface(
       "innerWidth===390 && document.querySelector('#site-name').clientWidth >= document.querySelector('#site-name').scrollWidth"
     )
     _ = try await page.evaluateJavaScript("document.querySelector('#reading-nav').click()")
     let restoredReading =
       "document.body.dataset.area==='reading' && !!document.querySelector('.area-content.showing-detail .area-reading-text') && document.querySelector('[data-document=field-story]')?.getAttribute('aria-current')==='page'"
-    try await page.waitForWorkbench(restoredReading)
+    try await waitForInterface(restoredReading)
     _ = try await page.evaluateJavaScript("window.readingPageBeforeReload = true")
     page.reload()
-    try await page.waitForWorkbench("!window.readingPageBeforeReload && " + restoredReading)
+    try await waitForInterface("!window.readingPageBeforeReload && " + restoredReading)
     XCTAssertTrue(f.store.draft(for: f.first.id)?.bodyMarkdown.contains("> river") == true)
     XCTAssertTrue(
       f.store.draft(for: f.second.id)?.bodyMarkdown.contains("> Field observation 12") == true)

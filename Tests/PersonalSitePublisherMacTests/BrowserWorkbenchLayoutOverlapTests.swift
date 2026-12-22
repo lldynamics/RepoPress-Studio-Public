@@ -423,8 +423,10 @@ extension BrowserWorkbenchDraftsTests {
     try await assertZeroOverlaps(context: "reading formatted prose + TOC + progress 1440x850")
 
     for size in [
-      CGSize(width: 1280, height: 800), CGSize(width: 744, height: 940),
-      CGSize(width: 390, height: 844),
+      CGSize(width: 1280, height: 800), CGSize(width: 1024, height: 768),
+      CGSize(width: 820, height: 1180), CGSize(width: 768, height: 1024),
+      CGSize(width: 744, height: 940), CGSize(width: 430, height: 932),
+      CGSize(width: 390, height: 844), CGSize(width: 360, height: 800),
     ] {
       page.setFrameSize(size)
       try await wait("window.innerWidth === \(Int(size.width))")
@@ -572,7 +574,12 @@ extension BrowserWorkbenchDraftsTests {
     configuration.websiteDataStore = .nonPersistent()
     configuration.userContentController.addUserScript(
       WKUserScript(
-        source: "Object.defineProperty(navigator,'language',{value:'zh-CN'})",
+        source: """
+          Object.defineProperty(navigator,'language',{value:'zh-CN'});
+          window.scriptErrors = [];
+          addEventListener('error', e => scriptErrors.push([e.message, e.filename, e.lineno]));
+          addEventListener('unhandledrejection', e => scriptErrors.push(String(e.reason)));
+          """,
         injectionTime: .atDocumentStart, forMainFrameOnly: true))
     let page = WKWebView(
       frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: configuration)
@@ -589,7 +596,7 @@ extension BrowserWorkbenchDraftsTests {
         try await page.waitForWorkbench("Boolean(" + condition + ")")
       } catch {
         let state = try? await page.evaluateJavaScript(
-          "JSON.stringify({area: document.body.dataset.area, drafts: document.querySelectorAll('#drafts button').length, body: document.querySelector('#body')?.value?.slice(0,80), dlg: !!document.querySelector('#insert-block-dialog[open]'), siteToggle: document.querySelector('.site-workspace .library-sidebar-toggle')?.getAttribute('aria-expanded'), siteClass: document.querySelector('.site-workspace')?.className, scrimHidden: document.querySelector('.site-workspace .drawer-scrim')?.hidden})"
+          "JSON.stringify({errors:window.scriptErrors, area: document.body.dataset.area, drafts: document.querySelectorAll('#drafts button').length, body: document.querySelector('#body')?.value?.slice(0,80), dlg: !!document.querySelector('#insert-block-dialog[open]'), siteToggle: document.querySelector('.site-workspace .library-sidebar-toggle')?.getAttribute('aria-expanded'), siteClass: document.querySelector('.site-workspace')?.className, scrimHidden: document.querySelector('.site-workspace .drawer-scrim')?.hidden})"
         )
         XCTFail("Expected " + condition + " · " + (state as? String ?? ""), line: line)
         throw error
@@ -602,8 +609,68 @@ extension BrowserWorkbenchDraftsTests {
     try await wait(
       "document.querySelector('#body')?.value.includes('Original') && !document.querySelector('#insert-block-btn')?.disabled"
     )
+    for width in [360, 390, 430, 768, 820, 1024, 1280, 1440] {
+      page.appearance = NSAppearance(named: width.isMultiple(of: 3) ? .darkAqua : .aqua)
+      window.setContentSize(NSSize(width: CGFloat(width), height: 844))
+      page.setFrameSize(NSSize(width: CGFloat(width), height: 844))
+      try await wait(
+        """
+        window.innerWidth === \(width) && (() => {
+          const bar = document.querySelector('#format-toolbar');
+          const more = document.querySelector('#format-more');
+          const visible = [...bar.querySelectorAll('button')].filter(b => b.getClientRects().length);
+          return more.offsetWidth >= 40 && bar.scrollWidth <= bar.clientWidth + 1 &&
+            visible.every(b => Math.abs(b.getBoundingClientRect().top - more.getBoundingClientRect().top) < 9);
+        })()
+        """)
+    }
+    window.setContentSize(NSSize(width: 390, height: 844))
+    page.setFrameSize(NSSize(width: 390, height: 844))
+    try await wait("window.innerWidth === 390")
     _ = try await page.evaluateJavaScript(
-      "document.querySelector('#insert-block-btn').click(); true")
+      """
+      (() => {
+        const input = document.getElementById('body');
+        input.focus();
+        input.setSelectionRange(0,0);
+        input.dispatchEvent(new KeyboardEvent('keydown', {key:'/', bubbles:true, cancelable:true}));
+        return true;
+      })()
+      """)
+    try await wait("document.querySelectorAll('#format-menu[open] .tool-picks button').length >= 6")
+    _ = try await page.evaluateJavaScript(
+      "document.getElementById('format-menu').close(); document.getElementById('studio-home-button').click(); true"
+    )
+    try await wait("document.querySelector('#studio-home[open] .studio-grid button')")
+    _ = try await page.evaluateJavaScript(
+      """
+      document.getElementById('studio-home').close();
+      document.getElementById('offline-shelf').click();
+      document.querySelector('#studio-offline section .primary')?.click();
+      document.querySelector('#studio-offline .button-row button')?.click();
+      true
+      """)
+    try await wait("document.querySelector('#studio-offline textarea')?.value.includes('Original')")
+    _ = try await page.evaluateJavaScript(
+      """
+      window.dispatchEvent(new Event('offline'));
+      const local = document.querySelector('#studio-offline textarea');
+      local.value += 'Offline review';
+      local.dispatchEvent(new Event('input'));
+      document.getElementById('studio-offline').close();
+      window.dispatchEvent(new Event('online'));
+      document.getElementById('offline-shelf').click();
+      document.querySelector('#studio-offline .button-row button').click();
+      true
+      """)
+    try await wait(
+      """
+      document.querySelector('#studio-offline textarea').value.includes('Offline review') &&
+      !document.getElementById('body').value.includes('Offline review')
+      """)
+    _ = try await page.evaluateJavaScript(
+      "document.getElementById('studio-offline').close(); document.querySelector('#insert-block-btn').click(); true"
+    )
     try await wait("!!document.querySelector('#insert-block-dialog[open]')")
 
     let rawDialogCheck = try await page.evaluateJavaScript(
