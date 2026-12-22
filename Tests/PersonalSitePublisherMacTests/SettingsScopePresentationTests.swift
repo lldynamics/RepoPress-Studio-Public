@@ -214,6 +214,30 @@ final class SettingsAttentionStateTests: XCTestCase {
     }
   }
 
+  @MainActor
+  func testRepositoryMenuSelectionSurvivesThePickerTakingKeyStatus() async throws {
+    let fixture = try Fixture()
+    defer { fixture.tearDown() }
+    var commands = PublishingConsoleCommands(store: fixture.store)
+    let session = WorkspaceWindowSession(selectedSection: .writing)
+    let other = WorkspaceWindowSession(selectedSection: .writing)
+    session.setKeyWindow(true) { _, _ in }
+    fixture.store.selectSection(.writing)
+    commands.repositoryPicker = {
+      session.setKeyWindow(false) { _, _ in }
+      return nil
+    }
+    await commands.chooseSiteRepository(in: session).value
+    session.setKeyWindow(true) { section, _ in fixture.store.selectSection(section) }
+    XCTAssertEqual(session.selectedSection, .sync)
+    XCTAssertEqual(fixture.store.selectedSection, .sync)
+    XCTAssertEqual(other.selectedSection, .writing)
+    fixture.store.selectSection(.writing)
+    await commands.chooseSiteRepository().value
+    XCTAssertEqual(fixture.store.selectedSection, .sync)
+    await fixture.store.waitForPendingSave()
+  }
+
   func testFiveSavedConnectionsRemainIndependentAfterSelectionAndModelChanges() throws {
     let fixture = try Fixture()
     addTeardownBlock { @MainActor in

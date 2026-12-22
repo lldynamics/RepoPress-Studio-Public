@@ -76,12 +76,11 @@ struct ContentView: View {
   private let repositoryContentChangeMonitor: RepositoryContentChangeMonitorCoordinator
   @State var sceneCommandRouter = WorkspaceSceneCommandRouter()
   @StateObject var windowSession: WorkspaceWindowSession
-  @State private var windowTitleRegistrationID = UUID()
+  @State private var windowTitle = WorkspaceWindowTitle()
+  private let windowTitleRegistry = WorkspaceWindowTitleRegistry.shared
 
   private var shellState: WorkbenchRootPresentationFeatureFacade { rootPresentation }
   private var presentationState: WorkbenchRootPresentationFeatureFacade { rootPresentation }
-
-  @ObservedObject private var windowTitleRegistry = WorkspaceWindowTitleRegistry.shared
 
   private var mainWindowBaseTitle: String {
     let profileName = store.activeProfile.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -100,10 +99,7 @@ struct ContentView: View {
   }
 
   private var mainWindowTitle: String {
-    windowTitleRegistry.displayTitle(
-      for: windowTitleRegistrationID,
-      baseTitle: mainWindowBaseTitle
-    )
+    windowTitle.display.isEmpty ? mainWindowBaseTitle : windowTitle.display
   }
 
   init(store: WorkbenchStore, rssStore: RSSReaderStore) {
@@ -396,7 +392,7 @@ struct ContentView: View {
   }
 
   private func handleContentViewDisappear() {
-    windowTitleRegistry.unregister(windowTitleRegistrationID)
+    windowTitleRegistry.unregister(windowTitle.registrationID)
     repositoryContentChangeMonitor.stop(clientID: repositoryContentMonitorClientID)
     store.stopOperationalPolling(clientID: operationalPollingClientID)
     externalBrowserPreviewCoordinator.cancelPendingOpen()
@@ -415,8 +411,8 @@ struct ContentView: View {
   private func registerWindowTitle() {
     windowTitleRegistry.register(
       windowID: windowSession.windowID,
-      registrationID: windowTitleRegistrationID,
-      baseTitle: mainWindowBaseTitle
+      registrationID: windowTitle.registrationID,
+      baseTitle: mainWindowBaseTitle, title: windowTitle
     )
   }
 
@@ -577,6 +573,7 @@ struct ContentView: View {
 
   private func updateSceneCommandRouterRootActions() {
     let commandRouter = sceneCommandRouter
+    commandRouter.windowSession = windowSession
     sceneCommandRouter.updateRoot(
       publishCommandAction: publishCommandAction,
       localSitePreviewCommandAction: LocalSitePreviewCommandAction {

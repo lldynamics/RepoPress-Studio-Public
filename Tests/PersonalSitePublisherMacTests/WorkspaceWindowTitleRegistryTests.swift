@@ -5,6 +5,25 @@ import XCTest
 
 @MainActor
 final class WorkspaceWindowTitleRegistryTests: XCTestCase {
+  func testOnlyAffectedWindowTitlesChangeWhenAWindowMoves() {
+    let registry = WorkspaceWindowTitleRegistry()
+    let first = WorkspaceWindowTitle()
+    let second = WorkspaceWindowTitle()
+    let third = WorkspaceWindowTitle()
+    for title in [first, second, third] {
+      registry.register(
+        windowID: UUID(), registrationID: title.registrationID,
+        baseTitle: title === third ? "B" : "A", title: title)
+    }
+    XCTAssertEqual(second.display, "A 2")
+    registry.unregister(first.registrationID)
+    XCTAssertEqual(second.display, "A")
+    XCTAssertEqual(third.display, "B")
+    registry.register(
+      windowID: UUID(), registrationID: third.registrationID, baseTitle: "A", title: third)
+    XCTAssertEqual(third.display, "A 2")
+  }
+
   func testOnlySameContentWindowsReceiveStableOrdinals() {
     let registry = WorkspaceWindowTitleRegistry()
     let firstRegistrationID = UUID()

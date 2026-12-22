@@ -6,6 +6,7 @@ import SwiftUI
 struct PublishingConsoleCommands: Commands {
   @WorkspaceModuleVisibilityStorage private var moduleVisibility
   let store: WorkbenchStore
+  var repositoryPicker: @MainActor () async -> URL? = RepositorySelectionPanel.chooseDirectory
   @ObservedObject private var presentation: WorkbenchCommandPresentationFeatureFacade
   @FocusedObject private var commandRouter: WorkspaceSceneCommandRouter?
   @FocusedValue(\.contentSaveCommandAction) private var contentSaveCommandAction
@@ -486,10 +487,17 @@ struct PublishingConsoleCommands: Commands {
     }
   }
 
-  private func chooseSiteRepository() {
-    store.selectSection(.sync)
-    Task {
-      guard let url = await RepositorySelectionPanel.chooseDirectory() else { return }
+  @discardableResult
+  func chooseSiteRepository(in session: WorkspaceWindowSession? = nil) -> Task<Void, Never> {
+    // The sheet can take key status before SwiftUI delivers the shared
+    // section change. Record the destination on the presenting window first.
+    if let window = session ?? commandRouter?.windowSession {
+      window.selectSection(.sync, activateSharedSection: store.selectSection)
+    } else {
+      store.selectSection(.sync)
+    }
+    return Task {
+      guard let url = await repositoryPicker() else { return }
       await store.repository.rememberRootAsync(url)
     }
   }

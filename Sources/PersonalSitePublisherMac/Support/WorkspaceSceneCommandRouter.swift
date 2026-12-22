@@ -15,6 +15,8 @@ struct WorkspaceSidebarCommandAction {
 
 @MainActor
 final class WorkspaceSceneCommandRouter: @preconcurrency ObservableObject {
+  weak var windowSession: WorkspaceWindowSession?
+
   struct RootUpdateKey: Equatable {
     let selectedSection: WorkspaceSection
     let isFocusModeActive: Bool

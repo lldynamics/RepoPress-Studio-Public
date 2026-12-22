@@ -88,7 +88,7 @@ struct WorkspaceCommandPalette: View {
         .focused($isSearchFocused)
         .accessibilityLabel(String(localized: "搜索内容、AI 功能、工作区或命令…"))
         .accessibilityIdentifier("workspace-command-palette-query")
-        .onSubmit { performSelectedResult(in: snapshot.results) }
+        .onSubmit { performSelectedResult(in: orderedResults) }
         if !query.isEmpty {
           Button {
             query = ""
@@ -343,12 +343,12 @@ struct WorkspaceCommandPalette: View {
     }
     .onKeyPress(.downArrow) {
       guard WorkspaceCommandPaletteInputGuard.shouldMoveSelection() else { return .ignored }
-      selectionState.move(by: 1, among: snapshot.results.map(\.id))
+      selectionState.move(by: 1, among: orderedResults.map(\.id))
       return .handled
     }
     .onKeyPress(.upArrow) {
       guard WorkspaceCommandPaletteInputGuard.shouldMoveSelection() else { return .ignored }
-      selectionState.move(by: -1, among: snapshot.results.map(\.id))
+      selectionState.move(by: -1, among: orderedResults.map(\.id))
       return .handled
     }
     .onKeyPress(keys: [.tab], phases: .down) { press in
