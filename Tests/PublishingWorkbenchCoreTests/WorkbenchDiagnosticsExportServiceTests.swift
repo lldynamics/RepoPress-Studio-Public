@@ -3,6 +3,14 @@ import XCTest
 @testable import PublishingWorkbenchCore
 
 final class WorkbenchDiagnosticsExportServiceTests: XCTestCase {
+  func testQuotedCredentialsAreRemovedWithoutLosingAdjacentFields() {
+    let input = #"{"api_key":"one, two","access_token":"a\"b c","password":"four","ok":42}"#
+    let result = WorkbenchDiagnosticsExportService.redactedText(input)
+    XCTAssertEqual(result.components(separatedBy: "[REDACTED]").count, 4)
+    for value in ["one", "two", "a\\\"b", "four"] { XCTAssertFalse(result.contains(value)) }
+    XCTAssertTrue(result.contains(#""ok":42"#))
+  }
+
   func testSanitizedContextRemovesURLsUsernamesAndCredentialValues() {
     let context = WorkbenchDiagnosticsContext(
       appVersion: "1.0",

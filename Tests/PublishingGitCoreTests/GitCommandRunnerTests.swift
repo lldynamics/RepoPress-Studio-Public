@@ -4,6 +4,23 @@ import XCTest
 @testable import PublishingGitCore
 
 final class GitCommandRunnerTests: XCTestCase {
+  func testMalformedDiagnosticPatternFailsClosed() {
+    let invalid = GitCommandLogRedactor.Pattern("(")
+    let result = invalid.replacing(in: "sensitive example") { _, _ in
+      XCTFail("An invalid rule cannot produce a match")
+      return "unexpected"
+    }
+    XCTAssertEqual(result, "[REDACTED]")
+  }
+
+  func testQuotedCredentialsAreRemovedWithoutLosingAdjacentFields() {
+    let input = #"{"api_key":"one, two","access_token":"a\"b c","password":"four","ok":42}"#
+    let result = GitCommandRunner.redactedDiagnosticText(input)
+    XCTAssertEqual(result.components(separatedBy: "[REDACTED]").count, 4)
+    for value in ["one", "two", "a\\\"b", "four"] { XCTAssertFalse(result.contains(value)) }
+    XCTAssertTrue(result.contains(#""ok":42"#))
+  }
+
   func testSyncAndAsyncCommandsDisableReplacementAndGraftHistory() async throws {
     let scriptURL = try makeFakeGitExecutable()
     defer { try? FileManager.default.removeItem(at: scriptURL.deletingLastPathComponent()) }

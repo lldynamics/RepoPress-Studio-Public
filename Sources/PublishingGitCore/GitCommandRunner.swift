@@ -391,18 +391,61 @@ enum GitOutputStream: Sendable {
 }
 
 enum GitCommandLogRedactor {
-  private static let urlPattern = #"(?i)\b(?:https?|ssh|git\+https?|git)://[^\s"'<>]+"#
+  private static let urlPattern = Pattern(#"(?i)\b(?:https?|ssh|git\+https?|git)://[^\s"'<>]+"#)
   private static let scpRemotePattern =
-    #"(?i)(?<![\w./])(?:[^@\s/:]+(?::[^@\s/:]+)?@)?(?:github\.com|gitlab\.com|bitbucket\.org|[a-z0-9.-]+\.[a-z]{2,}):[^\s"'<>]+"#
+    Pattern(
+      #"(?i)(?<![\w./])(?:[^@\s/:]+(?::[^@\s/:]+)?@)?(?:github\.com|gitlab\.com|bitbucket\.org|[a-z0-9.-]+\.[a-z]{2,}):[^\s"'<>]+"#
+    )
   private static let authorizationHeaderPattern =
-    #"((?i:authorization|proxy-authorization)\s*:\s*(?:(?:bearer|basic|token)\s+))[^\s,;&]+"#
-  private static let bearerPattern = #"(?i)\b(bearer|basic)(\s+)[A-Za-z0-9._~+/=-]+"#
+    Pattern(
+      #"((?i:authorization|proxy-authorization)\s*:\s*(?:(?:bearer|basic|token)\s+))[^\s,;&]+"#)
+  private static let bearerPattern = Pattern(#"(?i)\b(bearer|basic)(\s+)[A-Za-z0-9._~+/=-]+"#)
   private static let optionValuePattern =
-    #"(?i)(--?(?:access[-_]?token|auth[-_]?token|api[-_]?(?:key|token)|private[-_]?token|refresh[-_]?token|client[-_]?secret|password|passwd|secret|authorization|username|user|header|extra[-_]?header))(\s+)[^\s,;&]+"#
-  private static let tokenAssignmentPattern = #"(?i)(token)(\s*=\s*)[^\s,;&]+"#
+    Pattern(
+      #"(?i)(--?(?:access[-_]?token|auth[-_]?token|api[-_]?(?:key|token)|private[-_]?token|refresh[-_]?token|client[-_]?secret|password|passwd|secret|authorization|username|user|header|extra[-_]?header))(\s+)[^\s,;&]+"#
+    )
+  private static let tokenAssignmentPattern = Pattern(#"(?i)(token)(\s*=\s*)[^\s,;&]+"#)
   private static let keyValuePattern =
-    #"(?i)(\b(?:access[-_]?token|auth[-_]?token|api[-_]?(?:key|token)|private[-_]?token|refresh[-_]?token|client[-_]?secret|password|passwd|secret|authorization|proxy-authorization|username|user)\b\s*[:=]\s*)[^\s,;&]+"#
-  private static let homeDirectoryPattern = #"((?:/Users|/home)/)[^/\s"'<>]+"#
+    Pattern(
+      #"(?i)(\b(?:access[-_]?token|auth[-_]?token|api[-_]?(?:key|token)|private[-_]?token|refresh[-_]?token|client[-_]?secret|password|passwd|secret|authorization|proxy-authorization|username|user|token)\b["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*+"?|'(?:\\.|[^'\\])*+'?|(?:(?:bearer|basic|token)\s+)?[^\s,;&}\]]+)"#
+    )
+  private static let homeDirectoryPattern = Pattern(#"((?:/Users|/home)/)[^/\s"'<>]+"#)
+
+  struct Pattern {
+    private let expression: NSRegularExpression?
+
+    init(_ source: String) {
+      do {
+        expression = try NSRegularExpression(pattern: source)
+      } catch {
+        // A malformed rule must never leave the original text in a log.
+        expression = nil
+      }
+    }
+
+    func replacing(
+      in text: String,
+      transform: (String, NSTextCheckingResult) -> String
+    ) -> String {
+      guard let regex = expression else {
+        return "[REDACTED]"
+      }
+      let fullRange = NSRange(text.startIndex..<text.endIndex, in: text)
+      let matches = regex.matches(in: text, range: fullRange)
+      guard !matches.isEmpty else { return text }
+
+      var result = text
+      let source = text as NSString
+      for match in matches.reversed() {
+        let raw = source.substring(with: match.range)
+        result = (result as NSString).replacingCharacters(
+          in: match.range,
+          with: transform(raw, match)
+        )
+      }
+      return result
+    }
+  }
 
   static func redactedCommandDescription(_ arguments: [String]) -> String {
     var redactedArguments: [String] = []
@@ -441,31 +484,29 @@ enum GitCommandLogRedactor {
 
   static func redactedDiagnosticText(_ text: String) -> String {
     var redacted = text
-    redacted = replacingMatches(in: redacted, pattern: urlPattern) { raw, _ in
+    // Parse URLs before key names so userinfo cannot consume the repository path.
+    redacted = urlPattern.replacing(in: redacted) { raw, _ in
       redactedURLToken(raw)
     }
-    redacted = replacingMatches(in: redacted, pattern: scpRemotePattern) { raw, _ in
+    redacted = keyValuePattern.replacing(in: redacted) { raw, match in
+      "\(capture(raw, match: match, group: 1))[REDACTED]"
+    }
+    redacted = scpRemotePattern.replacing(in: redacted) { raw, _ in
       redactedSCPRemoteToken(raw)
     }
-    redacted = replacingMatches(
-      in: redacted,
-      pattern: authorizationHeaderPattern
-    ) { raw, match in
+    redacted = authorizationHeaderPattern.replacing(in: redacted) { raw, match in
       "\(capture(raw, match: match, group: 1))[REDACTED]"
     }
-    redacted = replacingMatches(in: redacted, pattern: bearerPattern) { raw, match in
+    redacted = bearerPattern.replacing(in: redacted) { raw, match in
       "\(capture(raw, match: match, group: 1))\(capture(raw, match: match, group: 2))[REDACTED]"
     }
-    redacted = replacingMatches(in: redacted, pattern: optionValuePattern) { raw, match in
+    redacted = optionValuePattern.replacing(in: redacted) { raw, match in
       "\(capture(raw, match: match, group: 1))\(capture(raw, match: match, group: 2))[REDACTED]"
     }
-    redacted = replacingMatches(in: redacted, pattern: tokenAssignmentPattern) { raw, match in
+    redacted = tokenAssignmentPattern.replacing(in: redacted) { raw, match in
       "\(capture(raw, match: match, group: 1))\(capture(raw, match: match, group: 2))[REDACTED]"
     }
-    redacted = replacingMatches(in: redacted, pattern: keyValuePattern) { raw, match in
-      "\(capture(raw, match: match, group: 1))[REDACTED]"
-    }
-    redacted = replacingMatches(in: redacted, pattern: homeDirectoryPattern) { raw, match in
+    redacted = homeDirectoryPattern.replacing(in: redacted) { raw, match in
       "\(capture(raw, match: match, group: 1))[REDACTED]"
     }
     return redacted
@@ -521,30 +562,6 @@ enum GitCommandLogRedactor {
       core.removeLast()
     }
     return (core, trailing)
-  }
-
-  private static func replacingMatches(
-    in text: String,
-    pattern: String,
-    transform: (String, NSTextCheckingResult) -> String
-  ) -> String {
-    guard let regex = try? NSRegularExpression(pattern: pattern) else {
-      return text
-    }
-    let fullRange = NSRange(text.startIndex..<text.endIndex, in: text)
-    let matches = regex.matches(in: text, range: fullRange)
-    guard !matches.isEmpty else { return text }
-
-    var result = text
-    let source = text as NSString
-    for match in matches.reversed() {
-      let raw = source.substring(with: match.range)
-      result = (result as NSString).replacingCharacters(
-        in: match.range,
-        with: transform(raw, match)
-      )
-    }
-    return result
   }
 
   private static func capture(

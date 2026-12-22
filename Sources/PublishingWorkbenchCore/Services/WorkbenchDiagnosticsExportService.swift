@@ -165,12 +165,6 @@ public struct WorkbenchDiagnosticsExportService: Sendable {
       pattern: #"(?i)\b(?:sk|rk|pk)-[A-Za-z0-9_\-]{16,}\b"#,
       replacement: "[REDACTED_API_KEY]"
     )
-    redacted = replace(
-      in: redacted,
-      pattern:
-        #"(?i)(\b(?:api[_-]?key|token|password|passwd|secret|client[_-]?secret|access[_-]?token|refresh[_-]?token)\b\s*[:=]\s*)[^\s,;&]+"#,
-      replacement: "$1[REDACTED]"
-    )
     return redacted
   }
 
