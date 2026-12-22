@@ -284,6 +284,64 @@ the active site's articles, images and pages. Give a link only to a device
 you intend to use. Private articles and articles with private draft history
 are excluded from Writing. To switch sites, use the Site switcher or enter the other site’s full name under **Publishing settings** and confirm on the Mac (or enable the trusted LAN site-switch auto-approval toggle in the Mac menu bar so remembered direct-LAN devices rebind without re-pairing). Publishing settings and whole-site publication also require Mac confirmation. The Mac controls enabled modules. Git credentials stay on the Mac. The interface follows the browser language. Use the toolbar language selector to choose English or Simplified Chinese.
 
+### Plan and edit in the browser
+
+Open **Writing home** below the article list. On a phone, open **List tools**
+first. Pick up a recent article or review work awaiting publication. In
+**Writing plan**, set a weekly target in lines added, group articles into a
+series and schedule a review. Review dates appear on the calendar. Plans and
+**Saved filters** stay in this browser and are separate for each site.
+
+- Type `/` at the start of a blank line to insert a block. Open **More formats**
+  and choose **Customize writing tools** to pin up to six actions. Actions that
+  do not fit remain in the menu. The browser remembers pane widths separately
+  for phone, tablet and desktop layouts.
+- Choose **Sources** to insert a passage from Library or Reading. Review the
+  excerpt, notes and attribution first. **Organize source** lets you track
+  progress and copy notes from possible duplicates without changing either
+  original.
+- In search, mark a command as a favorite or reuse a recent search.
+  **Writing presets and examples** adds saved instructions to the AI message.
+  Edit the message before sending. Check the proposed selection and the full
+  diff for changes outside the selection.
+
+### Continue writing during a network outage
+
+1. On a trusted device, save a non-private site article while online. Choose
+   **Offline writing** and then **Cache current article**. This stores the
+   article body in this browser. Keep the page open while offline.
+2. Open the cached article in **Offline writing** to edit it. Check for
+   **Saved locally**. If the browser cannot save, copy your text before
+   leaving the page. Clearing browser storage or disconnecting the pairing
+   removes cached articles.
+3. When back online, choose **Review after reconnecting** for each article.
+   Compare your text with the server copy and resolve any pending editor
+   changes. Choose **Load in editor for manual save**, then **Save**. Remove
+   the cached copy only after the server confirms the save.
+
+The task center lists pending edits, captures and reading updates. The full
+Linux or NAS workbench also shows other windows editing the same non-private
+site article. This notice does not lock the file and can remain for about
+45 seconds after a window closes.
+
+### Review images and publication
+
+Use **Image presets** to set dimensions, format and quality for uploads and
+gallery imports. Review the estimated sizes before importing a batch.
+Re-encoding can discard animation and metadata. **Similar images on this page**
+suggests candidates for visual review. In the full Linux or NAS workbench,
+back up an original before replacing it with another PNG, JPEG or WebP of the
+same format. Review affected articles before confirming. External references
+may be missing. Repeat the review if the file or references change or if two
+minutes have passed.
+
+After correcting a field flagged by preflight, save and use **Back to preflight**
+to review remaining issues. Check the grouped changes for the article or the
+whole site. The receipt tracks the commit, push and deployment verification
+separately. In the full Linux or NAS workbench, **Compare with verified deployment**
+shows how the saved Markdown body differs from the last push on the current
+branch. This comparison requires a verified deployment and excludes rendered HTML.
+
 ## Run the writing workbench on Linux
 
 Run the zero-dependency standalone workbench from the source checkout on a Linux
