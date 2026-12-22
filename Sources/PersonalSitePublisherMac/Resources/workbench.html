@@ -82,6 +82,7 @@
   </dialog>
   <main>
     <noscript><section class="pair-panel"><h1>连接 Mac 工作台</h1><p>请在浏览器中启用 JavaScript，然后重新载入页面进行配对。</p></section></noscript>
+    <button type="button" id="review-return" hidden></button>
     <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
     <div id="mobile-remember-banner" class="mobile-remember-banner" hidden>
       <span>建议勾选“记住此设备”，避免手机后台清理标签页后需要重新配对。</span>
@@ -252,6 +253,7 @@
           </section>
           <section id="publish-receipt" class="review-panel" hidden aria-labelledby="publish-receipt-title">
             <h2 id="publish-receipt-title">本次发布结果</h2>
+            <ol id="publish-steps" class="publish-steps"></ol>
             <p id="publish-receipt-status" role="status"></p>
             <div class="button-row">
               <button id="publish-receipt-refresh" type="button">重新读取发布结果</button>
@@ -465,7 +467,7 @@
           <div id="publishStatusBanner" class="preflight-banner" role="status"></div>
           <div class="preflight-controls">
             <button id="preflightRefresh" type="button">刷新检查</button>
-            <span id="preflightSummary" class="muted"></span>
+            <span id="preflightSummary" role="status" class="muted"></span>
           </div>
           <ul id="preflightIssues" class="preflight-list"></ul>
         </div>

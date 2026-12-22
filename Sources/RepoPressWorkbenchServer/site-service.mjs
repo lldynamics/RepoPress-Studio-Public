@@ -588,9 +588,9 @@ export class SiteService {
     return {
       score,
       title: errorCount ? '需要处理错误' : (warningCount ? '存在优化建议' : '健康状态良好'),
-      message: errorCount
-        ? `发现 ${errorCount} 项错误与 ${warningCount} 项警告，建议优先修复阻断项。`
-        : (warningCount ? `无阻断错误，有 ${warningCount} 项可优化提醒。` : '站点内容、链接与媒体状态均正常。'),
+      message: errorCount ? `站点检查发现 ${errorCount} 项错误与 ${warningCount} 项警告。`
+        : `内容检查未发现阻断项，另有 ${warningCount} 项提醒。`,
+      gitPublishing: !this.gitService?.hasIsolatedGitRepo() ? 'noRepository' : this.siteConfig.capabilities?.allowGitPush ? 'configured' : 'disabled',
       errorCount,
       warningCount,
       suppressedCount: suppressedIssues.length,

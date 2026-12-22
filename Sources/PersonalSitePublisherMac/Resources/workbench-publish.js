@@ -12,7 +12,7 @@
     'repository', 'repositoryPath', 'repositoryToken', 'contentRoot',
     'assetRoot', 'markdownPathPattern', 'translationMarkdownPathPattern', 'siteKind'
   ]);
-  const VALID_RECEIPT_PHASES = new Set(['waiting', 'unknown', 'verificationRequired', 'committedLocally', 'pushed']);
+  const VALID_RECEIPT_PHASES = new Set(['waiting', 'unknown', 'verificationRequired', 'committedLocally', 'pushed', 'failed']);
 
   function validatePublishPlan(result, before, articleSiteID) {
     const warnings = result?.warnings ?? [];
@@ -90,10 +90,62 @@
     return Boolean(issue && (issue.source === 'site' || SITE_PREFLIGHT_FIELDS.has(issue.field)));
   }
 
+  function fileGroups(review,ui) {
+    const changes=new Map((review.changedFiles || []).map(f=>[f.path,f.status || f.kindName]));
+    const labels={A:ui('新增'),M:ui('修改'),D:ui('删除'),R:ui('重命名'),'??':ui('新增')};
+    const groups=new Map();
+    for(const path of review.files) {
+      const status=changes.get(path);
+      const label=labels[status] || status || ui('清单内其他文件');
+      if (!groups.has(label)) groups.set(label,[]);
+      groups.get(label).push(path);
+    }
+    return groups;
+  }
+  function renderManifest(list,review,ui) {
+    const {node}=window.RepoPressFlow;
+    list.replaceChildren();
+    for (const [label,paths] of fileGroups(review,ui)) {
+      const row=node('li'), group=node('ul');
+      row.append(node('strong',label+' · '+paths.length),group);
+      for (const path of paths) group.append(node('li',path));
+      list.append(row);
+    }
+  }
+
   function connect(ctx) {
     const { $, UI, ui, api, stored, remember } = ctx;
     let plan = null;
-    let preflightBusy = false;
+    let preflightBusy = false, rerun = false, repair = null;
+    const back = $('review-return');
+    function trackArticle(id) {
+      if (!id || repair?.id !== id || repair.site !== ctx.getCurrentSiteID()) {
+        repair = null;
+        if (back) back.hidden = true;
+      }
+    }
+    function beginRepair(issue) {
+      if (!back) return;
+      repair = { id:issue.draftID, site:ctx.getCurrentSiteID(), field:issue.field };
+      back.textContent = ui('返回发布预检');
+      back.hidden = false;
+      back.onclick = () => {
+        back.hidden = true;
+        repair = null;
+        ctx.openInspectorTab('preflight');
+        $('inspectorTabPreflight')?.focus();
+      };
+    }
+    function afterSave(saved) {
+      if (!repair || repair.id !== saved.id || ctx.getCurrentSiteID() !== repair.site) return;
+      back.textContent = ui('正在复检…');
+      queueMicrotask(() => {
+        if (!repair) return;
+        if (ctx.changed()) { back.textContent = ui('返回发布预检'); return; }
+        if (preflightBusy) rerun = true;
+        else void refreshPreflightAndStatus();
+      });
+    }
     let publishReceiptEpoch = 0;
 
     function clearPlan() {
@@ -161,15 +213,11 @@
       article.version = result.version;
       plan = { id: before.id, version: result.version, plan: result.plan };
       $('publish-summary').textContent = [
-        ui("《") + result.title + ui("》"), result.siteName, result.branch, result.path,
+        ui('单篇及关联资源'),ui("《") + result.title + ui("》"), result.siteName, result.branch, result.path,
         result.files.length + ui(" 个文件")
       ].join(' · ');
-      const files = result.files.map(path => {
-        const li = document.createElement('li');
-        li.textContent = path;
-        return li;
-      });
-      $('publish-files').replaceChildren(...files);
+      renderManifest($('publish-files'),result,ui);
+      $('confirm-publish').textContent=result.localOnly ? ui('确认本地提交') : ui('确认提交并推送');
       renderPublishDetails(result);
       $('publish-warnings').replaceChildren(...warnings.map(text => {
         const li = document.createElement('li');
@@ -200,6 +248,22 @@
       const history = $('publish-receipt-history');
       history.hidden = !['pushed', 'committedLocally'].includes(receipt?.phase) || $('site-nav').hidden;
       status.textContent = formatPublishReceiptStatus(receipt, ui);
+      const stages=$('publish-steps');
+      if (stages) {
+        const pushed=receipt?.phase==='pushed';
+        const verified=pushed && receipt?.deploymentMatches===true;
+        const done=pushed ? (verified?3:2) : (receipt?.phase==='committedLocally'?1:0);
+        stages.replaceChildren(...[ui('提交'),ui('推送'),ui('验证上线')].map((label,i)=>{
+          const step=document.createElement('li');
+          step.textContent=(i<done?'✓ ':'○ ')+label;
+          if (i===done) step.setAttribute('aria-current','step');
+          return step;
+        }));
+        if (['failed','verificationRequired','unknown'].includes(receipt?.phase)) {
+          history.hidden=$('site-nav').hidden;
+          status.textContent+=' '+ui('请先核对发布记录，确认结果后再重新准备。');
+        }
+      }
     }
 
     async function refreshPublishReceipt() {
@@ -311,10 +375,11 @@
         button.setAttribute('aria-label', button.textContent + ' · ' + issue.title);
         button.onclick = () => {
           if (ctx.getArticle()?.id === issue.draftID) {
+            beginRepair(issue);
             focusPreflightField(selector, before?.id === issue.draftID ? before.body : undefined, issue.range);
           } else {
             void ctx.perform(async () => {
-              if (await ctx.openArticle(issue.draftID)) focusPreflightField(selector);
+              if (await ctx.openArticle(issue.draftID)) { beginRepair(issue); focusPreflightField(selector); }
             });
           }
         };
@@ -357,10 +422,15 @@
         }
         if (preflightResult.status === 'fulfilled') {
           const pf = preflightResult.value;
-          if (summaryEl) summaryEl.textContent = formatPreflightSummary(pf, ui);
+          if (summaryEl) summaryEl.textContent = ctx.canPush?.() === false && !pf.errorCount
+            ? ui('内容可保存，当前未开放 Git 推送。') : formatPreflightSummary(pf, ui);
           if (listEl) {
             listEl.replaceChildren();
             const issues = Array.isArray(pf.issues) ? pf.issues : [];
+            if (repair && repair.id === before?.id && repair.site === site) {
+              const remains = issues.some(issue => issue.field === repair.field && issue.draftID === repair.id);
+              back.textContent = (remains ? ui('仍需处理') : ui('已修复')) + ' · ' + ui('返回发布预检') + ' (' + issues.length + ')';
+            }
             if (!issues.length) {
               const li = document.createElement('li');
               li.className = 'preflight-issue';
@@ -386,11 +456,13 @@
       } finally {
         preflightBusy = false;
         if (refreshBtn) refreshBtn.disabled = false;
-        if (reload) void refreshPreflightAndStatus();
+        if (repair && back.textContent === ui('正在复检…')) back.textContent = ui('返回发布预检');
+        if (reload || rerun) { rerun = false; void refreshPreflightAndStatus(); }
       }
     }
 
     return {
+      trackArticle, afterSave,
       hasPlan: () => Boolean(plan),
       clearPlan,
       transferDraftToSite,
@@ -405,7 +477,7 @@
   }
 
   const exported = {
-    PREFLIGHT_FIELDS,
+    PREFLIGHT_FIELDS, fileGroups, renderManifest,
     validatePublishPlan,
     savePresentation,
     formatPublishReceiptStatus,

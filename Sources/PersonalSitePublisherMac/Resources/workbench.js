@@ -1571,6 +1571,7 @@
   }
 
   function showArticle(value, copy) {
+    publish?.trackArticle?.(value.id);
     const ancestor = mergeBaseFor(copy, value);
     const switching = article?.id !== value.id || articleSiteID !== currentSiteID;
     if (switching) {
@@ -1876,6 +1877,7 @@
     capabilities = null;
     editorCapabilities = null;
     initialWorkspacePending = false;
+    publish.trackArticle(null);
     window.dispatchEvent(new Event('workbench-disconnect'));
     $('recycled-list').replaceChildren();
     token = null;
@@ -1982,6 +1984,7 @@
       changeWritingSite(nextSiteID);
     } else currentSiteID = nextSiteID;
     areaRecoveryScope = nextRecoveryScope;
+    publish.trackArticle(article?.id);
     areas.setAvailable(result.areas);
     const nextPinKey = result.siteID ? 'repopress.pins.' + result.siteID : '';
     if (pinKey !== nextPinKey) {
@@ -2645,6 +2648,7 @@
     if (sourceCheckpoint === recovered) sourceCheckpoint = null;
     if (article?.id !== before.id || !token) return;
     if (writingHandoff) showWritingHandoff(null);
+    publish.afterSave(result);
     if (selectedReviewFilter()) void list().catch(error => notice(error.message, true));
     if (options.silent) {
       // Advance the persisted baseline without rebuilding panels, moving focus or replacing newer typing.
@@ -2796,7 +2800,7 @@
     isLocalDraft: () => currentIsLocalDraft,
     hasConflict: () => Boolean(conflict),
     getReviewBeforeSave: () => reviewBeforeSave,
-    getActiveInspectorTab: () => activeInspectorTab,
+    canPush: () => cap("singlePublish"), getActiveInspectorTab: () => activeInspectorTab,
     isNarrow: () => narrow.matches,
     changed,
     snapshot,

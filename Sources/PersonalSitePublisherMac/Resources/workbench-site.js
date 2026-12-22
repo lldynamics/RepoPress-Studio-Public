@@ -81,12 +81,11 @@ window.RepoPressAreas.register('site', async ctx => {
         const card = element('section', '', 'site-card');
         card.append(element('h3', review.siteName), element('p',
           (review.localOnly ? ui("仅保存在本地仓库") : 'origin') + ' · ' + review.branch));
-        for (const [label, values] of [[ui("待提交文件"), review.files],
-          [ui("待推送提交"), review.outgoingCommits.map(item => item.commitSHA)]]) {
-          const list = element('ul');
-          for (const value of values) list.append(element('li', value));
-          card.append(element('h4', label + ' (' + values.length + ')'), list);
-        }
+        const files=element('ul'),commits=element('ul');
+        window.RepoPressPublish.renderManifest(files,review,ui);
+        for(const c of review.outgoingCommits) commits.append(element('li',c.commitSHA));
+        card.append(element('h4',ui('全站变更')+' · '+review.files.length),files,
+          element('h4',ui('待推送提交')+' · '+review.outgoingCommits.length),commits);
         for (const warning of review.warnings) card.append(element('p', warning));
         card.append(button(ui("确认执行这份发布清单？"), () => run(async () => {
           const result = await api('site/publish-all', {plan: review.plan, acknowledgeWarnings: true});
@@ -674,7 +673,6 @@ window.RepoPressAreas.register('site', async ctx => {
     healthQuery = '';
     run(showHealth);
   }
-
   async function showHealth(navigate = true) {
     const report = await api('site/health', {});
     if (!isCurrent()) return;
@@ -697,6 +695,7 @@ window.RepoPressAreas.register('site', async ctx => {
     meterTrack.append(meterFill);
     summary.append(scoreRow, meterTrack);
     if (report.message) summary.append(element('p', report.message));
+    window.RepoPressFlow.showGitState(summary, report.gitPublishing, ui);
     const counts = element('dl', '', 'area-facts health-counts');
     function addCount(label, value) { counts.append(element('dt', label), element('dd', String(value ?? 0))); }
     addCount(ui("文章数"), report.counts?.drafts ?? 0);
