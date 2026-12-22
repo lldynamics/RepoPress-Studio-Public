@@ -726,7 +726,7 @@ window.RepoPressAreas = (() => {
   }
 
   return {
-    imageUploadName, prepareImageUpload, fileToBase64,
+    imageUploadName, prepareImageUpload, fileToBase64, decodeImageForCanvas,
     offlineReader, createOfflineReaderStore,
     register, connect, refreshAreas: options => window.workbenchAreas.refreshAreas(options)
   };

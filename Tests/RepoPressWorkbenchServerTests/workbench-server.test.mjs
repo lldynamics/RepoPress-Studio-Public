@@ -2032,6 +2032,15 @@ test('M2: media uploads, strict SVG allowlist, page bundle, gallery, attachments
 
   const mediaList0 = (await api('media/list', {}, token)).data;
   assert.deepEqual(mediaList0.images.map(image => image.path), ['static/images/hero-photo.png']);
+  const replacement = { scope: mediaList0.scope, name: 'new.png',
+    replacePath: mediaList0.images[0].path, data: TINY_PNG_BASE64 };
+  const impact = (await api('media/import', replacement, token)).data;
+  assert.ok(impact.review);
+  assert.ok(impact.articles.length);
+  assert.equal((await api('media/import', { ...replacement, confirmReplace:true, review:'expired' }, token)).status,409);
+  const confirmImage = { ...replacement, review:impact.review, confirmReplace:true };
+  assert.equal((await api('media/import', confirmImage, token)).data.replaced,true);
+  assert.equal((await api('media/import', confirmImage, token)).status,409);
   const badSVGs = [
     '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
     '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10" onclick="alert(1)"/></svg>',

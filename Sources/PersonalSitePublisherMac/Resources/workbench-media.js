@@ -74,14 +74,20 @@ window.RepoPressAreas.register('images', async ctx => {
   action('audit').textContent = ui("资源与断链检查");
   field('breadcrumb').setAttribute('aria-label', ui("图片目录路径"));
   field('subfolders').parentElement.querySelector('span').textContent = ui("含子目录");
+  const assets = window.workbenchAssets;
+  const {button: mediaButton} = window.RepoPressFlow;
+  field('sort').parentNode.append(
+    mediaButton(ui('图片预设'), assets.preferences),
+    mediaButton(ui('本页相似图片'), () => assets.similar(currentPageImages, imageSource,
+      item => run(() => openImage(item), true), isCurrent)));
   const autoWebpWrap = field('auto-webp-wrap');
   const autoWebpCheck = field('auto-webp');
   if (autoWebpWrap && autoWebpCheck) {
     autoWebpWrap.querySelector('span').textContent = ui("上传自动转 WebP");
     autoWebpWrap.hidden = document.documentElement.dataset.workbenchHost !== 'linux';
-    try { autoWebpCheck.checked = localStorage.getItem('repopress.autoWebP') === '1'; } catch {}
+    autoWebpCheck.checked = assets.webp();
     autoWebpCheck.addEventListener('change', () => {
-      try { localStorage.setItem('repopress.autoWebP', autoWebpCheck.checked ? '1' : '0'); } catch {}
+      assets.setWebp(autoWebpCheck.checked);
     });
   }
   field('sort').setAttribute('aria-label', ui("排序方式"));
@@ -581,6 +587,8 @@ window.RepoPressAreas.register('images', async ctx => {
     actionsCard.append(node('h4', ui("写入文章与封面")));
     const actions = node('div', '', 'area-actions');
     const scope = catalog.scope;
+    quickCopyRow.append(assets.replaceButton(item, scope, run,
+      () => isCurrent() && request === detailID, refresh, size));
     function renderTargetActions() {
       for (const button of actions.querySelectorAll('button')) button.disabled = !picker.value;
     }
@@ -1368,36 +1376,8 @@ window.RepoPressAreas.register('images', async ctx => {
     const scope = catalog.scope;
     run(async () => {
       if (!await confirmMediaLeave()) return;
-      const failures = [];
-      let lastPath;
-      let imported = 0;
-      for (const file of files) {
-        if (!isCurrent()) break;
-        try {
-          const prepared = window.RepoPressAreas.prepareImageUpload
-            ? await window.RepoPressAreas.prepareImageUpload(file, { maxBytes: 6 * 1024 * 1024, allowSVG: true })
-            : null;
-          const name = prepared ? prepared.name : window.RepoPressAreas.imageUploadName(file, true);
-          const blob = prepared ? prepared.file : file;
-          if (!name) throw new Error(ui("请选择不超过 6 MiB 的 PNG、JPEG、WebP、HEIC 或 SVG 图片。"));
-          const data = window.RepoPressAreas.fileToBase64
-            ? await window.RepoPressAreas.fileToBase64(blob)
-            : await new Promise((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () => resolve(String(reader.result).split(',')[1]);
-              reader.onerror = () => reject(new Error(ui("无法读取所选图片。")));
-              reader.readAsDataURL(blob);
-            });
-          const autoWebP = document.documentElement.dataset.workbenchHost === 'linux' && Boolean(field('auto-webp')?.checked);
-          const result = await api('media/import', {
-            directory, scope, name, data, autoRename: true, allowSVG: true, autoWebP
-          });
-          imported++;
-          lastPath = result.path;
-        } catch (error) { failures.push(file.name + '：' + error.message); }
-      }
-      if (!isCurrent()) return;
-      notice(ui("已导入 ") + imported + ui(" 张。") + failures.join('；'));
+      const lastPath = await assets.batch(files, {directory, scope, isCurrent, size});
+      if (!lastPath || !isCurrent()) return;
       field('search').value = '';
       field('folder').value = directory;
       await refresh(lastPath);

@@ -2687,11 +2687,12 @@
 
   async function uploadInlineImage(file) {
     if (!file || !article || !token || conflict || busy || saveBusy || composing) return;
-    const prepared = window.RepoPressAreas.prepareImageUpload
-      ? await window.RepoPressAreas.prepareImageUpload(file, { maxBytes: 6 * 1024 * 1024 })
-      : null;
-    const rawName = prepared ? prepared.name : window.RepoPressAreas.imageUploadName(file);
-    const uploadBlob = prepared ? prepared.file : file;
+    const request = snapshot(), site = localVisibilityScope(), session = token;
+    let prepared;
+    try { prepared = await window.workbenchAssets.prepare(file); }
+    catch (error) { notice(error.message, true); return; }
+    if (session !== token || site !== localVisibilityScope() || !editorStillMatches(request) || conflict || busy || saveBusy || composing) return;
+    const rawName = prepared?.name, uploadBlob = prepared?.file;
     if (!rawName) {
       notice(ui("请选择不超过 6 MiB 的 PNG、JPEG、WebP、HEIC 或 HEIF 图片。"));
       return;
@@ -2704,7 +2705,7 @@
     notice(prepared?.compressed ? ui("已自动压缩大图，正在上传并插入正文…") : ui("正在上传图片并插入正文…"));
     try {
       const data = await asBase64(uploadBlob);
-      const autoWebP = workbenchIsLinux && (() => { try { return localStorage.getItem('repopress.autoWebP') === '1'; } catch { return false; } })();
+      const autoWebP = workbenchIsLinux && window.workbenchAssets.settings().format === 'original' && window.workbenchAssets.webp();
       const result = validateDoc(await watchVersion(() => api('image', {
         id: before.id,
         version: before.version,
@@ -3042,6 +3043,7 @@
     remember(activeKey,null);
     await list(); await readRecycleBin(); renderControls(); showList();
   });
+  window.workbenchAssets = window.RepoPressAssets.connect(environment);
   $('format-more').onclick = () => {
     const expanded = $('format-toolbar').classList.toggle('expanded');
     $('format-more').setAttribute('aria-expanded', String(expanded));
@@ -4618,7 +4620,7 @@
       fontSel.value = localStorage.getItem('repopress.editorFont') || 'sans';
       widthSel.value = localStorage.getItem('repopress.editorWidth') || 'standard';
       twCheck.checked = localStorage.getItem('repopress.typewriter') === '1';
-      webpCheck.checked = localStorage.getItem('repopress.autoWebP') === '1';
+      webpCheck.checked = window.workbenchAssets.webp();
       if (article?.id) {
         goalIn.value = String(article.wordGoal || localStorage.getItem('repopress.wordGoal.' + article.id) || '');
       }
@@ -4634,7 +4636,7 @@
         localStorage.setItem('repopress.editorFont', fontSel.value);
         localStorage.setItem('repopress.editorWidth', widthSel.value);
         localStorage.setItem('repopress.typewriter', twCheck.checked ? '1' : '0');
-        localStorage.setItem('repopress.autoWebP', webpCheck.checked ? '1' : '0');
+        window.workbenchAssets.setWebp(webpCheck.checked);
         if (article?.id) {
           newGoal = Math.max(0, Math.floor(Number(goalIn.value) || 0));
           article.wordGoal = newGoal;

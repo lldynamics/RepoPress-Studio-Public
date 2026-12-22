@@ -1510,7 +1510,10 @@ test('Wave 2 NAS parity UI contracts: partial restore, slug redirect, rich-text,
   assert.match(wbJS, /slug-impact/u);
   assert.match(wbJS, /slug-apply/u);
   assert.match(wbJS, /export-richtext/u);
-  assert.match(wbJS, /repopress\.autoWebP/u);
+  const assetsJS = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-assets.js'), 'utf8');
+  assert.match(assetsJS, /repopress\.autoWebP/u);
+  assert.match(wbJS, /window\.workbenchAssets\.webp\(\)/u);
+  assert.match(wbJS, /window\.workbenchAssets\.setWebp\(/u);
 
   assert.match(siteJS, /showDevices/u);
   assert.match(siteJS, /device-revoke/u);
@@ -1521,7 +1524,9 @@ test('Wave 2 NAS parity UI contracts: partial restore, slug redirect, rich-text,
   assert.match(siteJS, /site\/link-audit/u);
 
   assert.match(mediaJS, /auto-webp-wrap/u);
-  assert.match(mediaJS, /repopress\.autoWebP/u);
+  assert.match(mediaJS, /assets\.webp\(\)/u);
+  assert.match(mediaJS, /assets\.setWebp\(/u);
+  assert.match(assetsJS, /settings\(\)\.format==='original' && webp\(\)/u);
   assert.match(transportJS, /site\/backup-download/u);
 
   assert.match(aiJS, /ai\/test/u);
@@ -1704,4 +1709,13 @@ test('Offline capture retry keeps rejected items, concurrent additions and separ
   for (let i=0;i<20;i++) assert.ok(queue.enqueue({title:i}));
   assert.equal(queue.enqueue({title:'overflow'}),false);
   assert.equal(queue.list()[0].title,0);
+});
+
+
+test('Media presets clamp dimensions and similarity only suggests close thumbnails', () => {
+  const assets = require(path.join(RESOURCES_DIR, 'workbench-assets.js'));
+  assert.deepEqual(assets.options({quality:108,dimension:120,format:'svg'}),
+    {quality:100,dimension:320,format:'original'});
+  assert.equal(assets.distance([1,2,3,4],[1,2,3,4]),0);
+  assert.ok(assets.distance([0,0,0,255],[255,255,255,255])>9);
 });

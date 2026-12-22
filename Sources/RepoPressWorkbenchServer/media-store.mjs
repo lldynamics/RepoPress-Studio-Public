@@ -1,3 +1,4 @@
+import { extractInternalLinks, replaceMedia } from './media-review.mjs';
 import { extractMarkdownImages, rewriteMarkdownImagePaths } from './editor-helpers.mjs';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -502,31 +503,6 @@ function writeAtomicNewOrReplace(targetPath, bytes, { replace = false } = {}) {
   } finally {
     try { unlinkSync(tmp); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   }
-}
-
-function extractInternalLinks(body) {
-  const links = [];
-  const lines = String(body || '').split('\n');
-  let fence = null;
-  for (let idx = 0; idx < lines.length; idx++) {
-    const line = lines[idx];
-    const fm = /^[ \t]{0,3}(`{3,}|~{3,})/u.exec(line);
-    if (fm) {
-      if (!fence) fence = fm[1][0];
-      else if (fm[1][0] === fence && fm[1].length >= 3) fence = null;
-      continue;
-    }
-    if (fence) continue;
-    const re = /(?<!!)\[([^\]]+)\]\(([^\s)]+)(?:\s+"[^"]*")?\)/gu;
-    let m;
-    while ((m = re.exec(line)) !== null) {
-      const href = m[2];
-      if (href.startsWith('/') && !href.startsWith('//')) {
-        links.push({ line: idx + 1, label: m[1], rawPath: href.split('#')[0].split('?')[0] });
-      }
-    }
-  }
-  return links;
 }
 
 function tiffHasGPS(bytes) {
@@ -1177,7 +1153,12 @@ export class MediaStore {
     return { bytes, mimeType };
   }
 
-  async importMedia({ directory, scope, name, data, autoRename = true, allowSVG = false, autoWebP = false }) {
+  async importMedia(options) {
+    const { directory, scope, name, data, autoRename = true, allowSVG = false, autoWebP = false } = options;
+    if (options.replacePath !== undefined || options.confirmReplace !== undefined) {
+      const image = await this.validateAndPrepareUpload({ name, data });
+      return replaceMedia(this, options, image, writeAtomicNewOrReplace);
+    }
     if (scope && scope !== this.scope) {
       throw new WorkbenchError(412, 'The media catalog scope changed. Refresh and try again.');
     }
