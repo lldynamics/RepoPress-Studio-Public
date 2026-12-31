@@ -20,6 +20,10 @@ document does not duplicate its numeric baseline values.
 `script/check_launch_performance.sh --release` requests
 `build_and_run.sh --release --launch-baseline --reuse-release-artifact`.
 The existing bundle output lock covers identity validation through launch.
+Launch validation resolves aliases of the checkout root, including macOS
+`/var` and `/private/var`. The bundle must still be located at
+`dist/RepoPress Studio.app` under that root. Redirecting `dist` to a
+different directory prevents reuse.
 A matching manifest binds the current commit, build inputs and bundle contents;
 launch validation also checks the actual Release identity, configured version,
 non-screenshot marker, deep code signature and non-sandboxed entitlements.

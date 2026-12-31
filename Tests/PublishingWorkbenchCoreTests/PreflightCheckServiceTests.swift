@@ -465,7 +465,7 @@ final class PreflightCheckServiceTests: XCTestCase {
       draft: draft,
       allDrafts: [draft],
       profile: profile,
-      repositoryReport: repositoryReportWithDeploymentAndGitIssues()
+      repositoryReport: TestWorkbenchFactory.repositoryReportWithDeploymentAndGitIssues()
     )
 
     XCTAssertTrue(issues.contains { $0.title == "未发现 .git" && $0.field == "repository" })
@@ -490,7 +490,7 @@ final class PreflightCheckServiceTests: XCTestCase {
       draft: draft,
       allDrafts: [draft],
       profile: profile,
-      repositoryReport: repositoryReportWithDeploymentAndGitIssues()
+      repositoryReport: TestWorkbenchFactory.repositoryReportWithDeploymentAndGitIssues()
     )
 
     XCTAssertFalse(issues.contains { $0.title == CoreL10n.text("未选择本地仓库") })
@@ -498,28 +498,6 @@ final class PreflightCheckServiceTests: XCTestCase {
     XCTAssertFalse(issues.contains { $0.field == "siteKind" })
     XCTAssertFalse(issues.contains { $0.field == "contentRoot" })
     XCTAssertFalse(issues.contains { $0.field == "assetRoot" })
-  }
-
-  private func repositoryReportWithDeploymentAndGitIssues() -> RepositoryScanReport {
-    RepositoryScanReport(
-      rootPath: "/tmp/site-backup",
-      detectedKind: .hugo,
-      expectedKind: .zola,
-      hasGitDirectory: false,
-      contentRootExists: false,
-      assetRootExists: false,
-      markdownFileCount: 0,
-      imageFileCount: 0,
-      changedFiles: [],
-      preflightIssues: [
-        .init(
-          severity: .warning, title: "站点类型可能不一致", message: "配置为 Zola，扫描到 Hugo。", field: "siteKind"),
-        .init(
-          severity: .warning, title: "未发现 .git", message: "当前目录不是 Git 工作树。", field: "repository"),
-        .init(severity: .error, title: "内容目录不存在", message: "content", field: "contentRoot"),
-        .init(severity: .warning, title: "图片目录不存在", message: "static", field: "assetRoot"),
-      ]
-    )
   }
 
   private func issueSignatures(_ issues: [PreflightIssue]) -> [String] {

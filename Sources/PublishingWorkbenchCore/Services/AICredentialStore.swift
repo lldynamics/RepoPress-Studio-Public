@@ -277,13 +277,15 @@ public final class AICredentialStore: @unchecked Sendable {
     }
   }
 
+  @discardableResult
   public func saveToken(
     _ token: String,
     forConnectionProfileID id: UUID,
     legacyProfile: SiteProfile? = nil,
     endpointIdentifier: String? = nil
-  ) throws {
+  ) throws -> KeychainTokenMutationReport {
     try synchronized {
+      var report = KeychainTokenMutationReport()
       let normalizedToken = token.trimmedForPublishing
       guard !normalizedToken.isEmpty else {
         throw AICredentialStoreError.emptyToken
@@ -307,7 +309,12 @@ public final class AICredentialStore: @unchecked Sendable {
           forConnectionProfileID: id
         )
         if let legacyProfile {
-          _ = try? keychainTokenStore.deleteLegacyAIToken(for: legacyProfile)
+          do {
+            try keychainTokenStore.deleteLegacyAIToken(for: legacyProfile)
+          } catch {
+            report.cleanupIssues.append(
+              .init(credential: "legacy AI", message: error.localizedDescription))
+          }
         }
       case .session:
         sessionCredentials[id] = credential
@@ -316,6 +323,7 @@ public final class AICredentialStore: @unchecked Sendable {
         setBoundEndpoint(resolvedEndpoint, forConnectionProfileID: id)
       }
       markSelectedModeCurrent(for: id)
+      return report
     }
   }
 

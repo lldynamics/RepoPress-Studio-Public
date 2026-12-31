@@ -13,6 +13,21 @@ final class MarkdownWritingStatisticsServiceTests: XCTestCase {
     XCTAssertEqual(statistics.estimatedReadingMinutes, 1)
   }
 
+  func testBasicCJKBlockAndOutlyingIdeographsMatchUnicodeProperties() {
+    let block = (0x4E00...0x9FFF).compactMap(UnicodeScalar.init)
+    XCTAssertEqual(block.count, 20_992)
+    XCTAssertTrue(block.allSatisfy { $0.properties.isIdeographic })
+    let boundaries = "\u{4DFF}\u{A000}\u{3007}\u{3400}\u{F900}\u{20000}"
+    let text = String(String.UnicodeScalarView(block)) + boundaries
+    let expected = text.unicodeScalars.filter { $0.properties.isIdeographic }.count
+    let counts = MarkdownWritingStatisticsService.statistics(in: text)
+    XCTAssertEqual(counts.hanCharacterCount, expected)
+    let append = MarkdownWritingStatisticsService.savedBodyChange(from: text, to: text + "界")
+    XCTAssertEqual(append.addedWritingUnits, 1)
+    XCTAssertEqual(append.removedWritingUnits, 0)
+    XCTAssertEqual(append.currentWritingUnits, counts.writingUnitCount + 1)
+  }
+
   func testLatinTextCountsWordsInsteadOfCharacters() {
     let text = Array(repeating: "markdown", count: 500).joined(separator: " ")
     let statistics = MarkdownWritingStatisticsService.statistics(in: text)
@@ -21,6 +36,21 @@ final class MarkdownWritingStatisticsServiceTests: XCTestCase {
     XCTAssertEqual(statistics.wordCount, 500)
     XCTAssertEqual(statistics.writingUnitCount, 500)
     XCTAssertEqual(statistics.estimatedReadingMinutes, 2)
+  }
+
+  func testEveryASCIIScalarKeepsTheUnicodeWordBoundariesInBothCounters() {
+    for value in UInt8(0)...127 {
+      let scalar = UnicodeScalar(value)
+      let text = "a\(scalar)b字"
+      let words = CharacterSet.alphanumerics.contains(scalar) ? 1 : 2
+      let counts = MarkdownWritingStatisticsService.statistics(in: text)
+      XCTAssertEqual(counts.wordCount, words, "ASCII \(value)")
+      XCTAssertEqual(counts.hanCharacterCount, 1)
+      let saved = MarkdownWritingStatisticsService.savedBodyChange(from: "", to: text)
+      XCTAssertEqual(saved.currentWritingUnits, words + 1)
+      XCTAssertEqual(saved.addedWritingUnits, words + 1)
+      XCTAssertEqual(saved.removedWritingUnits, 0)
+    }
   }
 
   func testMixedTextCombinesChineseCharactersAndOtherLanguageWords() {
@@ -98,6 +128,23 @@ final class MarkdownWritingStatisticsServiceTests: XCTestCase {
     XCTAssertEqual(change.netWritingUnits, 0)
     XCTAssertNil(change.addedWritingUnits)
     XCTAssertNil(change.removedWritingUnits)
+  }
+
+  func testDiffTokenBudgetPreservesCountsAtBothBoundaries() {
+    let original = String(repeating: "中", count: 24_999)
+    let limit = original + " e\u{301}"
+    let longer = limit + " 新"
+    let exact = MarkdownWritingStatisticsService.savedBodyChange(from: original, to: limit)
+    XCTAssertEqual(exact.addedWritingUnits, 1)
+    for (old, new) in [(limit, longer), (longer, limit)] {
+      let result = MarkdownWritingStatisticsService.savedBodyChange(from: old, to: new)
+      XCTAssertEqual(
+        result.currentWritingUnits,
+        MarkdownWritingStatisticsService.statistics(in: new).writingUnitCount)
+      XCTAssertEqual(result.netWritingUnits, old == limit ? 1 : -1)
+      XCTAssertNil(result.addedWritingUnits)
+      XCTAssertNil(result.removedWritingUnits)
+    }
   }
 
   func testLargeCommonPrefixDoesNotPreventARecordedSmallAppend() {

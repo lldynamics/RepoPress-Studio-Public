@@ -98,6 +98,17 @@ final class RepositoryMergeConflictDraftPolicyTests: XCTestCase {
       conflicts: [updatedConflict]
     )
     let emptySession = RepositoryMergeConflictSession(rootPath: "/tmp/repo", conflicts: [])
+    var next = updatedConflict
+    next.repositoryPath = "content/remaining.md"
+    let refreshed = RepositoryMergeConflictSession(rootPath: "/tmp/repo", conflicts: [next])
+    XCTAssertEqual(
+      RepositoryMergeConflictDraftPolicy.reconciledSheetConflict(
+        conflict, in: refreshed, advanceIfResolved: true), next)
+    XCTAssertNil(
+      RepositoryMergeConflictDraftPolicy.reconciledSheetConflict(conflict, in: refreshed))
+    XCTAssertNil(
+      RepositoryMergeConflictDraftPolicy.reconciledSheetConflict(
+        nil, in: refreshed, advanceIfResolved: true))
 
     XCTAssertEqual(
       RepositoryMergeConflictDraftPolicy.reconciledSheetConflict(conflict, in: updatedSession),

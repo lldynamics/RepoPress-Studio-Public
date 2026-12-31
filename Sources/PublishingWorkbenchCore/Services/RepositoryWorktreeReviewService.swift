@@ -33,7 +33,7 @@ struct RepositoryWorktreeReviewService {
     entries: [RepositoryWorktreePublishEntry],
     root: URL,
     baseRevision: String,
-    targetRevision: String? = nil
+    targetRevision: String? = nil, overlay: RepositoryDraftPublishOverlay? = nil
   ) -> [RepositoryWorktreeFileReview] {
     // Explicitly report oversized evidence instead of silently presenting a
     // truncated patch as a complete review. Bound the whole confirmation too.
@@ -50,16 +50,20 @@ struct RepositoryWorktreeReviewService {
       let options = [
         "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--full-index",
       ]
+      let projected = overlay.flatMap { $0.path == entry.path ? $0 : nil }
       let arguments: [String]
+      let diffRoot: URL
       if entry.status == "??", targetRevision == nil {
+        diffRoot = projected?.root ?? root
         arguments = ["diff", "--no-index"] + options + ["--", "/dev/null", entry.path]
       } else {
+        diffRoot = root
         let revisions = [baseRevision] + (targetRevision.map { [$0] } ?? [])
         arguments =
-          ["--literal-pathspecs", "diff"] + options + revisions
+          (projected?.gitOptions ?? []) + ["--literal-pathspecs", "diff"] + options + revisions
           + ["--"] + Array(Set([entry.path, entry.sourcePath].compactMap { $0 })).sorted()
       }
-      let result = runner.run(arguments, rootURL: root, preserveStandardOutputWhitespace: true)
+      let result = runner.run(arguments, rootURL: diffRoot, preserveStandardOutputWhitespace: true)
       guard !result.didTimeOut,
         result.standardError.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
         result.terminationStatus == 0 || result.terminationStatus == 1

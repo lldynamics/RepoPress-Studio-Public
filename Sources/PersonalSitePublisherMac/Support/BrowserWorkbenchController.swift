@@ -52,6 +52,15 @@ final class BrowserWorkbenchController: ObservableObject {
   @Published private(set) var message: String?
   @Published private(set) var activeRemoteOrigin: URL?
   private var activeLANIdentityID: String?
+
+  // The settings in the menu may already describe the next connection.
+  // Match the active listener's eligibility for the browser's remember action.
+  var activeConnectionCanRemember: Bool {
+    running && activeRemoteOrigin != nil
+      && (activeLANIdentityID != nil || activeRemoteOrigin?.scheme == "http")
+  }
+
+  private(set) var failedAddress: String?
   private var pairingExpiry: Task<Void, Never>?
   private var retryAttempt: (config: ConnectConfig, siteID: UUID, restoring: Bool)?
 
@@ -196,6 +205,7 @@ final class BrowserWorkbenchController: ObservableObject {
   func clearConnectionFailure() {
     if connectionRecovery != nil { message = nil }
     connectionRecovery = nil
+    failedAddress = nil
     retryAttempt = nil
   }
 
@@ -383,6 +393,7 @@ final class BrowserWorkbenchController: ObservableObject {
       }
     } catch {
       guard generation == attemptGeneration, !(error is CancellationError) else { return }
+      failedAddress = address
       reportConnectionFailure(error, remote: remote)
       if connectionRecovery == .retry { retryAttempt = attempt }
     }

@@ -297,7 +297,7 @@ public struct AIOutboundPayloadPrivacyService: Sendable {
     }
     sanitized = replacingMatches(
       in: sanitized,
-      pattern: #"(?im)^\s*(?:Proxy-)?Authorization\s*[:=]\s*.*$"#,
+      pattern: #"(?im)\b(?:(?:Proxy-)?Authorization|(?:Set-)?Cookie)\s*[:=]\s*[^\r\n]*"#,
       replacement: "[secret removed]"
     ) { _ in
       stripped.insert(.credentialLikeSecret)

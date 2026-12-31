@@ -11,6 +11,24 @@ fi
 TEMP_ROOT="$(mktemp -d "${TMPDIR:-/private/tmp}/repopress-bundle-lock.XXXXXX")"
 trap 'rm -rf "$TEMP_ROOT"' EXIT
 
+source "$LOCK_HELPER"
+expected_dir="$(cd "$TEMP_ROOT" && pwd -P)/safe"
+[[ "$(validated_bundle_output_directory "$ROOT_DIR" "$TEMP_ROOT/unused/../safe" "A B")" == "$expected_dir" ]]
+for invalid_name in "" "  " "." "../A" "A/B" "a..b" $'A\nB' $'A\t'; do
+  if validated_bundle_output_directory "$ROOT_DIR" "$TEMP_ROOT" "$invalid_name" 2>/dev/null; then
+    echo "accepted invalid bundle name" >&2
+    exit 1
+  fi
+done
+ln -s "$ROOT_DIR" "$TEMP_ROOT/alias"
+ln -s "$TEMP_ROOT/other" "$TEMP_ROOT/Test.app"
+for invalid_dir in "" / "$HOME" "$ROOT_DIR" "$TEMP_ROOT/alias" "$TEMP_ROOT"; do
+  if validated_bundle_output_directory "$ROOT_DIR" "$invalid_dir" "Test" 2>/dev/null; then
+    echo "accepted unsafe bundle destination" >&2
+    exit 1
+  fi
+done
+
 bundle_a="$TEMP_ROOT/dist-a/RepoPress Studio.app"
 bundle_b="$TEMP_ROOT/dist-b/RepoPress Studio.app"
 mkdir -p "$(dirname "$bundle_a")" "$(dirname "$bundle_b")"

@@ -26,11 +26,11 @@ enum FirstRunSetupPath: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .connectExistingRepository:
-      return String(localized: "连接已有仓库")
+      return String(localized: "拖入或选择博客文件夹")
     case .cloneRemoteRepository:
       return String(localized: "从 GitHub/GitLab 克隆")
     case .localDrafts:
-      return String(localized: "暂不配置站点")
+      return String(localized: "先写一篇本地草稿")
     }
   }
 
@@ -48,15 +48,13 @@ enum FirstRunSetupPath: String, CaseIterable, Identifiable {
   var systemImage: String {
     switch self {
     case .connectExistingRepository:
-      return "externaldrive.badge.checkmark"
+      return "folder.badge.plus"
     case .cloneRemoteRepository:
       return "square.and.arrow.down"
     case .localDrafts:
       return "square.and.pencil"
     }
   }
-
-  var accessibilityTitle: String { title }
 
   var destination: FirstRunSetupDestination {
     switch self {
@@ -120,6 +118,21 @@ enum FirstRunRepositoryHandoffPresentation {
 
 @MainActor
 enum FirstRunSetupPersistenceCommit {
+  static func shouldPresent(in store: WorkbenchStore, completed: inout Bool) -> Bool {
+    #if DEBUG || SCREENSHOT_CAPTURE_BUILD
+      let isDemo = ScreenshotDemoDataService.isEnabledFromEnvironment
+    #else
+      let isDemo = false
+    #endif
+    if !store.activeProfile.localRepositoryRootPath.trimmedForPublishing.isEmpty,
+      !store.hasUnsavedChanges, !store.isPersistenceRecoveryWriteProtected
+    {
+      completed = true
+    }
+    return WorkbenchFirstRunSetupPolicy.shouldPresent(
+      didCompleteSetup: completed, profile: store.activeProfile, isScreenshotDemo: isDemo)
+  }
+
   static func apply(
     _ completion: FirstRunSetupCompletion,
     to store: WorkbenchStore
@@ -219,7 +232,13 @@ extension FirstRunPublishingRehearsal {
 }
 
 struct FirstRunSetupProfileStaging {
+  let original: SiteProfile
   private(set) var profile: SiteProfile
+
+  init(profile: SiteProfile) {
+    original = profile
+    self.profile = profile
+  }
 
   mutating func selectSiteKind(_ siteKind: SiteKind) {
     // Keep the same defaulting semantics as the Settings change preview, but
@@ -245,6 +264,14 @@ struct FirstRunSetupProfileStaging {
     repositoryURL: URL
   ) {
     profile = proposal.applying(to: profile, repositoryURL: repositoryURL)
+    // Only the unbound placeholder created by “先写一篇本地草稿” changes purpose.
+    // Existing general drafts keep their independent scope and detached paths.
+    if original.purpose == .generalDraftBackup, original.localRepositoryRootURL == nil {
+      profile.purpose = .publishing
+      if original.name == "本地草稿" {
+        profile.name = repositoryURL.lastPathComponent
+      }
+    }
   }
 
   mutating func selectFrontMatterStyle(_ style: FrontMatterStyle) {

@@ -106,7 +106,16 @@ final class RepositoryPublishPreflightServiceTests: XCTestCase {
     let script = """
       trap '' TERM
       printf '%s' "$$" > leader.pid
-      /bin/sh -c 'trap "" TERM; i=0; while [ "$i" -lt 100 ]; do printf x >> heartbeat; /bin/sleep 0.05; i=$((i+1)); done' &
+      # Fork a real child without charging a second shell exec to the timeout.
+      (
+        trap '' TERM
+        i=0
+        while [ "$i" -lt 100 ]; do
+          printf x >> heartbeat
+          /bin/sleep 0.05
+          i=$((i+1))
+        done
+      ) &
       wait
       """
     let result = RepositoryPublishPreflightCommandRunner.production.run(

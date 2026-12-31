@@ -1,5 +1,26 @@
 import SwiftUI
 
+/// Local toolbar and palette state may be empty or from an older app.
+/// Callers choose their defaults. A failed encode never writes partial JSON.
+enum WorkbenchPreferenceJSON {
+  static func decode<Value: Decodable>(_ type: Value.Type, from data: Data) -> Value? {
+    guard !data.isEmpty else { return nil }
+    do {
+      return try JSONDecoder().decode(type, from: data)
+    } catch {
+      return nil
+    }
+  }
+
+  static func encode(_ value: some Encodable) -> Data? {
+    do {
+      return try JSONEncoder().encode(value)
+    } catch {
+      return nil
+    }
+  }
+}
+
 /// Fallback for non-sensitive UI preferences when the preferences service
 /// accepts a change in memory but fails to persist it across launches.
 enum WorkbenchPreferenceRecovery {

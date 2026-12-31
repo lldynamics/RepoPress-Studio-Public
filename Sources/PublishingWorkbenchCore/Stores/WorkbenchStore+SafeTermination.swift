@@ -153,7 +153,7 @@ extension WorkbenchStore {
     var snapshot = frozen
     for record in records
     where !snapshot.drafts.contains(where: {
-      $0.id == record.draftID && $0.bodyMarkdown == record.recoveredBodyMarkdown
+      $0.id == record.draftID && record.matchesRecoveredBody($0.bodyMarkdown)
     }) {
       var recovered = record.makeDraft()
       recovered.assignToGeneralDraft(editingProfileID: snapshot.activeProfileID)

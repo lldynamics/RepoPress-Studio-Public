@@ -236,7 +236,8 @@ public struct WorkbenchDataRootManifestStore: Sendable {
   public init() {}
 
   public func read(from layout: WorkbenchDataRootLayout) throws -> WorkbenchDataRootManifest {
-    let data = try Data(contentsOf: layout.manifestURL, options: [.mappedIfSafe])
+    let data = try BoundedFileReader.data(
+      at: layout.manifestURL, maximumByteCount: 8 * 1_024 * 1_024)
     return try Self.makeDecoder().decode(WorkbenchDataRootManifest.self, from: data)
   }
 

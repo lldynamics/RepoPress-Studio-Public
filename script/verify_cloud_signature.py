@@ -183,6 +183,21 @@ def verify(profile_path: Path, app_path: Path, environment: str, root: Path = RO
         set(signature_rights.get("com.apple.developer.icloud-services", []))
     ):
         raise ValueError("signed app lacks CloudKit or CloudDocuments")
+    signed_allowlist = {
+        **expected,
+        "com.apple.developer.icloud-container-identifiers": [container],
+        "com.apple.developer.ubiquity-container-identifiers": [container],
+        "com.apple.developer.icloud-services": ["CloudKit", "CloudDocuments"],
+        "com.apple.security.application-groups": [identity["REPOPRESS_APP_GROUP_IDENTIFIER"]],
+    }
+    if environment == "Development":
+        signed_allowlist["com.apple.security.get-task-allow"] = True
+    if signature_rights.keys() != signed_allowlist.keys():
+        difference = sorted(signature_rights.keys() ^ signed_allowlist.keys())
+        raise ValueError(f"signed app entitlement key mismatch: {difference}")
+    for key, value in signed_allowlist.items():
+        if type(signature_rights[key]) is not type(value) or signature_rights[key] != value:
+            raise ValueError(f"signed app entitlement value mismatch: {key}")
     forbidden_entitlements = [
         "com.apple.security.cs.allow-unsigned-executable-memory",
         "com.apple.security.cs.disable-library-validation",

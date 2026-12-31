@@ -256,6 +256,7 @@ extension WorkspaceBackupService {
     var missingSourcePaths = Set<String>()
     var unresolvedAttachmentCount = 0
     for attachment in allAttachments(in: originalSnapshot) {
+      try Task.checkCancellation()
       guard
         let sourcePath = attachment.sourceFilePath?.trimmingCharacters(in: .whitespacesAndNewlines),
         !sourcePath.isEmpty
@@ -267,27 +268,28 @@ extension WorkspaceBackupService {
         throw WorkspaceBackupError.invalidAttachmentReference(sourcePath)
       }
       let sourceURL = URL(fileURLWithPath: sourcePath).standardizedFileURL
-      let values: URLResourceValues
+      if missingSourcePaths.contains(sourceURL.path) {
+        unresolvedAttachmentCount += 1
+        continue
+      }
+      guard sourceURLsByPath[sourceURL.path] == nil else { continue }
       do {
-        values = try sourceURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        let values = try sourceURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        if values.isRegularFile == true, values.isSymbolicLink != true,
+          fileManager.isReadableFile(atPath: sourceURL.path)
+        {
+          sourceURLsByPath[sourceURL.path] = sourceURL
+          continue
+        }
       } catch {
-        if allowsMissingSources {
-          missingSourcePaths.insert(sourceURL.path)
-          unresolvedAttachmentCount += 1
-          continue
-        }
-        throw WorkspaceBackupError.attachmentSourceUnavailable(
-          sourcePath + "\n" + error.localizedDescription)
+        // Collect every unavailable local source before reporting the failure.
       }
-      guard values.isRegularFile == true, values.isSymbolicLink != true else {
-        if allowsMissingSources {
-          missingSourcePaths.insert(sourceURL.path)
-          unresolvedAttachmentCount += 1
-          continue
-        }
-        throw WorkspaceBackupError.attachmentSourceUnavailable(sourcePath)
-      }
-      sourceURLsByPath[sourceURL.path] = sourceURL
+      missingSourcePaths.insert(sourceURL.path)
+      unresolvedAttachmentCount += 1
+    }
+    if !allowsMissingSources && !missingSourcePaths.isEmpty {
+      throw WorkspaceBackupError.attachmentSourceUnavailable(
+        missingAttachmentSummary(in: originalSnapshot, paths: missingSourcePaths))
     }
 
     var references: [PreparedAttachmentReference] = []
@@ -331,6 +333,37 @@ extension WorkspaceBackupService {
       references: references,
       unresolvedAttachmentCount: unresolvedAttachmentCount
     )
+  }
+
+  private func missingAttachmentSummary(in snapshot: WorkbenchSnapshot, paths: Set<String>)
+    -> String
+  {
+    var details = [String]()
+    var seen = Set<String>()
+    let drafts =
+      snapshot.drafts + snapshot.recycledDrafts.map(\.draft)
+      + snapshot.draftVersions.map(\.draft)
+    for draft in drafts {
+      for attachment in draft.attachments {
+        guard let path = attachment.sourceFilePath?.trimmedForPublishing, !path.isEmpty else {
+          continue
+        }
+        let source = URL(fileURLWithPath: path).standardizedFileURL.path
+        guard paths.contains(source), seen.insert(draft.id.uuidString + source).inserted else {
+          continue
+        }
+        let title = draft.title.trimmedForPublishing.nilIfEmpty ?? CoreL10n.text("未命名文章")
+        let displayPath =
+          draft.isPrivate && snapshot.privacySettings.masksPrivateContent
+          ? CoreL10n.text("内容已遮挡") : source
+        details.append("\(title.prefix(120)) — \(displayPath)")
+        if details.count > 12 { break }
+      }
+      if details.count > 12 { break }
+    }
+    if details.count > 12 { details[12] = "…" }
+    let summary = CoreL10n.format("%d 个本地文件不可用，原备份已保留。请恢复文件后重试。", paths.count)
+    return ([summary] + details).joined(separator: "\n")
   }
 
   func sanitizedDraft(

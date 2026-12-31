@@ -42,6 +42,7 @@ struct DataRootLocationActions: View {
           format: String(localized: "将保存当前工作区并退出应用，下次打开时使用 %@。两个文件夹的内容都不会被复制或合并。"),
           url.path
         ))
+      Text("自动备份与笔记同步使用目标工作区的设置。首次使用请重新确认备份位置和 iCloud 开关。")
     }
   }
 

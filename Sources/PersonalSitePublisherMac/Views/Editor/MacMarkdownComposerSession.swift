@@ -343,11 +343,6 @@ extension MacMarkdownComposerView {
     }
   }
 
-  func persistEditorSession(for draftID: UUID) {
-    guard editorSessionSaveCoordinator.draftID == draftID, draft.id == draftID else { return }
-    editorSessionPersistenceAction(for: draftID)()
-  }
-
   private func editorSessionPersistenceAction(for draftID: UUID) -> () -> Void {
     let recoveryOwnerID = frontMatterRecoveryOwnerID
     MarkdownFrontMatterRecoveryWindowRegistry.shared.register(

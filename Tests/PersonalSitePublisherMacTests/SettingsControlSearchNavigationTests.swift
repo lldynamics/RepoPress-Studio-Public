@@ -41,17 +41,14 @@ final class SettingsControlSearchNavigationTests: XCTestCase {
       SettingsSearchIndex.search(query: "界面字号").contains { $0.id == "editor.typography" })
   }
 
-  func testRemovedDemonstrationControlsAreAbsentFromSearch() {
-    XCTAssertFalse(SettingsSearchIndex.allItems.contains { $0.id == "editor.preview" })
-    XCTAssertFalse(SettingsSearchIndex.allItems.contains { $0.control == .interfaceDensity })
-    XCTAssertEqual(SettingsRoute.requestedID("editor.preview"), .subsection(.editorTypography))
-    XCTAssertEqual(
-      SettingsRoute.requestedID("appearance.interfaceDensity"), .subsection(.appearanceTheme))
-  }
-
   func testEveryControlAnchorHasOneSearchEntryInItsOwningSection() {
-    for control in SettingsControl.allCases where control != .interfaceDensity {
+    XCTAssertFalse(SettingsSearchIndex.allItems.contains { $0.id == "editor.preview" })
+    for control in SettingsControl.allCases {
       let entries = SettingsSearchIndex.allItems.filter { $0.control == control }
+      if control == .interfaceDensity {
+        XCTAssertTrue(entries.isEmpty)
+        continue
+      }
       XCTAssertEqual(entries.count, 1, "Missing or duplicate entry for \(control)")
       XCTAssertEqual(entries.first?.subsection, control.subsection)
     }

@@ -463,7 +463,8 @@ extension WritingDraftColumn {
       )
     return WritingDraftRow(
       presentation: presentation,
-      detail: store.privateContentDisplay(for: draft).isMasked ? nil : draft
+      detail: store.privateContentDisplay(for: draft).isMasked ? nil : draft,
+      isCurrent: selectedDraftIDs.contains(draft.id)
     )
     .tag(draft.id)
     .listRowInsets(listRowInsets)

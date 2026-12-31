@@ -240,6 +240,8 @@ final class BrowserWorkbenchServer {
       bundle = .module
     }
     let scripts = [
+      "workbench-pairing", "workbench-offline", "workbench-input",
+      "workbench-session", "workbench-events", "workbench-blocks", "workbench-versions",
       "workbench-core", "workbench-ui", "workbench-transport", "workbench-recovery",
       "workbench-assets", "workbench-notebook", "workbench-studio", "workbench-tools",
       "workbench-editor", "workbench-flow", "workbench-publish", "workbench-search", "workbench",

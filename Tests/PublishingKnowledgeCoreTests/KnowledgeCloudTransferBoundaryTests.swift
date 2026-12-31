@@ -4,6 +4,46 @@ import XCTest
 @testable import PublishingKnowledgeCore
 
 final class KnowledgeCloudTransferBoundaryTests: XCTestCase {
+  func testOptInsAndSnapshotHistoryAreBoundToBothWorkspaceIdentityAndLocation() {
+    let name = "CloudTransferBoundaryTests.\(UUID().uuidString)"
+    let defaults = KnowledgeNoteSnapshotPreferences(suiteName: name)
+    defer { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+    let sync = "knowledgeNoteICloudSyncEnabled"
+    let backup = "knowledgeNoteICloudAutoBackupEnabled"
+    let url = "knowledgeNoteICloudSnapshotLastURL"
+    let lastAttempt = "knowledgeNoteICloudSnapshotLastAttemptAt"
+    defaults.set(true, forKey: sync)
+    defaults.set(true, forKey: backup)
+    let id = UUID()
+    let a = URL(fileURLWithPath: "/synthetic/A")
+    let first = defaults.scoped(to: a, workspaceID: id)
+    XCTAssertTrue(first.needsCloudPreferenceReview)
+    XCTAssertFalse(first.bool(forKey: sync))
+    XCTAssertFalse(first.bool(forKey: backup))
+    first.set(true, forKey: sync)
+    first.set(false, forKey: backup)
+    first.set("/synthetic/private", forKey: url)
+    first.set(42.0, forKey: lastAttempt)
+    let reopened = defaults.scoped(to: a, workspaceID: id)
+    XCTAssertFalse(reopened.needsCloudPreferenceReview)
+    XCTAssertTrue(reopened.bool(forKey: sync))
+    XCTAssertFalse(reopened.bool(forKey: backup))
+    XCTAssertEqual(reopened.string(forKey: url), "/synthetic/private")
+    XCTAssertEqual(reopened.double(forKey: lastAttempt), 42)
+    XCTAssertTrue(defaults.bool(forKey: backup))
+    for other in [
+      defaults.scoped(to: a, workspaceID: UUID()),
+      defaults.scoped(to: URL(fileURLWithPath: "/synthetic/B"), workspaceID: id),
+      defaults.scoped(to: a, workspaceID: nil),
+    ] {
+      XCTAssertFalse(other.bool(forKey: sync))
+      XCTAssertFalse(other.bool(forKey: backup))
+      XCTAssertNil(other.string(forKey: url))
+      XCTAssertEqual(other.double(forKey: lastAttempt), 0)
+      XCTAssertTrue(other.needsCloudPreferenceReview)
+    }
+  }
+
   func testManualSnapshotDeniesBeforeProviderAccess() throws {
     let service = KnowledgeLibraryService(
       rootURL: URL(fileURLWithPath: "/unused-synthetic"), allowsCloudTransfers: false)

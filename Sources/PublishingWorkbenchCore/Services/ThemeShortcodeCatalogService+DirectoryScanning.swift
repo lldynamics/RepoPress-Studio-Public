@@ -11,9 +11,11 @@ extension ThemeShortcodeCatalogService {
     remainingBytes: inout Int,
     diagnostics: inout [ThemeShortcodeCatalogDiagnostic]
   ) -> [Candidate] {
+    let components = source == .teraComponent
+    let kind = components ? "component" : "shortcode"
     guard isSafeRelativePath(relativeDirectory) else {
       diagnostics.append(
-        .init(code: .unsafePath, message: "An unsafe shortcode directory was rejected."))
+        .init(code: .unsafePath, message: "An unsafe \(kind) directory was rejected."))
       return []
     }
     let directoryURL = rootURL.appendingPathComponent(relativeDirectory, isDirectory: true)
@@ -22,7 +24,7 @@ extension ThemeShortcodeCatalogService {
       diagnostics.append(
         .init(
           code: .unsafePath,
-          message: "A shortcode directory is a symlink or escapes the repository.",
+          message: "A \(kind) directory is a symlink or escapes the repository.",
           repositoryPath: relativeDirectory))
       return []
     }
@@ -37,23 +39,24 @@ extension ThemeShortcodeCatalogService {
     else {
       diagnostics.append(
         .init(
-          code: .unreadableDirectory, message: "A shortcode directory cannot be read.",
+          code: .unreadableDirectory, message: "A \(kind) directory cannot be read.",
           repositoryPath: relativeDirectory))
       return []
     }
 
+    let resourceKeys = Set(keys)
     var result: [Candidate] = []
     var fileCount = 0
     while let url = enumerator.nextObject() as? URL {
       guard let relativePath = repositoryPath(of: url, below: rootURL) else {
         diagnostics.append(
-          .init(code: .unsafePath, message: "A shortcode entry escaped the repository root."))
+          .init(code: .unsafePath, message: "A \(kind) entry escaped the repository root."))
         continue
       }
-      guard let values = try? url.resourceValues(forKeys: Set(keys)) else {
+      guard let values = try? url.resourceValues(forKeys: resourceKeys) else {
         diagnostics.append(
           .init(
-            code: .unreadableFile, message: "A shortcode entry cannot be inspected.",
+            code: .unreadableFile, message: "A \(kind) entry cannot be inspected.",
             repositoryPath: relativePath))
         continue
       }
@@ -61,7 +64,7 @@ extension ThemeShortcodeCatalogService {
         enumerator.skipDescendants()
         diagnostics.append(
           .init(
-            code: .unsafePath, message: "A symbolic link was excluded from the shortcode scan.",
+            code: .unsafePath, message: "A symbolic link was excluded from the \(kind) scan.",
             repositoryPath: relativePath))
         continue
       }
@@ -71,13 +74,17 @@ extension ThemeShortcodeCatalogService {
         }
         continue
       }
-      guard values.isRegularFile == true, isTemplateFile(url, siteKind: siteKind) else { continue }
+      guard values.isRegularFile == true else { continue }
+      guard
+        components
+          ? url.pathExtension.lowercased() == "html" : isTemplateFile(url, siteKind: siteKind)
+      else { continue }
       fileCount += 1
       guard fileCount <= Self.maximumFilesPerDirectory else {
         diagnostics.append(
           .init(
             code: .scanLimitReached,
-            message: "The shortcode directory contains too many template files.",
+            message: "The \(kind) directory contains too many template files.",
             repositoryPath: relativeDirectory))
         break
       }
@@ -86,120 +93,34 @@ extension ThemeShortcodeCatalogService {
         let contents = readBoundedFile(url, remainingBytes: &byteBudget, diagnostics: &diagnostics)
       else { continue }
       remainingBytes = byteBudget ?? 0
-      guard
-        let definition = definition(
-          for: url,
-          contents: contents,
-          siteKind: siteKind,
-          source: source,
-          relativeDirectory: relativeDirectory,
-          repositoryPath: relativePath
-        )
-      else { continue }
-      result.append(Candidate(definition: definition, priority: priority))
-    }
-    return result
-  }
-
-  func scanZolaComponents(
-    rootURL: URL,
-    relativeDirectory: String,
-    priority: Int,
-    remainingBytes: inout Int,
-    diagnostics: inout [ThemeShortcodeCatalogDiagnostic]
-  ) -> [Candidate] {
-    guard isSafeRelativePath(relativeDirectory) else {
-      diagnostics.append(
-        .init(code: .unsafePath, message: "An unsafe component directory was rejected."))
-      return []
-    }
-    let directoryURL = rootURL.appendingPathComponent(relativeDirectory, isDirectory: true)
-    guard fileManager.fileExists(atPath: directoryURL.path) else { return [] }
-    guard isSafeDirectory(directoryURL, below: rootURL) else {
-      diagnostics.append(
-        .init(
-          code: .unsafePath,
-          message: "A component directory is a symlink or escapes the repository.",
-          repositoryPath: relativeDirectory))
-      return []
-    }
-
-    let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
-    guard
-      let enumerator = fileManager.enumerator(
-        at: directoryURL,
-        includingPropertiesForKeys: keys,
-        options: [.skipsHiddenFiles, .skipsPackageDescendants]
-      )
-    else {
-      diagnostics.append(
-        .init(
-          code: .unreadableDirectory, message: "A component directory cannot be read.",
-          repositoryPath: relativeDirectory))
-      return []
-    }
-
-    var result: [Candidate] = []
-    var fileCount = 0
-    while let url = enumerator.nextObject() as? URL {
-      guard let repositoryPath = repositoryPath(of: url, below: rootURL) else {
-        diagnostics.append(
-          .init(code: .unsafePath, message: "A component entry escaped the repository root."))
-        continue
-      }
-      guard let values = try? url.resourceValues(forKeys: Set(keys)) else {
-        diagnostics.append(
-          .init(
-            code: .unreadableFile, message: "A component entry cannot be inspected.",
-            repositoryPath: repositoryPath))
-        continue
-      }
-      if values.isSymbolicLink == true || isSymbolicLink(url) {
-        enumerator.skipDescendants()
-        diagnostics.append(
-          .init(
-            code: .unsafePath, message: "A symbolic link was excluded from the component scan.",
-            repositoryPath: repositoryPath))
-        continue
-      }
-      if values.isDirectory == true {
-        if depth(of: url, below: directoryURL) > Self.maximumDirectoryDepth {
-          enumerator.skipDescendants()
-        }
-        continue
-      }
-      guard values.isRegularFile == true, url.pathExtension.lowercased() == "html" else { continue }
-      fileCount += 1
-      guard fileCount <= Self.maximumFilesPerDirectory else {
-        diagnostics.append(
-          .init(
-            code: .scanLimitReached,
-            message: "The component directory contains too many template files.",
-            repositoryPath: relativeDirectory))
-        break
-      }
-      var byteBudget: Int? = remainingBytes
-      guard
-        let contents = readBoundedFile(url, remainingBytes: &byteBudget, diagnostics: &diagnostics)
-      else { continue }
-      remainingBytes = byteBudget ?? 0
-      for component in teraComponents(in: contents) {
-        result.append(
-          Candidate(
-            definition: ThemeShortcodeDefinition(
-              name: component.name,
-              parameters: component.parameters,
-              insertionTemplate: teraComponentSnippet(
+      if components {
+        for component in teraComponents(in: contents) {
+          result.append(
+            Candidate(
+              definition: ThemeShortcodeDefinition(
                 name: component.name,
                 parameters: component.parameters,
-                inner: component.supportsInnerContent
+                insertionTemplate: teraComponentSnippet(
+                  name: component.name,
+                  parameters: component.parameters,
+                  inner: component.supportsInnerContent
+                ),
+                supportsInnerContent: component.supportsInnerContent,
+                source: .teraComponent,
+                repositoryPath: relativePath
               ),
-              supportsInnerContent: component.supportsInnerContent,
-              source: .teraComponent,
-              repositoryPath: repositoryPath
-            ),
-            priority: priority
-          ))
+              priority: priority
+            ))
+        }
+      } else if let definition = definition(
+        for: url,
+        contents: contents,
+        siteKind: siteKind,
+        source: source,
+        relativeDirectory: relativeDirectory,
+        repositoryPath: relativePath
+      ) {
+        result.append(Candidate(definition: definition, priority: priority))
       }
     }
     return result

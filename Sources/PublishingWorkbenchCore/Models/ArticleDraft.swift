@@ -49,7 +49,7 @@ public struct ArticleDraft: Identifiable, Codable, Hashable, Sendable {
   public var coverAttachmentID: UUID?
   public var bodyMarkdown: String {
     didSet {
-      if bodyMarkdown != oldValue {
+      if !DraftMarkdownSnapshot.sameSource(bodyMarkdown, oldValue) {
         wordCountNeedsRefreshStorage = true
       }
     }
@@ -295,7 +295,7 @@ public struct ArticleDraft: Identifiable, Codable, Hashable, Sendable {
   /// Applies an asynchronously derived count only when it still describes the current body.
   @discardableResult
   public mutating func storeWordCount(_ count: Int, for bodyMarkdown: String) -> Bool {
-    guard self.bodyMarkdown == bodyMarkdown else { return false }
+    guard DraftMarkdownSnapshot.sameSource(self.bodyMarkdown, bodyMarkdown) else { return false }
     wordCountStorage = max(0, count)
     wordCountNeedsRefreshStorage = false
     return true

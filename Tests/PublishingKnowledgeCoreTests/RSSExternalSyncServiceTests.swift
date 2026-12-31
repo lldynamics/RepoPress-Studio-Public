@@ -63,12 +63,16 @@ final class RSSExternalSyncServiceTests: XCTestCase {
       }
       if request.httpMethod == "GET" && path == "/v1/entries" {
         let json = """
-          {"entries":[{"id":1001,"title":"Swift 6","url":"https://swift.org/blog/swift-6/","status":"read","starred":true}]}
+          {"entries":[{"id":1001,"title":"Swift 6","url":"https://swift.org/blog/swift-6/","status":"read","starred":true},{"id":1002,"title":"bad","url":"javascript:void(0)","status":"read","starred":false}]}
           """
         return (Data(json.utf8), try Self.httpResponse(url: request.url, status: 200))
       }
       if request.httpMethod == "PUT" && path == "/v1/entries" {
         return (Data("{}".utf8), try Self.httpResponse(url: request.url, status: 204))
+      }
+      if request.httpMethod == "GET" && path == "/v1/entries/1001" {
+        let state = #"{"id":1001,"starred":true}"#
+        return (Data(state.utf8), try Self.httpResponse(url: request.url, status: 200))
       }
       if request.httpMethod == "PUT" && path == "/v1/entries/1001/bookmark" {
         return (Data("{}".utf8), try Self.httpResponse(url: request.url, status: 204))
@@ -93,13 +97,18 @@ final class RSSExternalSyncServiceTests: XCTestCase {
       configuration: config, token: "mf-secret-token", remoteEntryIDs: ["1001"], isRead: true)
     try await service.pushStarredState(
       configuration: config, token: "mf-secret-token", remoteEntryID: "1001", isStarred: true)
+    try await service.pushStarredState(
+      configuration: config, token: "mf-secret-token", remoteEntryID: "1001", isStarred: false)
 
     let methods = await recorder.recordedRequests.map {
       "\($0.httpMethod ?? "") \($0.url?.path ?? "")"
     }
     XCTAssertEqual(
       methods,
-      ["GET /v1/feeds", "GET /v1/entries", "PUT /v1/entries", "PUT /v1/entries/1001/bookmark"]
+      [
+        "GET /v1/feeds", "GET /v1/entries", "PUT /v1/entries", "GET /v1/entries/1001",
+        "GET /v1/entries/1001", "PUT /v1/entries/1001/bookmark",
+      ]
     )
   }
 

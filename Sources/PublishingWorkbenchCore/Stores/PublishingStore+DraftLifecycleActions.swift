@@ -15,26 +15,35 @@ extension PublishingStore {
 
   @discardableResult
   public func createManualVersion(for draftID: UUID, store: WorkbenchStore) -> Bool {
+    guard store.acceptsDraftEditorWrites else { return false }
     store.flushDraftBodyEditorBuffer(for: draftID)
     guard let draft = drafts.first(where: { $0.id == draftID }) else { return false }
-    let previousCount = draftVersions.count
-    draftVersions = draftLifecycleService.recordingVersion(
+    let attempt = draftLifecycleService.recordingAttempt(
       of: draft,
       reason: .manual,
       in: draftVersions
     )
-    guard draftVersions.count != previousCount else {
+    guard let id = attempt.attemptedID else {
       store.setPublishActionMessage(
         CoreL10n.text("当前内容与最新版本相同，无需重复保存。"),
         status: .warning
       )
       return false
     }
+    guard attempt.versions.contains(where: { $0.id == id }) else {
+      store.setPublishActionMessage(
+        CoreL10n.text("版本历史中有较晚的时间记录，未能保留新版本。请检查系统时间。"), status: .warning)
+      return false
+    }
+    guard store.commitVersionHistory(attempt.versions) else {
+      store.setPublishActionMessage(
+        CoreL10n.text("版本保存失败。历史记录未变，请检查保存状态后重试。"), status: .failure)
+      return false
+    }
     store.setPublishActionMessage(
       CoreL10n.text("已保存手动版本快照。"),
       status: .success
     )
-    store.save()
     return true
   }
 
@@ -44,24 +53,16 @@ extension PublishingStore {
     store: WorkbenchStore,
     persisting: Bool = true
   ) -> Int {
-    store.flushDraftBodyEditorBuffers()
+    for id in draftIDs { store.flushDraftBodyEditorBuffer(for: id) }
     let candidates = drafts.filter { draftIDs.contains($0.id) }
-    var recordedCount = 0
-    for draft in candidates {
-      let previousCount = draftVersions.count
-      draftVersions = draftLifecycleService.recordingVersion(
-        of: draft,
-        reason: .beforeBatchProcessing,
-        in: draftVersions
-      )
-      if draftVersions.count > previousCount {
-        recordedCount += 1
-      }
+    let batch = draftLifecycleService.recordingBatch(of: candidates, in: draftVersions)
+    guard batch.insertedCount > 0 else { return 0 }
+    if persisting {
+      guard store.commitVersionHistory(batch.versions) else { return 0 }
+    } else {
+      draftVersions = batch.versions
     }
-    if recordedCount > 0, persisting {
-      store.save()
-    }
-    return recordedCount
+    return batch.insertedCount
   }
 
   @discardableResult
@@ -415,11 +416,16 @@ extension PublishingStore {
   }
 
   func recordAutomaticVersionIfNeeded(for draft: ArticleDraft) {
-    draftVersions = draftLifecycleService.recordingVersion(
-      of: draft,
-      reason: .automatic,
-      in: draftVersions
-    )
+    recordAutomaticVersionsIfNeeded(for: [draft])
+  }
+
+  func recordAutomaticVersionsIfNeeded(for replaced: [ArticleDraft]) {
+    guard !replaced.isEmpty else { return }
+    var versions = draftVersions
+    for draft in replaced {
+      versions = draftLifecycleService.recordingVersion(of: draft, reason: .automatic, in: versions)
+    }
+    draftVersions = versions
   }
 
   func moveDraftToRecycleBin(_ draft: ArticleDraft, store: WorkbenchStore) {

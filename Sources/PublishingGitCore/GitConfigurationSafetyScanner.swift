@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import PublishingCoreSupport
 
@@ -14,7 +15,13 @@ enum GitConfigurationSafetyScanner {
     var visitedDirectoryCount = 0
 
     for metadataURL in metadataDirectoryURLs {
-      let modulesURL = metadataURL.appendingPathComponent("modules", isDirectory: true)
+      let physicalRoot = metadataURL.withUnsafeFileSystemRepresentation { path -> URL? in
+        guard let path, let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return URL(fileURLWithPath: String(cString: resolved))
+      }
+      let modulesURL = (physicalRoot ?? metadataURL).appendingPathComponent(
+        "modules", isDirectory: true)
       guard fileManager.fileExists(atPath: modulesURL.path) || isSymbolicLink(modulesURL) else {
         continue
       }
@@ -27,34 +34,39 @@ enum GitConfigurationSafetyScanner {
         guard visitedDirectoryCount <= maximumSubmoduleDirectories else {
           return ([], "Git 子模块目录数量超过安全检查上限")
         }
-        let entries: [URL]
-        do {
-          entries = try fileManager.contentsOfDirectory(
-            at: current,
-            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
-            options: []
-          )
-        } catch {
+        let fd = Darwin.open(current.path, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW_ANY)
+        guard fd >= 0, let stream = Darwin.fdopendir(fd) else {
+          if fd >= 0 { Darwin.close(fd) }
           return ([], "无法安全读取 Git 子模块配置目录：\(current.lastPathComponent)")
         }
-        for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-          if isSymbolicLink(entry) {
-            let name = entry.lastPathComponent
-            if name == "config" || name == "config.worktree" || name == "modules" {
-              return ([], "Git 子模块配置是符号链接：\(name)")
+        defer { Darwin.closedir(stream) }
+        while true {
+          errno = 0
+          guard let entry = Darwin.readdir(stream) else {
+            if errno != 0 { return ([], "无法安全读取 Git 子模块配置目录") }
+            break
+          }
+          let name = withUnsafeBytes(of: entry.pointee.d_name) {
+            String(bytes: $0.prefix(Int(entry.pointee.d_namlen)), encoding: .utf8)
+          }
+          guard let name, !name.isEmpty else { return ([], "Git 子模块文件名无效") }
+          if name == "." || name == ".." { continue }
+          var info = stat()
+          guard Darwin.fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
+            return ([], "无法安全读取 Git 子模块配置目录：\(name)")
+          }
+          switch info.st_mode & S_IFMT {
+          case S_IFLNK: return ([], "Git 子模块配置是符号链接：\(name)")
+          case S_IFDIR:
+            guard pending.count + visitedDirectoryCount < maximumSubmoduleDirectories else {
+              return ([], "Git 子模块目录数量超过安全检查上限")
             }
-            continue
-          }
-          var isDirectory: ObjCBool = false
-          guard fileManager.fileExists(atPath: entry.path, isDirectory: &isDirectory) else {
-            continue
-          }
-          if isDirectory.boolValue {
-            pending.append(entry)
-          } else if entry.lastPathComponent == "config"
-            || entry.lastPathComponent == "config.worktree"
-          {
-            result.append(entry)
+            pending.append(current.appendingPathComponent(name, isDirectory: true))
+          default:
+            if name == "config" || name == "config.worktree" {
+              guard info.st_mode & S_IFMT == S_IFREG else { return ([], "Git 子模块配置无效") }
+              result.append(current.appendingPathComponent(name))
+            }
           }
         }
       }

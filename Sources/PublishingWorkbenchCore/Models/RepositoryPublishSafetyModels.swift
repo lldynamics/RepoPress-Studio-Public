@@ -12,6 +12,7 @@ public enum RepositoryPublishSafetyDiagnosticCode: String, Hashable, Sendable {
   case massDelete = "RP_MASS_DELETE"
   case massContentRewrite = "RP_MASS_CONTENT_REWRITE"
   case draftSourcePublication = "RP_DRAFT_SOURCE_PUBLICATION"
+  case imagePrivacyMetadata = "RP_IMAGE_PRIVACY_METADATA"
   case publishGuardChanged = "RP_PUBLISH_GUARD_CHANGED"
 }
 

@@ -17,7 +17,7 @@ struct WorkspaceTaskMetadataSection: View {
   @State private var slugDraftID: UUID
   @State private var isSummaryAIUnavailablePresented = false
   @State private var isArticleInfoUnavailablePresented = false
-  @State private var isOwnershipExpanded = false
+  @State private var isWritingResourcesExpanded = false
   @FocusState private var isSlugFocused: Bool
   @Environment(\.openSettings) private var openSettings
   @Environment(\.settingsWorkspaceCommandAction) private var settingsWorkspaceCommandAction
@@ -67,59 +67,38 @@ struct WorkspaceTaskMetadataSection: View {
         .id(PublishMetadataFieldAnchor.id(for: "summary"))
         .id(PublishMetadataFieldAnchor.id(for: "title"))
       if !store.privateContentDisplay(for: draft).isMasked {
-        ArticleCoverPicker(draft: $draft) {
-          store.scheduleImageWorkbenchCachesRefresh(for: draft, force: true)
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+          ArticleCoverPicker(draft: $draft) {
+            store.scheduleImageWorkbenchCachesRefresh(for: draft, force: true)
+          }
+          ArticleShareCoverButton(draft: $draft, store: store)
         }
+        .id(draft.id)
       }
 
       Divider()
-      metadataField("发布时间") {
-        DatePicker("发布时间", selection: $draft.date, displayedComponents: [.date, .hourAndMinute])
-          .labelsHidden()
-          .accessibilityLabel("文章发布时间")
-          .accessibilityValue(draft.date.formatted(date: .abbreviated, time: .shortened))
+      if remoteSyncState.hasSyncProblem {
+        InspectorStatRow(
+          title: "远端同步",
+          value: remoteSyncState.localizedDisplayName,
+          systemImage: remoteSyncState.systemImage
+        )
       }
-      .id(PublishMetadataFieldAnchor.id(for: "date"))
-      if !draft.isGeneralDraft, draft.repositoryPath?.nilIfEmpty == nil {
-        addDraftToProjectButton
-      }
-      if SlugService.isFallbackSlug(draft.slug) {
-        timestampSlugNotice
-      }
-      InspectorDisclosureSection("高级", isExpanded: advancedExpansionBinding) {
+      InspectorDisclosureSection(
+        String(localized: "发布与高级设置"), isExpanded: advancedExpansionBinding
+      ) {
         if isAdvancedExpanded {
           advancedFields
         }
       }
       .accessibilityIdentifier("article-metadata-advanced")
       if !store.privateContentDisplay(for: draft).isMasked {
-        EditorialPlanningSection(draft: $draft, store: store).id(draft.id)
-        if ArticleLinkRecommendation.supports(draft, in: store.activeProfile) {
-          Button("选择写作范例与提炼风格") {
-            SettingsNavigation.present(
-              destination: .ai(.writingStyle),
-              workspaceAction: settingsWorkspaceCommandAction
-            ) { openSettings() }
-          }.buttonStyle(.link)
+        InspectorDisclosureSection(
+          String(localized: "写作与关联"), isExpanded: $isWritingResourcesExpanded
+        ) {
+          if isWritingResourcesExpanded { writingResources.id(draft.id) }
         }
-      }
-      LocalArticleRecommendationSection(draft: draft, store: store)
-        .id(draft.id)
-      ArticleBacklinksSection(draft: draft, store: store)
-      if remoteSyncState.hasSyncProblem || draft.translationLink != nil {
-        InspectorDisclosureSection("状态与归属", isExpanded: $isOwnershipExpanded) {
-          if remoteSyncState.hasSyncProblem {
-            InspectorStatRow(
-              title: "远端同步",
-              value: remoteSyncState.localizedDisplayName,
-              systemImage: remoteSyncState.systemImage
-            )
-          }
-
-          if let link = draft.translationLink {
-            TranslationRelationshipSection(draft: $draft, store: store, link: link)
-          }
-        }
+        .accessibilityIdentifier("article-metadata-writing-resources")
       }
     }
     .background {
@@ -128,6 +107,7 @@ struct WorkspaceTaskMetadataSection: View {
     }
     .onChange(of: draft.id) { _, _ in
       articleInfoAssist.cancel()
+      isWritingResourcesExpanded = false
       slugText = draft.slug
       slugDraftID = draft.id
     }
@@ -138,6 +118,22 @@ struct WorkspaceTaskMetadataSection: View {
       // Folding the group must commit a focused Slug before its field is removed.
       commitSlugEdit()
       articleInfoAssist.cancel()
+    }
+  }
+
+  private var writingResources: some View {
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.content) {
+      EditorialPlanningSection(draft: $draft, store: store)
+      if ArticleLinkRecommendation.supports(draft, in: store.activeProfile) {
+        Button("选择写作范例与提炼风格") {
+          SettingsNavigation.present(
+            destination: .ai(.writingStyle),
+            workspaceAction: settingsWorkspaceCommandAction
+          ) { openSettings() }
+        }.buttonStyle(.link)
+      }
+      LocalArticleRecommendationSection(draft: draft, store: store)
+      ArticleBacklinksSection(draft: draft, store: store)
     }
   }
 
@@ -158,6 +154,16 @@ struct WorkspaceTaskMetadataSection: View {
 
   private var advancedFields: some View {
     VStack(alignment: .leading, spacing: WorkbenchSpacing.content) {
+      metadataField("发布时间") {
+        DatePicker("发布时间", selection: $draft.date, displayedComponents: [.date, .hourAndMinute])
+          .labelsHidden()
+          .accessibilityLabel("文章发布时间")
+          .accessibilityValue(draft.date.formatted(date: .abbreviated, time: .shortened))
+      }
+      .id(PublishMetadataFieldAnchor.id(for: "date"))
+      if !draft.isGeneralDraft, draft.repositoryPath?.nilIfEmpty == nil {
+        addDraftToProjectButton
+      }
       if !draft.isGeneralDraft {
         metadataField("可见性") {
           Picker("可见性", selection: $draft.visibility) {
@@ -207,6 +213,9 @@ struct WorkspaceTaskMetadataSection: View {
         }
       }
       .id(PublishMetadataFieldAnchor.id(for: "slug"))
+      if SlugService.isFallbackSlug(draft.slug) {
+        timestampSlugNotice
+      }
       metadataField("作者") {
         TextField("多位作者用逗号分隔", text: authorsBinding)
           .textFieldStyle(.roundedBorder)
@@ -227,6 +236,11 @@ struct WorkspaceTaskMetadataSection: View {
       }
 
       TranslationCreationSection(draft: draft, store: store)
+      if let link = draft.translationLink {
+        InspectorSection("状态与归属") {
+          TranslationRelationshipSection(draft: $draft, store: store, link: link)
+        }
+      }
       ArticlePublishReminderSection(reminderAt: $draft.publishReminderAt, draftID: $draft.id)
     }
   }

@@ -19,6 +19,20 @@ extension WorkbenchAIFeatureFacade {
       conversationID: activeChatConversationID(for: currentDraft.id))
   }
 
+  public func chatQuickSetupTarget(for scope: AIChatConnectionTestScope) -> AIChatQuickSetupTarget?
+  {
+    store.aiStore.chatQuickSetupTarget(for: scope)
+  }
+
+  public func setUpChatConnection(
+    target: AIChatQuickSetupTarget, config: AIProviderConfig, apiKey: String,
+    allowSharing: Bool, enableRemoteAI: Bool
+  ) async -> AIChatQuickSetupOutcome {
+    await store.aiStore.setUpChatConnection(
+      target: target, config: config, apiKey: apiKey,
+      allowSharing: allowSharing, enableRemoteAI: enableRemoteAI)
+  }
+
   public func testChatConnection(
     scope: AIChatConnectionTestScope,
     connectionProfileID: UUID,

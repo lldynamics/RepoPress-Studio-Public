@@ -136,18 +136,45 @@ public enum KnowledgeCitationMarkdownService {
     "[^\(footnoteKey(for: citation, fallbackIndex: fallbackIndex))]"
   }
 
+  public static func blockquoteAttribution(for citation: KnowledgeCitation) -> String {
+    let title = inlineText(citation.title)
+    let source = destination(citation.sourceURL).map { "[\(title)](\($0))" } ?? title
+    return "\(source)，\(inlineText(citation.locator ?? "资料正文"))"
+  }
+
+  private static func destination(_ url: URL?) -> String? {
+    guard let url, let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
+      let host = url.host, !host.isEmpty,
+      !RSSSubscriptionURLPrivacy.containsUserInfo(url),
+      RSSSubscriptionURLPrivacy.suspectedCredentialQueryParameterNames(in: url).isEmpty
+    else { return nil }
+    return url.absoluteString
+      .replacingOccurrences(of: "(", with: "%28")
+      .replacingOccurrences(of: ")", with: "%29")
+  }
+
+  private static func inlineText(_ text: String) -> String {
+    text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+      .joined(separator: " ")
+      .replacingOccurrences(of: "\\", with: "\\\\")
+      .replacingOccurrences(of: "[", with: "\\[")
+      .replacingOccurrences(of: "]", with: "\\]")
+      .replacingOccurrences(of: "<", with: "&lt;")
+      .replacingOccurrences(of: ">", with: "&gt;")
+  }
+
   public static func footnoteDefinition(
     for citation: KnowledgeCitation,
     fallbackIndex: Int = 1
   ) -> String {
     let key = footnoteKey(for: citation, fallbackIndex: fallbackIndex)
-    let authors = citation.authors.joined(separator: "、")
-    let location = citation.locator?.trimmedForPublishing.nilIfEmpty
+    let authors = citation.authors.map(inlineText).joined(separator: "、")
+    let location = citation.locator?.trimmedForPublishing.nilIfEmpty.map(inlineText)
     let metadata = [authors.nilIfEmpty, location].compactMap { $0 }.joined(separator: "，")
-    let source = citation.sourceURL.map { "[来源](\($0.absoluteString))" }
+    let source = destination(citation.sourceURL).map { "[来源](\($0))" }
     let suffix = [metadata.nilIfEmpty, source].compactMap { $0 }.joined(separator: "；")
     return
-      "[^\(key)]: \(citation.title)\(suffix.isEmpty ? "" : "（\(suffix)）")。\(citation.excerpt.trimmedForPublishing)"
+      "[^\(key)]: \(inlineText(citation.title))\(suffix.isEmpty ? "" : "（\(suffix)）")。\(citation.excerpt.trimmedForPublishing)"
   }
 
   public static func footnoteKey(for citation: KnowledgeCitation, fallbackIndex: Int) -> String {

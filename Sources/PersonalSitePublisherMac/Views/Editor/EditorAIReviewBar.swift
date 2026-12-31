@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import PublishingWorkbenchCore
 import SwiftUI
@@ -29,6 +30,104 @@ struct EditorAIReviewPresentation {
   }
 }
 
+/// A real responder lets Tab and a click enter review without taking focus from the editor
+/// when a suggestion arrives. Only the focused control handles these keys.
+private struct EditorAIReviewKeyboardButton: NSViewRepresentable {
+  let onShortcut: (EditorAIReviewShortcut) -> Void
+
+  func makeNSView(context: Context) -> ReviewButton {
+    let button = ReviewButton()
+    button.title = String(localized: "键盘审阅")
+    button.image = NSImage(systemSymbolName: "keyboard", accessibilityDescription: nil)
+    button.imagePosition = .imageLeading
+    button.bezelStyle = .rounded
+    button.controlSize = .small
+    button.setAccessibilityIdentifier("editor-ai-review-keyboard")
+    button.target = button
+    button.action = #selector(ReviewButton.focusForReview)
+    return button
+  }
+
+  func updateNSView(_ button: ReviewButton, context: Context) {
+    button.isEnabled = context.environment.isEnabled
+    button.onShortcut = onShortcut
+  }
+
+  final class ReviewButton: NSButton {
+    var onShortcut: ((EditorAIReviewShortcut) -> Void)?
+    private var keyMonitor: Any?
+    override var acceptsFirstResponder: Bool { isEnabled }
+
+    @objc func focusForReview() {
+      window?.makeFirstResponder(self)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+      guard super.becomeFirstResponder() else { return false }
+      guard keyMonitor == nil else { return true }
+      // SwiftUI can dispatch the chat Send equivalent before a child receives keyDown.
+      // Intercept only while this button holds focus, before window equivalents run.
+      keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        let consumed = MainActor.assumeIsolated { self?.handle(event) == true }
+        return consumed ? nil : event
+      }
+      bezelColor = .controlAccentColor
+      return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+      guard super.resignFirstResponder() else { return false }
+      stopReviewKeys()
+      return true
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+      if newWindow !== window { stopReviewKeys() }
+      super.viewWillMove(toWindow: newWindow)
+    }
+
+    private func stopReviewKeys() {
+      if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+      keyMonitor = nil
+      bezelColor = nil
+    }
+
+    private func handle(_ event: NSEvent) -> Bool {
+      guard let window, window.isVisible, window.firstResponder === self, event.window === window,
+        NSApp.keyWindow == nil || NSApp.keyWindow === window,
+        window.attachedSheet == nil, isEnabled, !isHiddenOrHasHiddenAncestor,
+        let shortcut = EditorAIReviewShortcut(event: event)
+      else { return false }
+      if !event.isARepeat { onShortcut?(shortcut) }
+      return true
+    }
+  }
+}
+
+enum EditorAIReviewShortcut {
+  case previous, next, accept, reject, apply, exit
+
+  init?(event: NSEvent) {
+    guard event.type == .keyDown, let key = event.charactersIgnoringModifiers?.lowercased() else {
+      return nil
+    }
+    let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+    if flags == .command && key == "\r" {
+      self = .apply
+      return
+    }
+    guard flags.isEmpty else { return nil }
+    switch key {
+    case "k": self = .previous
+    case "j": self = .next
+    case "y": self = .accept
+    case "n": self = .reject
+    case "\u{1B}": self = .exit
+    default: return nil
+    }
+  }
+}
+
 struct EditorAIReviewBar: View {
   let hunk: EditorAIReviewHunkPresentation
   let position: (current: Int, total: Int)
@@ -49,9 +148,17 @@ struct EditorAIReviewBar: View {
         Label("AI 修改审阅 \(position.current)/\(position.total)", systemImage: "text.badge.checkmark")
           .font(.workbenchBody.weight(.semibold))
         Spacer()
+        EditorAIReviewKeyboardButton(onShortcut: performShortcut)
+          .fixedSize()
+          .help("聚焦后使用审阅快捷键，返回正文即可继续输入。")
         Button("退出", action: onExit)
           .accessibilityIdentifier("editor-ai-review-exit")
       }
+      Text("K 上一项 · J 下一项 · Y 选择 · N 跳过 · ⌘↩ 应用所选 · Esc 退出")
+        .font(.workbenchMetadata)
+        .foregroundStyle(.workbenchSecondary)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("editor-ai-review-key-hints")
       Text(hunk.reason)
         .font(.workbenchMetadata)
         .foregroundStyle(.workbenchSecondary)
@@ -104,6 +211,17 @@ struct EditorAIReviewBar: View {
     .accessibilityElement(children: .contain)
     .accessibilityLabel("编辑器内 AI 修改审阅")
     .accessibilityValue(decisionLabel)
+  }
+
+  private func performShortcut(_ shortcut: EditorAIReviewShortcut) {
+    switch shortcut {
+    case .previous: onPrevious()
+    case .next: onNext()
+    case .accept: onAccept()
+    case .reject: onReject()
+    case .apply: onApply()
+    case .exit: onExit()
+    }
   }
 
   private var decisionLabel: String {

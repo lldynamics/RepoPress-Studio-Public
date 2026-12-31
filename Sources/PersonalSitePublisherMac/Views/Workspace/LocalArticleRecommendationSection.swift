@@ -143,75 +143,85 @@ struct EditorialPlanningSection: View {
   @Binding var draft: ArticleDraft
   let store: WorkbenchStore
   @Environment(\.workspaceWindowSession) private var windowSession
-  @State private var expanded = false
   @State private var copied: Bool?
   @State private var permissionMissing = false
 
   var body: some View {
-    InspectorDisclosureSection("系列与复查", isExpanded: $expanded) {
-      if expanded {
-        if ArticleLinkRecommendation.supports(draft, in: store.activeProfile) {
-          TextField(
-            "系列名称",
-            text: Binding(
-              get: { draft.seriesName ?? "" },
-              set: { draft.seriesName = $0.isEmpty ? nil : $0 }
-            )
+    InspectorSection("系列与复查") {
+      let allowsSeriesLinks = ArticleLinkRecommendation.supports(draft, in: store.activeProfile)
+      if allowsSeriesLinks
+        || (draft.isGeneralDraft && !draft.isPrivate && draft.softwareGuideID == nil)
+      {
+        TextField(
+          "系列名称",
+          text: Binding(
+            get: { draft.seriesName ?? "" },
+            set: { value in
+              let name: String? = value.isEmpty ? nil : value
+              guard name != draft.seriesName else { return }
+              var updated = draft
+              updated.seriesName = name
+              updated.seriesPosition = nil
+              draft = updated
+            }
           )
-          .accessibilityLabel("系列名称")
-          .onChange(of: draft.seriesName) { copied = nil }
-          if let name = draft.seriesName,
-            !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-          {
-            let articles = EditorialPlanning.series(
-              for: draft,
-              among: store.drafts.filter {
-                !store.privateContentDisplay(for: $0).isMasked
-              }, profile: store.activeProfile)
-            Stepper(
-              "系列序号 \(draft.seriesPosition ?? 1)",
-              value: Binding(
-                get: { draft.seriesPosition ?? 1 },
-                set: {
-                  draft.seriesPosition = $0
-                  copied = nil
-                }
-              ), in: 1...9999)
-            if let index = articles.firstIndex(where: { $0.id == draft.id }) {
-              if index > 0 { jump(String(localized: "上一篇"), to: articles[index - 1]) }
-              if index + 1 < articles.count {
-                jump(String(localized: "下一篇"), to: articles[index + 1])
+        )
+        .accessibilityLabel("系列名称")
+        .onChange(of: draft.seriesName) { copied = nil }
+        if allowsSeriesLinks, let name = draft.seriesName,
+          !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+          let articles = EditorialPlanning.series(
+            for: draft,
+            among: store.drafts.filter {
+              !store.privateContentDisplay(for: $0).isMasked
+            }, profile: store.activeProfile)
+          Stepper(
+            "系列序号 \(draft.seriesPosition ?? 1)",
+            value: Binding(
+              get: { draft.seriesPosition ?? 1 },
+              set: {
+                draft.seriesPosition = $0
+                copied = nil
               }
-            }
-            let directory = EditorialPlanning.directory(articles, profile: store.activeProfile)
-            Button("复制已发布篇目目录") {
-              NSPasteboard.general.clearContents()
-              copied = NSPasteboard.general.setString(directory, forType: .string)
-            }.disabled(directory.isEmpty)
-            if let copied {
-              if copied { Text("已复制 Markdown 目录") } else { Text("无法复制链接，请重试。") }
+            ), in: 1...9999)
+          if let index = articles.firstIndex(where: { $0.id == draft.id }) {
+            if index > 0 { jump(String(localized: "上一篇"), to: articles[index - 1]) }
+            if index + 1 < articles.count {
+              jump(String(localized: "下一篇"), to: articles[index + 1])
             }
           }
-          Divider()
-        }
-        if let due = draft.reviewDueAt {
-          LabeledContent("下次复查", value: due.formatted(date: .abbreviated, time: .omitted))
-          if due <= Date() { Label("已到复查日期", systemImage: "clock") }
-          Button("完成复查并顺延") { schedule(draft.reviewIntervalDays ?? 30) }
-          Button("取消复查提醒") {
-            draft.reviewDueAt = nil
-            draft.reviewIntervalDays = nil
-            permissionMissing = false
+          let directory = EditorialPlanning.directory(articles, profile: store.activeProfile)
+          Button("复制已发布篇目目录") {
+            NSPasteboard.general.clearContents()
+            copied = NSPasteboard.general.setString(directory, forType: .string)
+          }.disabled(directory.isEmpty)
+          if let copied {
+            if copied { Text("已复制 Markdown 目录") } else { Text("无法复制链接，请重试。") }
           }
         }
-        Menu("设置复查周期") {
-          ForEach([7, 30, 90, 180], id: \.self) { days in
-            Button("\(days) 天后复查") { schedule(days) }
-          }
+        Divider()
+      }
+      if let due = draft.reviewDueAt {
+        DatePicker(
+          "下次复查",
+          selection: Binding(get: { draft.reviewDueAt ?? due }, set: { draft.reviewDueAt = $0 }),
+          displayedComponents: .date)
+        if due <= Date() { Label("已到复查日期", systemImage: "clock") }
+        Button("完成复查并顺延") { schedule(draft.reviewIntervalDays ?? 30) }
+        Button("取消复查提醒") {
+          draft.reviewDueAt = nil
+          draft.reviewIntervalDays = nil
+          permissionMissing = false
         }
-        if permissionMissing {
-          Text("已记录日期，系统通知未开启。").foregroundStyle(.workbenchSecondary)
+      }
+      Menu("设置复查周期") {
+        ForEach([7, 30, 90, 180], id: \.self) { days in
+          Button("\(days) 天后复查") { schedule(days) }
         }
+      }
+      if permissionMissing {
+        Text("已记录日期，系统通知未开启。").foregroundStyle(.workbenchSecondary)
       }
     }
     .controlSize(.small)

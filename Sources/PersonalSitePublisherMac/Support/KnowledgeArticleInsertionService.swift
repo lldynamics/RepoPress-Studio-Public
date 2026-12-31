@@ -503,13 +503,8 @@ enum KnowledgeArticleInsertionService {
         .split(separator: "\n", omittingEmptySubsequences: false)
         .map { "> \($0)" }
         .joined(separator: "\n")
-      let source: String =
-        if let sourceURL = citation.sourceURL, !sourceURL.isFileURL {
-          "[\(citation.title)](\(sourceURL.absoluteString))"
-        } else {
-          citation.title
-        }
-      return "\(quote)\n>\n> — \(source)，\(citation.locator ?? "资料正文")"
+      return
+        "\(quote)\n>\n> — \(KnowledgeCitationMarkdownService.blockquoteAttribution(for: citation))"
     case .footnote:
       return KnowledgeCitationMarkdownService.footnoteReference(for: citation)
     }

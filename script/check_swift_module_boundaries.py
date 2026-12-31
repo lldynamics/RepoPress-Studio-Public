@@ -20,6 +20,10 @@ from pathlib import Path
 from typing import Any
 
 
+sys.dont_write_bytecode = True
+from check_swift_safety import mask_comments_and_strings
+
+
 ROOT = Path(__file__).resolve().parent.parent
 POLICY_VERSION = "swift-module-boundaries-v5"
 SCHEMA_VERSION = "2"
@@ -428,92 +432,11 @@ def _strip_swift_comments(source: str) -> str:
 
 
 def _strip_comments_for_import_scan(source: str) -> str:
-    """Mask comments and string literals without mistaking ``*/*`` for a comment."""
-
-    output: list[str] = []
-    index = 0
-    block_depth = 0
-    in_line_comment = False
-    string_terminator: str | None = None
-    string_escape = "\\"
-    while index < len(source):
-        if string_terminator is not None:
-            if source.startswith(string_escape, index):
-                end = min(len(source), index + len(string_escape) + 1)
-                output.extend("\n" if c == "\n" else " " for c in source[index:end])
-                index = end
-                continue
-            if source.startswith(string_terminator, index):
-                output.extend(" " for _ in string_terminator)
-                index += len(string_terminator)
-                string_terminator = None
-                continue
-            character = source[index]
-            output.append("\n" if character == "\n" else " ")
-            index += 1
-            continue
-        character = source[index]
-        next_character = source[index + 1] if index + 1 < len(source) else ""
-        if in_line_comment:
-            if character == "\n":
-                in_line_comment = False
-                output.append(character)
-            else:
-                output.append(" ")
-            index += 1
-            continue
-        if block_depth:
-            if character == "/" and next_character == "*":
-                block_depth += 1
-                output.extend((" ", " "))
-                index += 2
-                continue
-            if character == "*" and next_character == "/":
-                block_depth -= 1
-                output.extend((" ", " "))
-                index += 2
-                continue
-            output.append("\n" if character == "\n" else " ")
-            index += 1
-            continue
-        if character == "/" and next_character == "/":
-            in_line_comment = True
-            output.extend((" ", " "))
-            index += 2
-            continue
-        if character == "/" and next_character == "*":
-            block_depth = 1
-            output.extend((" ", " "))
-            index += 2
-            continue
-        if character == "#":
-            hash_count = 0
-            while index + hash_count < len(source) and source[index + hash_count] == "#":
-                hash_count += 1
-            if index + hash_count < len(source) and source[index + hash_count] == '"':
-                quotes = '"""' if source.startswith('"""', index + hash_count) else '"'
-                string_terminator = quotes + ("#" * hash_count)
-                string_escape = "\\" + ("#" * hash_count)
-                output.extend(" " for _ in range(hash_count + len(quotes)))
-                index += hash_count + len(quotes)
-                continue
-        if source.startswith('"""', index):
-            string_terminator = '"""'
-            string_escape = "\\"
-            output.extend((" ", " ", " "))
-            index += 3
-            continue
-        if character == '"':
-            string_terminator = '"'
-            string_escape = "\\"
-            output.append(" ")
-            index += 1
-            continue
-        output.append(character)
-        index += 1
-    if block_depth:
-        raise BoundaryError("Swift source contains an unterminated block comment")
-    return "".join(output)
+    """Use the shared Swift lexer for raw regexes and nested interpolation."""
+    try:
+        return mask_comments_and_strings(source, strict=True)
+    except ValueError as error:
+        raise BoundaryError(str(error)) from error
 
 
 def _product_type(value: Any, product_name: str) -> str:

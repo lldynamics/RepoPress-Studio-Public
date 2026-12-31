@@ -177,19 +177,29 @@ public struct RepositoryRemotePublicationEvidenceService: Sendable {
       let sha = supplied.trimmedForPublishing
       try validateSHA(sha)
       try requireCommitObject(sha, root: root)
-      let result = git.run(["merge-base", "--is-ancestor", sha, remoteSHA], rootURL: root)
-      guard !result.didTimeOut, !result.wasOutputTruncated else {
-        throw gitError(result, arguments: ["merge-base", "--is-ancestor", sha, remoteSHA])
-      }
-      if result.terminationStatus == 0 {
-        reachable.insert(sha)
-      } else if result.terminationStatus != 1 {
-        throw gitError(result, arguments: ["merge-base", "--is-ancestor", sha, remoteSHA])
-      }
+      if try isAncestor(sha, of: remoteSHA, root: root) { reachable.insert(sha) }
     }
     return RepositoryRemotePublicationEvidence(
       profile: profile, root: root, branch: branch, headSHA: headSHA,
       remoteSHA: remoteSHA, reachableCommitSHAs: reachable)
+  }
+
+  /// Only queried objects already available locally are considered. A
+  /// missing tip must not trigger a fetch during receipt reconciliation.
+  func verifiesAncestor(_ sha: String, of remoteSHA: String, root: URL) throws -> Bool {
+    try validateSHA(sha)
+    try validateSHA(remoteSHA)
+    try requireCommitObject(sha, root: root)
+    try requireCommitObject(remoteSHA, root: root)
+    return try isAncestor(sha, of: remoteSHA, root: root)
+  }
+
+  private func isAncestor(_ sha: String, of remoteSHA: String, root: URL) throws -> Bool {
+    let arguments = ["merge-base", "--is-ancestor", sha, remoteSHA]
+    let result = git.run(arguments, rootURL: root)
+    guard !result.didTimeOut, !result.wasOutputTruncated, [0, 1].contains(result.terminationStatus)
+    else { throw gitError(result, arguments: arguments) }
+    return result.terminationStatus == 0
   }
 
   public func readUTF8Blob(
@@ -239,17 +249,21 @@ public struct RepositoryRemotePublicationEvidenceService: Sendable {
     guard result.terminationStatus == 0, !result.didTimeOut, !result.wasOutputTruncated else {
       throw gitError(result, arguments: arguments)
     }
-    let rows = result.standardOutput.split(whereSeparator: { $0.isNewline })
-    guard rows.count == 1 else {
+    guard let sha = Self.exactBranchSHA(result.standardOutput, branch: branch) else {
       throw RepositoryRemotePublicationEvidenceError.remoteBranchMissing(branch)
     }
-    let fields = rows[0].split(whereSeparator: { $0 == " " || $0 == "\t" })
-    guard fields.count == 2, fields[1] == "refs/heads/\(branch)" else {
-      throw RepositoryRemotePublicationEvidenceError.remoteBranchMissing(branch)
-    }
-    let sha = String(fields[0])
-    try validateSHA(sha)
     return sha
+  }
+
+  static func exactBranchSHA(_ output: String, branch: String) -> String? {
+    let rows = output.split(whereSeparator: \.isNewline)
+    guard rows.count == 1 else { return nil }
+    let fields = rows[0].split(whereSeparator: { $0 == " " || $0 == "\t" })
+    guard fields.count == 2, fields[1] == "refs/heads/\(branch)",
+      [40, 64].contains(fields[0].utf8.count),
+      fields[0].allSatisfy({ $0.isASCII && $0.isHexDigit })
+    else { return nil }
+    return String(fields[0])
   }
 
   private func output(_ arguments: [String], root: URL) throws -> String {
@@ -264,13 +278,17 @@ public struct RepositoryRemotePublicationEvidenceService: Sendable {
   }
 
   private func requireCommitObject(_ sha: String, root: URL) throws {
-    let arguments = ["cat-file", "-e", "\(sha)^{commit}"]
+    let arguments = ["cat-file", "-t", sha]
     let result = git.run(arguments, rootURL: root)
     guard result.terminationStatus == 0, !result.didTimeOut, !result.wasOutputTruncated else {
-      if result.terminationStatus == 1, !result.didTimeOut, !result.wasOutputTruncated {
+      if [1, 128].contains(result.terminationStatus), !result.didTimeOut, !result.wasOutputTruncated
+      {
         throw RepositoryRemotePublicationEvidenceError.missingObject(sha)
       }
       throw gitError(result, arguments: arguments)
+    }
+    guard result.standardOutput.trimmedForPublishing == "commit" else {
+      throw RepositoryRemotePublicationEvidenceError.invalidSHA(sha)
     }
   }
 

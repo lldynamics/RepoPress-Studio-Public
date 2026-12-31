@@ -1,61 +1,6 @@
 import Foundation
 import PublishingCoreSupport
 
-public enum RSSExternalSyncProtocol: String, CaseIterable, Codable, Identifiable, Sendable {
-  case miniflux
-  case googleReader
-
-  public var id: String { rawValue }
-
-  public var displayName: String {
-    switch self {
-    case .miniflux:
-      return "Miniflux API v1"
-    case .googleReader:
-      return "FreshRSS / Google Reader API"
-    }
-  }
-
-  public var localizedTitle: String { displayName }
-}
-
-public struct RSSExternalSyncConfiguration: Codable, Equatable, Sendable {
-  public static let defaultsKey = "rss.externalSync.configuration.v1"
-
-  public var isEnabled: Bool
-  public var protocolKind: RSSExternalSyncProtocol
-  public var serverURLString: String
-  public var allowsLoopbackHTTP: Bool
-
-  public init(
-    isEnabled: Bool = false,
-    protocolKind: RSSExternalSyncProtocol = .miniflux,
-    serverURLString: String = "",
-    allowsLoopbackHTTP: Bool = false
-  ) {
-    self.isEnabled = isEnabled
-    self.protocolKind = protocolKind
-    self.serverURLString = serverURLString
-    self.allowsLoopbackHTTP = allowsLoopbackHTTP
-  }
-
-  public static func load(defaults: UserDefaults = .standard) -> Self {
-    guard let data = defaults.data(forKey: defaultsKey) else { return Self() }
-    do {
-      return try JSONDecoder().decode(Self.self, from: data)
-    } catch {
-      return Self()
-    }
-  }
-
-  public func save(defaults: UserDefaults = .standard) {
-    do {
-      let data = try JSONEncoder().encode(self)
-      defaults.set(data, forKey: Self.defaultsKey)
-    } catch {}
-  }
-}
-
 public struct RSSExternalSubscription: Equatable, Hashable, Sendable {
   public var remoteFeedID: String
   public var title: String
@@ -271,9 +216,22 @@ public struct RSSExternalSyncService: Sendable {
 
     switch configuration.protocolKind {
     case .miniflux:
-      guard let numericID = Int64(remoteEntryID) else {
+      guard let numericID = Int64(remoteEntryID), numericID > 0 else {
         throw RSSExternalSyncError.invalidPayload
       }
+      // The bookmark route toggles. A retry must read the current state first.
+      let lookup = try makeRequest(
+        baseURL: baseURL, relativePath: "/v1/entries/\(numericID)", method: "GET",
+        token: trimmedToken, protocolKind: .miniflux, allowsLoopback: allowsLoopback)
+      let data = try await execute(lookup, allowsLoopback: allowsLoopback)
+      struct BookmarkState: Decodable {
+        let id: Int64
+        let starred: Bool
+      }
+      let state = try JSONDecoder().decode(BookmarkState.self, from: data)
+      guard state.id == numericID else { throw RSSExternalSyncError.invalidPayload }
+      guard state.starred != isStarred else { return }
+      try Task.checkCancellation()
       let request = try makeRequest(
         baseURL: baseURL,
         relativePath: "/v1/entries/\(numericID)/bookmark",
@@ -390,8 +348,8 @@ public struct RSSExternalSyncService: Sendable {
     }
 
     let subscriptions = feedsResponse.compactMap { feed -> RSSExternalSubscription? in
-      guard let feedURL = URL(string: feed.feedURL) else { return nil }
-      let siteURL = feed.siteURL.flatMap(URL.init(string:))
+      guard let feedURL = Self.articleURL(feed.feedURL) else { return nil }
+      let siteURL = feed.siteURL.flatMap(Self.articleURL)
       return RSSExternalSubscription(
         remoteFeedID: String(feed.id),
         title: feed.title,
@@ -401,7 +359,7 @@ public struct RSSExternalSyncService: Sendable {
       )
     }
     let entries = entriesResponse.entries.compactMap { entry -> RSSExternalEntryState? in
-      guard let url = URL(string: entry.url) else { return nil }
+      guard let url = Self.articleURL(entry.url) else { return nil }
       return RSSExternalEntryState(
         remoteEntryID: String(entry.id),
         articleURL: url,
@@ -453,9 +411,9 @@ public struct RSSExternalSyncService: Sendable {
     }
 
     let subscriptions = subsDTO.subscriptions.compactMap { sub -> RSSExternalSubscription? in
-      let rawURL = sub.url ?? sub.id.replacingOccurrences(of: "feed/", with: "")
-      guard let feedURL = URL(string: rawURL) else { return nil }
-      let siteURL = sub.htmlUrl.flatMap(URL.init(string:))
+      let rawURL = sub.url ?? (sub.id.hasPrefix("feed/") ? String(sub.id.dropFirst(5)) : sub.id)
+      guard let feedURL = Self.articleURL(rawURL) else { return nil }
+      let siteURL = sub.htmlUrl.flatMap(Self.articleURL)
       return RSSExternalSubscription(
         remoteFeedID: sub.id,
         title: sub.title,
@@ -466,7 +424,7 @@ public struct RSSExternalSyncService: Sendable {
     }
     let entries = streamDTO.items.compactMap { item -> RSSExternalEntryState? in
       let linkText = item.canonical?.first?.href ?? item.alternate?.first?.href
-      guard let linkText, let articleURL = URL(string: linkText) else { return nil }
+      guard let linkText, let articleURL = Self.articleURL(linkText) else { return nil }
       let categories = item.categories ?? []
       let isRead = categories.contains { $0.hasSuffix("/state/com.google/read") }
       let isStarred = categories.contains { $0.hasSuffix("/state/com.google/starred") }
@@ -547,6 +505,13 @@ public struct RSSExternalSyncService: Sendable {
       throw RSSExternalSyncError.httpFailure(http.statusCode)
     }
     return data
+  }
+
+  private static func articleURL(_ value: String) -> URL? {
+    guard let url = URL(string: value), RSSNetworkURLPolicy.isSyntacticallyAllowed(url) else {
+      return nil
+    }
+    return url
   }
 
   private static func canonicalURLKey(_ url: URL) -> String {

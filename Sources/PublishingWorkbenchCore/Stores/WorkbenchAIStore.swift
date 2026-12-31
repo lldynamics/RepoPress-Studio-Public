@@ -45,6 +45,28 @@ struct AIChatConversationIdentity: Equatable, Sendable {
   let conversationID: UUID
 }
 
+/// One live assistant row per operation. The inspector observes the identity
+/// of this object, and only the matching bubble observes its message.
+@MainActor
+public final class AIChatStreamingReply: ObservableObject {
+  let operationID: UUID
+  public let conversationID: UUID
+  public let messageID: UUID
+  @Published public private(set) var message: AIPublishingChatMessage
+
+  init(operationID: UUID, conversationID: UUID, message: AIPublishingChatMessage) {
+    self.operationID = operationID
+    self.conversationID = conversationID
+    self.messageID = message.id
+    self.message = message
+  }
+
+  func update(_ message: AIPublishingChatMessage) {
+    guard message.role == .assistant, message.id == messageID else { return }
+    self.message = message
+  }
+}
+
 @MainActor
 public final class WorkbenchAIStore: ObservableObject {
   private let context: WorkbenchAIContext
@@ -87,6 +109,21 @@ public final class WorkbenchAIStore: ObservableObject {
   @Published public internal(set) var aiGeneralChatManualRetryState:
     AIGeneralChatManualRetryState? = nil
   @Published var generalChatRetryPreview: AIGeneralChatRetryPreview?
+  @Published private(set) var streamingReply: AIChatStreamingReply?
+
+  func beginStreamingReply(
+    operationID: UUID, conversationID: UUID, message: AIPublishingChatMessage
+  ) -> AIChatStreamingReply {
+    let reply = AIChatStreamingReply(
+      operationID: operationID, conversationID: conversationID, message: message
+    )
+    streamingReply = reply
+    return reply
+  }
+
+  func finishStreamingReply(_ reply: AIChatStreamingReply) {
+    if streamingReply === reply { streamingReply = nil }
+  }
 
   /// Draft-scoped transient suggestions are kept in the workbench store so
   /// an in-flight request for one article cannot replace the suggestion panel

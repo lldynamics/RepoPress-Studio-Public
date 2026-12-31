@@ -166,7 +166,8 @@ final class WorkbenchRecordDatabase {
       try execute("COMMIT")
       return changed
     } catch {
-      try? execute("ROLLBACK")
+      let rollbackStatement = "ROLLBACK"
+      try? execute(rollbackStatement)
       throw error
     }
   }

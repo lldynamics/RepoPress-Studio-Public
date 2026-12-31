@@ -15,6 +15,8 @@ final class EditorAndRSSSettingsTests: XCTestCase {
       MarkdownEditorComfortPreferences.paragraphFocusEnabledKey,
       MarkdownEditorComfortPreferences.warmPaperBackgroundEnabledKey,
       MarkdownEditorComfortPreferences.automaticPairingEnabledKey,
+      MarkdownEditorComfortPreferences.bodyFontStyleKey,
+      MarkdownEditorComfortPreferences.liveBlockPreviewsEnabledKey,
     ]
 
     XCTAssertEqual(Set(keys).count, keys.count)
@@ -103,6 +105,40 @@ final class EditorAndRSSSettingsTests: XCTestCase {
 
 @MainActor
 extension EditorAndRSSSettingsTests {
+  func testComfortPopoverUsesSharedEditorPreferences() async throws {
+    let suite = "HostedComfortPopover-\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    typealias Preferences = MarkdownEditorComfortPreferences
+    defaults.set(18.0, forKey: Preferences.fontSizeKey)
+    defaults.set(6.0, forKey: Preferences.lineSpacingKey)
+    defaults.set(880.0, forKey: Preferences.bodyWidthKey)
+    var openedSettings = false
+    let ui = EditorAccessibilityFixture(
+      MarkdownEditorComfortPopover { openedSettings = true }
+        .defaultAppStorage(defaults), width: 360, height: 460)
+    defer { ui.tearDown() }
+    try await ui.wait { ui.element(identifier: "editor-comfort-font-style") != nil }
+    for (name, initial) in [("font-size", 18), ("line-spacing", 6), ("body-width", 880)] {
+      let slider = try XCTUnwrap(ui.element(identifier: "editor-comfort-" + name, role: .slider))
+      XCTAssertEqual((slider.accessibilityValue() as? NSNumber)?.intValue, initial)
+    }
+    for (name, key) in [
+      ("warm-paper", Preferences.warmPaperBackgroundEnabledKey),
+      ("paragraph-focus", Preferences.paragraphFocusEnabledKey),
+      ("live-block-previews", Preferences.liveBlockPreviewsEnabledKey),
+    ] {
+      XCTAssertFalse(defaults.bool(forKey: key))
+      try ui.press(identifier: "editor-comfort-" + name)
+      try await ui.wait { defaults.bool(forKey: key) }
+      try ui.press(identifier: "editor-comfort-" + name)
+      try await ui.wait { !defaults.bool(forKey: key) }
+    }
+    XCTAssertFalse(openedSettings)
+    try ui.press(identifier: "editor-comfort-more")
+    XCTAssertTrue(openedSettings)
+  }
+
   func testMountedLiveBlockPreferenceChangesOnlyIsolatedDefaults() async throws {
     let suite = "HostedEditorPreferences-\(UUID().uuidString)"
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

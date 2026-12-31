@@ -57,6 +57,8 @@ extension GitCommandRunner {
     // Keep normal user authentication (SSH agent, credential manager and HOME),
     // but never let inherited selectors redirect the repository/config we inspect.
     let selectors: Set<String> = [
+      "GIT_EXTERNAL_DIFF", "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR", "GIT_ATTR_SOURCE",
+      "GIT_PROXY_COMMAND", "GIT_ASKPASS", "SSH_ASKPASS",
       "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
       "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
       "GIT_SHALLOW_FILE", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
@@ -64,7 +66,7 @@ extension GitCommandRunner {
       "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
     ]
     return inherited.filter { key, _ in
-      !selectors.contains(key)
+      !selectors.contains(key) && !key.hasPrefix("LD_") && !key.hasPrefix("DYLD_")
         && !key.hasPrefix("GIT_CONFIG_KEY_") && !key.hasPrefix("GIT_CONFIG_VALUE_")
     }
   }

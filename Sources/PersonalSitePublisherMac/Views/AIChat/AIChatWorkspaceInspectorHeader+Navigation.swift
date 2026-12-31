@@ -13,9 +13,14 @@ extension AIChatContextInspectorView {
   }
 
   var selectedGeneralConnectionProfile: AIConnectionProfile? {
-    guard let connectionProfileID = displayedGeneralConversation?.connectionProfileID else {
-      return nil
+    guard let conversation = displayedGeneralConversation else {
+      guard ai.activeGeneralChatConversationID == nil,
+        surfaceState.selectedConversationID == nil
+          || surfaceState.selectedConversationID == inspectorTransientConversationID
+      else { return nil }
+      return ai.activeChatConnectionProfile
     }
+    guard let connectionProfileID = conversation.connectionProfileID else { return nil }
     return ai.chatConnectionProfiles.first { $0.id == connectionProfileID }
   }
 

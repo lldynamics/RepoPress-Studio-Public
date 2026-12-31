@@ -186,7 +186,7 @@ done
 grep -Fq 'cmp -s "$notice_source" "$notice_bundle"' \
   "$ROOT_DIR/script/build_and_run.sh" \
   || fail "build_and_run.sh does not verify copied third-party notices"
-grep -Fq 'APP_BUNDLE_NAME="${PERSONAL_SITE_PUBLISHER_BUNDLE_NAME:-$APP_DISPLAY_NAME}"' \
+grep -Fq 'APP_BUNDLE_NAME="${PERSONAL_SITE_PUBLISHER_BUNDLE_NAME-$APP_DISPLAY_NAME}"' \
   "$ROOT_DIR/script/build_and_run.sh" \
   || fail "build_and_run.sh does not derive the bundle path from the display name"
 if grep -Fq 'PersonalSitePublisherMac.app' "$ROOT_DIR/script/build_and_run.sh"; then

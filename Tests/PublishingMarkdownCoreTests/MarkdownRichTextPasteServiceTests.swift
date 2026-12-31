@@ -5,6 +5,17 @@ import XCTest
 final class MarkdownRichTextPasteServiceTests: XCTestCase {
   private let service = MarkdownRichTextPasteService()
 
+  func testPasteBudgetsAndOrderedListRange() throws {
+    XCTAssertNil(service.conversion(fromHTML: "<!DOCTYPE html><p>content</p>"))
+    XCTAssertNil(service.conversion(fromHTML: String(repeating: "x", count: 2_097_153)))
+    let deep =
+      String(repeating: "<div>", count: 72) + "text" + String(repeating: "</div>", count: 72)
+    XCTAssertNil(service.conversion(fromHTML: deep))
+    let ordered = "<ol start=\"\(Int.max)\"><li>one</li><li>two</li></ol>"
+    let converted = try XCTUnwrap(service.conversion(fromHTML: ordered))
+    XCTAssertEqual(converted.markdown, "1. one\n2. two")
+  }
+
   func testConvertsHeadingsFormattingListsLinksAndRemovesTrackingParameters() throws {
     let html = """
       <main style="font-family: Comic Sans">

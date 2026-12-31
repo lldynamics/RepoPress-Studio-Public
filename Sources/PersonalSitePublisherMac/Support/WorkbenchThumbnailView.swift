@@ -80,6 +80,12 @@ enum WorkbenchImageIOThumbnailDecoder {
 
 struct WorkbenchDecodedImage: @unchecked Sendable {
   let value: CGImage
+  fileprivate(set) var wasCached = false
+
+  // The feed icon decoder passes this single-argument initializer to Optional.map.
+  init(value: CGImage) {
+    self.value = value
+  }
 }
 
 /// Both thumbnail caches keep their own cost accounting. These links let
@@ -262,7 +268,9 @@ actor WorkbenchThumbnailCache {
     guard !Task.isCancelled else { return nil }
     if let entry = values[key] {
       cacheOrder.touch(key)
-      return entry.value
+      var hit = entry.value
+      hit.wasCached = true
+      return hit
     }
     // Replacement invalidates every size of the old file. Release these
     // before decoding so a failed or oversized replacement also drops them.
@@ -460,8 +468,8 @@ struct WorkbenchThumbnailView: View {
   var cornerRadius: CGFloat = 8
   var contentMode: ContentMode = .fill
 
-  @State private var thumbnailImage: NSImage?
-  @State private var isLoading = true
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var loaded: (request: WorkbenchThumbnailRequest, image: NSImage?)?
 
   private var thumbnailRequest: WorkbenchThumbnailRequest {
     WorkbenchThumbnailRequest(
@@ -472,47 +480,46 @@ struct WorkbenchThumbnailView: View {
   }
 
   var body: some View {
+    let request = thumbnailRequest
+    // A reused list row must never flash the previous article's cover, even
+    // in the render pass before SwiftUI starts the replacement request.
     ZStack {
-      if let thumbnailImage {
-        Image(nsImage: thumbnailImage)
+      if loaded?.request == request, let image = loaded?.image {
+        Image(nsImage: image)
           .resizable()
           .aspectRatio(contentMode: contentMode)
+          .transition(
+            .asymmetric(
+              insertion: WorkbenchMotion.statusTransition(reduceMotion: reduceMotion),
+              removal: .identity))
       } else {
         ZStack {
-          Rectangle()
-            .fill(.ultraThinMaterial)
-          if isLoading {
-            ProgressView()
-              .controlSize(.small)
+          Rectangle().fill(.ultraThinMaterial)
+          if loaded?.request != request && !reduceMotion {
+            ProgressView().controlSize(.small)
           } else {
             Image(systemName: "photo")
               .font(.system(size: WorkbenchIconSize.section))
               .foregroundStyle(.workbenchSecondary)
           }
         }
+        .transition(.identity)
       }
     }
     .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-    .task(id: thumbnailRequest) {
-      await loadThumbnail(for: thumbnailRequest)
+    .task(id: request) {
+      await loadThumbnail(for: request)
     }
   }
 
   @MainActor
   private func loadThumbnail(for request: WorkbenchThumbnailRequest) async {
-    thumbnailImage = nil
-    isLoading = true
-
     if let decodedImage = await imageIOThumbnail(for: request) {
       guard !Task.isCancelled else { return }
-      thumbnailImage = NSImage(
+      let image = NSImage(
         cgImage: decodedImage.value,
-        size: NSSize(
-          width: decodedImage.value.width,
-          height: decodedImage.value.height
-        )
-      )
-      isLoading = false
+        size: NSSize(width: decodedImage.value.width, height: decodedImage.value.height))
+      install(image, for: request, wasCached: decodedImage.wasCached)
       return
     }
 
@@ -534,9 +541,18 @@ struct WorkbenchThumbnailView: View {
       QLThumbnailGenerator.shared.cancel(quickLookRequest.value)
     }
 
+    install(image, for: request, wasCached: false)
+  }
+
+  @MainActor
+  private func install(_ image: NSImage?, for request: WorkbenchThumbnailRequest, wasCached: Bool) {
     guard !Task.isCancelled else { return }
-    thumbnailImage = image
-    isLoading = false
+    let immediate = wasCached || image == nil || loaded?.request == request
+    withTransaction(
+      WorkbenchMotion.imageTransaction(wasCached: immediate, reduceMotion: reduceMotion)
+    ) {
+      loaded = (request, image)
+    }
   }
 
   private func imageIOThumbnail(

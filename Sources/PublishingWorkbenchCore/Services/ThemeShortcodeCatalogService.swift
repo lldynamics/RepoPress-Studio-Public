@@ -213,9 +213,10 @@ public struct ThemeShortcodeCatalogService: Sendable {
       }
       if siteKind == .zola && !usesLegacyZolaShortcodes {
         candidates.append(
-          contentsOf: scanZolaComponents(
+          contentsOf: scanDirectory(
             rootURL: root,
             relativeDirectory: "themes/\(themeSelection.name)/templates",
+            siteKind: .zola, source: .teraComponent,
             priority: 30,
             remainingBytes: &remainingBytes,
             diagnostics: &diagnostics
@@ -240,9 +241,10 @@ public struct ThemeShortcodeCatalogService: Sendable {
     }
     if siteKind == .zola && !usesLegacyZolaShortcodes {
       candidates.append(
-        contentsOf: scanZolaComponents(
+        contentsOf: scanDirectory(
           rootURL: root,
           relativeDirectory: "templates",
+          siteKind: .zola, source: .teraComponent,
           priority: 130,
           remainingBytes: &remainingBytes,
           diagnostics: &diagnostics

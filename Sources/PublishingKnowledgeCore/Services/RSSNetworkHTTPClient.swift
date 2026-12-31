@@ -428,7 +428,8 @@ package enum RSSNetworkHTTPClient {
       }
       guard redirectCount < Self.maximumRedirectCount,
         let location = received.header("location"),
-        let destination = URL(string: location, relativeTo: endpoint.url)?.absoluteURL
+        let destination = URL(string: location, relativeTo: endpoint.url)?.absoluteURL,
+        endpoint.url.scheme?.lowercased() != "https" || destination.scheme?.lowercased() == "https"
       else {
         throw RSSReaderError.network(CoreL10n.text("网页重定向地址无法安全验证。"))
       }

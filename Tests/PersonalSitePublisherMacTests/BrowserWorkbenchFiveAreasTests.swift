@@ -95,12 +95,78 @@ extension BrowserWorkbenchDraftsTests {
     let original = try await session.handle(
       path: "/api/library/open", payload: ["id": note.id.uuidString])
     XCTAssertEqual(original["body"] as? String, "newer Mac revision")
-    try await act("edit('next local edit'); q('#close-session').click()")
+    // WKWebView declines JavaScript confirmations without a UIDelegate. Accept
+    // only this explicit sign-out warning and verify that the app presented it.
+    try await act(
+      """
+      window.confirm = message => {
+        window.confirmedLogout = message.includes('退出配对') && message.includes('未同步修改');
+        return window.confirmedLogout;
+      };
+      edit('next local edit'); q('#close-session').click()
+      """)
     try await wait("q('dialog[open]')?.getAttribute('aria-label') === '笔记修改尚未保存'")
     try await act("button('放弃修改', q('dialog[open]')).click()")
     try await wait(
-      "q('#area-recovery').hidden && Object.keys(sessionStorage).every(key => !key.startsWith('repopress.area-recovery.')) && document.body.dataset.area === 'writing'"
+      "window.confirmedLogout === true && q('#area-recovery').hidden && Object.keys(sessionStorage).every(key => !key.startsWith('repopress.area-recovery.')) && document.body.dataset.area === 'writing'"
     )
+  }
+
+  func testSharedPreviewFiltersKeepWritingFeaturesAndLazyMathIsolated() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try projectFixture(at: root, project: root)
+    let session = store.makeBrowserWorkbenchSession()
+    let server = BrowserWorkbenchServer()
+    try await server.start(remoteOrigin: nil) { try await session.handle(path: $0, payload: $1) }
+    defer { server.stop() }
+    let configuration = WKWebViewConfiguration()
+    configuration.websiteDataStore = .nonPersistent()
+    let page = WKWebView(
+      frame: CGRect(x: 0, y: 0, width: 1200, height: 800), configuration: configuration)
+    defer { page.stopLoading() }
+    page.load(URLRequest(url: try server.localPairingURL()))
+    try await page.waitForWorkbench("!!document.querySelector('#drafts button')")
+    let checks = try await page.evaluateJavaScript(
+      #"""
+      (() => {
+        const markup = '<section><p data-source-line="7" style="color:red" class="safe">Paragraph</p>' +
+          '<script type="text/plain">ignored</script><iframe></iframe>' +
+          '<details open><summary>More</summary></details>' +
+          '<ol start="4"><li id="fn-1"><input type="checkbox" checked disabled>Done</li></ol>' +
+          '<input type="checkbox"><math title="example"><mi>x</mi></math>' +
+          '<code class="language-mermaid">graph LR</code></section>';
+        const basic = RepoPressCore.fallbackSafePreview(markup);
+        const writing = RepoPressWriting.safePreview(markup, null, null, true, false);
+        const diagram = RepoPressWriting.safePreview(markup);
+        const frame = diagram.querySelector('iframe');
+        const filtered = fragment => !fragment.querySelector('script,iframe,[style]') &&
+          !fragment.textContent.includes('ignored') && fragment.querySelector('p.safe') !== null;
+        const checks = [
+          filtered(basic), filtered(writing),
+          !basic.querySelector('section,[data-source-line],input,[open],[start],[id],[title]'),
+          basic.querySelector('math mi')?.textContent === 'x',
+          writing.querySelector('section p')?.dataset.sourceLine === '7',
+          writing.querySelector('details')?.open, writing.querySelector('ol')?.start === 4,
+          writing.querySelectorAll('input').length === 1,
+          !!writing.querySelector('li#fn-1 input:checked:disabled'),
+          writing.querySelector('math')?.getAttribute('title') === 'example',
+          frame?.getAttribute('sandbox') === 'allow-scripts',
+          frame?.getAttribute('src') === '/diagram.html#graph%20LR',
+          !diagram.querySelector('[data-source-line]'), typeof window.katex === 'undefined'
+        ];
+        window.previewMathFixture = document.createElement('div');
+        for (const formula of ['$x$', '$y$']) {
+          previewMathFixture.append(RepoPressWriting.safePreview('<p>' + formula + '</p>'));
+        }
+        return checks;
+      })()
+      """#)
+    XCTAssertEqual(checks as? [Bool], Array(repeating: true, count: 14))
+    try await page.waitForWorkbench("previewMathFixture.querySelectorAll('math').length === 2")
+    let text = try await page.evaluateJavaScript(
+      "[...previewMathFixture.querySelectorAll('mi')].map(item => item.textContent)")
+    XCTAssertEqual(text as? [String], ["x", "y"])
   }
 
   func testWritingPreviewOutlineAndBlockFormatsUseUnsubmittedText() async throws {
@@ -230,6 +296,62 @@ extension BrowserWorkbenchDraftsTests {
     XCTAssertEqual(store.draft(for: draftID)?.bodyMarkdown, "Original")
     try await act("q('#close-preview').click()")
     try await wait("q('#preview-panel').hidden && document.activeElement === body")
+  }
+
+  func testTablePasteKeepsRawInputWhenPairedConversionArrivesAfterTyping() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    addTeardownBlock {
+      if FileManager.default.fileExists(atPath: root.path) {
+        try FileManager.default.removeItem(at: root)
+      }
+    }
+    let store = try projectFixture(at: root, project: root)
+    let session = store.makeBrowserWorkbenchSession()
+    let server = BrowserWorkbenchServer()
+    try await server.start(remoteOrigin: nil) { try await session.handle(path: $0, payload: $1) }
+    defer { server.stop() }
+    let configuration = WKWebViewConfiguration()
+    configuration.websiteDataStore = .nonPersistent()
+    let page = WKWebView(
+      frame: CGRect(x: 0, y: 0, width: 1280, height: 840), configuration: configuration)
+    page.load(URLRequest(url: try server.localPairingURL()))
+    try await page.waitForWorkbench("!!document.querySelector('#drafts button')")
+    _ = try await page.evaluateJavaScript("document.querySelector('#drafts button').click()")
+    try await page.waitForWorkbench("document.getElementById('body').value === 'Original'")
+    let immediate = try await page.evaluateJavaScript(
+      #"""
+      const field = document.getElementById('body'), payload = 'A\tB\nC\tD';
+      document.getElementById('autosave-mac').checked = false;
+      const originalFetch = window.fetch.bind(window);
+      window.fetch = async (...args) => {
+        const response = await originalFetch(...args);
+        if (!String(args[0]).endsWith('/editor/table-paste')) return response;
+        window.pasteResponse = await response.clone().json();
+        await new Promise(resolve => { window.finishPaste = resolve; });
+        const parsed = response.json.bind(response);
+        response.json = async () => {
+          const result = await parsed();
+          setTimeout(() => { window.pasteFinished = true; }, 0);
+          return result;
+        };
+        return response;
+      };
+      field.focus();
+      field.setSelectionRange(3, 5);
+      const event = new Event('paste', { bubbles:true, cancelable:true });
+      Object.defineProperty(event, 'clipboardData', {value:{ getData:() => payload }});
+      field.dispatchEvent(event);
+      const inserted = event.defaultPrevented && field.value === 'Ori' + payload + 'nal';
+      field.setRangeText('!', field.selectionStart, field.selectionEnd, 'end');
+      field.dispatchEvent(new InputEvent('input', {inputType:'insertText',data:'!'}));
+      inserted
+      """#)
+    XCTAssertEqual(immediate as? Bool, true)
+    try await page.waitForWorkbench("!!window.finishPaste && window.pasteResponse.converted")
+    _ = try await page.evaluateJavaScript("window.finishPaste(); true")
+    try await page.waitForWorkbench("window.pasteFinished === true")
+    let retained = try await page.evaluateJavaScript("field.value === 'Ori' + payload + '!nal'")
+    XCTAssertEqual(retained as? Bool, true)
   }
 
   func testHEICSelectionPasteAndDropInsertJPEGAtTheCaret() async throws {
@@ -542,6 +664,9 @@ extension BrowserWorkbenchDraftsTests {
     for name in ["writing", "library", "reading", "images", "site"] {
       try await visibleState("visible('#" + name + "-nav')")
     }
+    try await visibleState(
+      "visible('#studio-home') && visible('#back-to-list') && !visible('#editor')")
+    try await act("q('#back-to-list').click()")
     try await visibleState(
       "visible('#search') && !q('#compact-article-filters').open && !q('#compact-list-tools').open")
     try await act(

@@ -9,12 +9,6 @@ struct PersonalSitePublisherMacApp: App {
   @NSApplicationDelegateAdaptor(PersonalSitePublisherMacAppDelegate.self) private var appDelegate
   @StateObject private var launchCoordinator: WorkbenchLaunchCoordinator
   @StateObject private var appUpdateController = AppUpdateController()
-  @AppStorage(WorkbenchAccentPalette.storageKey)
-  private var accentPaletteRawValue = WorkbenchAccentPalette.emerald.rawValue
-  @AppStorage(WorkbenchAppearanceMode.storageKey)
-  private var appearanceModeRawValue = WorkbenchAppearanceMode.system.rawValue
-  @AppStorage(RSSReaderUserPreferences.menuBarPeekEnabledKey)
-  private var menuBarPeekEnabled = RSSReaderUserPreferences.defaultMenuBarPeekEnabled
 
   init() {
     // A background Git writer must report EPIPE rather than terminate the app.
@@ -36,29 +30,34 @@ struct PersonalSitePublisherMacApp: App {
     appDelegate.launchCoordinator = coordinator
   }
 
-  init(launchCoordinator: WorkbenchLaunchCoordinator) {
-    _launchCoordinator = StateObject(wrappedValue: launchCoordinator)
-    appDelegate.launchCoordinator = launchCoordinator
+  var body: some Scene {
+    WorkbenchApplicationScenes(
+      appDelegate: appDelegate, launchCoordinator: launchCoordinator,
+      appUpdateController: appUpdateController)
   }
-  @ViewBuilder
+}
+
+/// The app owns both models. Scenes borrow them and can be composed before any window opens.
+struct WorkbenchApplicationScenes: Scene {
+  let appDelegate: PersonalSitePublisherMacAppDelegate
+  @ObservedObject var launchCoordinator: WorkbenchLaunchCoordinator
+  let appUpdateController: AppUpdateController
+  @AppStorage(WorkbenchAccentPalette.storageKey)
+  private var accentPaletteRawValue = WorkbenchAccentPalette.emerald.rawValue
+  @AppStorage(WorkbenchAppearanceMode.storageKey)
+  private var appearanceModeRawValue = WorkbenchAppearanceMode.system.rawValue
+  @AppStorage(RSSReaderUserPreferences.menuBarPeekEnabledKey)
+  private var menuBarPeekEnabled = RSSReaderUserPreferences.defaultMenuBarPeekEnabled
+
   private var mainWorkbenchRoot: some View {
-    #if DEBUG || SCREENSHOT_CAPTURE_BUILD
-      if let dynamicTypeSize = ScreenshotCaptureWindowBridge.dynamicTypeSizeOverride {
-        workbenchLaunchRoot
-          .environment(\.dynamicTypeSize, dynamicTypeSize)
-      } else {
-        workbenchLaunchRoot
-      }
-    #else
-      workbenchLaunchRoot
-    #endif
-  }
-  private var workbenchLaunchRoot: some View {
-    WorkbenchLaunchRootView(
-      coordinator: launchCoordinator,
-      onReady: installReadyWorkbenchStore
-    )
-    .environmentObject(launchCoordinator)
+    WorkbenchLaunchRootView(coordinator: launchCoordinator, onReady: installReadyWorkbenchStore)
+      .environmentObject(launchCoordinator)
+      #if DEBUG || SCREENSHOT_CAPTURE_BUILD
+        .transformEnvironment(\.dynamicTypeSize) {
+          [requested = ScreenshotCaptureWindowBridge.dynamicTypeSizeOverride] size in
+          size = requested ?? size
+        }
+      #endif
   }
 
   private func installReadyWorkbenchStore(_ store: WorkbenchStore) {
@@ -67,6 +66,7 @@ struct PersonalSitePublisherMacApp: App {
       ExternalKnowledgeImportCoordinator.shared.install(store: store)
     }
   }
+
   var body: some Scene {
     WindowGroup(AppBuildIdentity.current.applicationTitle, id: "main-workbench") {
       BrowserWorkbenchNativeWindowHost(delegate: appDelegate) { mainWorkbenchRoot }

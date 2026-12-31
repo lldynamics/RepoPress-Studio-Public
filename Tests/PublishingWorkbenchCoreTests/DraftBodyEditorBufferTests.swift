@@ -182,6 +182,49 @@ final class DraftBodyEditorBufferTests: XCTestCase {
     XCTAssertEqual(sorted.map(\.id), [newer.id, older.id])
   }
 
+  func testEmptyDraftsStartWithAValidCountWithoutRacingTheFirstExplicitSave() async throws {
+    let fixture = TestWorkbenchFixture()
+    let store = fixture.store
+    let articleID = store.createDraftWithoutChangingSelection()
+    let localID = store.createDraftWithoutChangingSelection(localOnly: true)
+    XCTAssertNil(store.draftWordCountBackfillTask)
+    XCTAssertTrue(store.draftWordCountRefreshTasks.isEmpty)
+    for draft in store.drafts {
+      XCTAssertTrue(draft.bodyMarkdown.isEmpty)
+      XCTAssertEqual(draft.wordCount, 0)
+      XCTAssertFalse(draft.wordCountNeedsRefresh)
+    }
+    var copy = try XCTUnwrap(store.draft(for: localID))
+    copy.bodyMarkdown = "First edit"
+    XCTAssertTrue(copy.wordCountNeedsRefresh)
+
+    let body = "第一章\n🍎正文"
+    let revision = store.draftBodyEditorBuffer(for: articleID).revision
+    _ = store.stageDraftBody(body, for: articleID, baseRevision: revision)
+    let saved = await store.saveDraft(draftID: articleID)
+    XCTAssertTrue(saved)
+    let snapshot = try store.persistenceStore.persistence.loadPrimarySnapshot()
+    let persisted = try XCTUnwrap(snapshot.drafts.first { $0.id == articleID })
+    XCTAssertEqual(persisted.bodyMarkdown, body)
+    XCTAssertEqual(persisted.wordCount, 5)
+    XCTAssertFalse(persisted.wordCountNeedsRefresh)
+    XCTAssertNil(store.draftWordCountRefreshTasks[articleID])
+  }
+
+  func testBodySaveReusesActivityCountWithoutASecondScan() throws {
+    let store = try TestWorkbenchFactory.makeStore()
+    let draft = try XCTUnwrap(store.selectedDraft)
+    let text = String(repeating: "汉", count: 25_001) + " Swift"
+    let revision = store.draftBodyEditorBuffer(for: draft.id).revision
+    XCTAssertTrue(
+      try XCTUnwrap(store.stageDraftBody(text, for: draft.id, baseRevision: revision)).wasAccepted)
+    store.flushDraftBodyEditorBuffer(for: draft.id)
+    let saved = try XCTUnwrap(store.draft(for: draft.id))
+    XCTAssertEqual(saved.wordCount, 25_002)
+    XCTAssertFalse(saved.wordCountNeedsRefresh)
+    XCTAssertNil(store.draftWordCountRefreshTasks[draft.id])
+  }
+
   func testFlushedBodyRefreshesPersistedWordCountAsynchronously() async throws {
     let store = try TestWorkbenchFactory.makeStore()
     let draft = try XCTUnwrap(store.selectedDraft)

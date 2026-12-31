@@ -33,6 +33,21 @@ public struct AIChatRequestTokenBudget: Sendable {
     self.tokenizer = tokenizer ?? LocalBPETokenizer(model: model)
   }
 
+  /// Endpoint-aware bounds for preview, transport and continuation. A gateway
+  /// reusing the same name retains its own limits or the unknown-model fallback.
+  init(model: String, config: AIProviderConfig, modelLimits: AIModelTokenLimits?) {
+    guard config.usesOfficialLuna(model) else {
+      self.init(model: model, modelLimits: modelLimits)
+      return
+    }
+    self.init(
+      model: model,
+      modelLimits: AIModelTokenLimits(
+        contextWindow: min(modelLimits?.contextWindow ?? OpenAILuna.context, OpenAILuna.context),
+        maxInputTokens: modelLimits?.maxInputTokens,
+        maxOutputTokens: min(modelLimits?.maxOutputTokens ?? OpenAILuna.output, OpenAILuna.output)))
+  }
+
   /// The table intentionally chooses the smaller common limit for ambiguous
   /// provider aliases.  Unknown models use 8k, so a request is compacted
   /// before a small/local endpoint can reject it with a context-window error.

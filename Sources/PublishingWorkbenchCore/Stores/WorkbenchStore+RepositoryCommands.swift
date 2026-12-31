@@ -202,7 +202,7 @@ extension WorkbenchStore {
   /// repository, then freezes a review of only those files. Other worktree
   /// changes are neither reviewed nor committed.
   public func prepareArticleRepositoryPublish(
-    draftID: UUID, requiresCurrentSelection: Bool = true,
+    draftID: UUID, requiresCurrentSelection: Bool = true, publishAsReady: Bool = false,
     buildConsent: RepositoryPublishBuildConsentHandler? = nil
   ) async -> RepositoryPublishPreparation {
     let profile = activeProfile
@@ -219,9 +219,15 @@ extension WorkbenchStore {
     }
     await waitForPendingSiteDraftFileWrites(draftIDs: [draftID])
     guard !Task.isCancelled, hasTargetContext(),
-      let package = publishingStore.publishPackage(for: draftID, store: self)
+      var package = publishingStore.publishPackage(for: draftID, store: self),
+      !publishAsReady || self.draft(for: draftID)?.articleState == .draft
     else {
       return .unavailable(message: CoreL10n.text("文章或站点已切换，请重新发布。"))
+    }
+    if publishAsReady {
+      do { package = try draftReviewPackage(package, profile: profile) } catch {
+        return .unavailable(message: error.localizedDescription)
+      }
     }
     let preview = publishingStore.localPublishPreviewService.preview(
       package: package, profile: profile)
@@ -229,8 +235,14 @@ extension WorkbenchStore {
       package: package, preview: preview, includeRepositoryReadiness: false)
     guard issues.isEmpty else { return .blocked(draftID: draftID, issues: issues) }
 
+    if publishAsReady, !canPrepareDraftPromotion(draftID: draftID, preview: preview) {
+      return .unavailable(
+        message: SiteDraftFileStoreError.projectFileChangedExternally(package.markdownPath)
+          .localizedDescription)
+    }
     if !preview.changedFileDiffs.isEmpty {
-      let written = await publishingStore.writeDraftToLocalRepository(package: package, store: self)
+      let written = await publishingStore.writeDraftToLocalRepository(
+        package: package, store: self, reviewedPreview: publishAsReady ? preview : nil)
       if case .failed(let message) = written { return .unavailable(message: message) }
       if case .writtenButRecordSaveFailed(_, let message) = written {
         return .unavailable(message: message)
@@ -265,7 +277,7 @@ extension WorkbenchStore {
         store: self,
         commitMessage: title.map { "Publish \($0)" } ?? "Publish article",
         pathScope: paths,
-        articleDraftID: draftID, buildConsent: buildConsent)
+        articleDraftID: draftID, publishAsReady: publishAsReady, buildConsent: buildConsent)
     else {
       return .unavailable(
         message: publishActionMessage ?? CoreL10n.text("无法准备发布，请稍后重试。"))
@@ -303,27 +315,24 @@ extension WorkbenchStore {
           retiredPaths.joined(separator: ", ")
         ).localizedDescription)
     }
+    // The final article check can change while preparing the repository.
+    // Keep preview warnings in the same review, even after a successful write.
+    var reviewedDraft = currentDraft
+    if publishAsReady { reviewedDraft.setArticleState(.ready) }
+    let finalIssues = preflightIssues(for: reviewedDraft, includeRepositoryReadiness: false)
+    let blockers = finalIssues.filter { $0.severity == .error }
+    guard blockers.isEmpty else { return .blocked(draftID: draftID, issues: blockers) }
     var review = confirmation
-    review.articlePreflightIssues = preflightIssues(
-      for: currentDraft, includeRepositoryReadiness: false
-    )
-    .filter { $0.severity != .error }
+    review.articlePreflightIssues = finalIssues + preview.issues.filter { $0.severity == .warning }
     return .review(review)
   }
 
-  /// Publishes only the previously frozen complete-worktree confirmation.
+  /// Publishes the reviewed snapshot. A caller-owned receipt identifies this
+  /// exact operation even if its push is confirmed later during recovery.
   public func publishRepositoryWorktree(
     _ confirmation: RepositoryWorktreePublishConfirmation,
-    buildConsent: RepositoryPublishBuildConsentHandler? = nil
-  ) async -> RepositoryWorktreePublishResult? {
-    await repositoryStore.publishRepositoryWorktree(
-      confirmation, store: self, buildConsent: buildConsent)
-  }
-
-  func publishRepositoryWorktree(
-    _ confirmation: RepositoryWorktreePublishConfirmation,
-    receiptID: UUID,
-    buildConsent: RepositoryPublishBuildConsentHandler?
+    buildConsent: RepositoryPublishBuildConsentHandler? = nil,
+    receiptID: UUID? = nil
   ) async -> RepositoryWorktreePublishResult? {
     await repositoryStore.publishRepositoryWorktree(
       confirmation, store: self, buildConsent: buildConsent, receiptID: receiptID)

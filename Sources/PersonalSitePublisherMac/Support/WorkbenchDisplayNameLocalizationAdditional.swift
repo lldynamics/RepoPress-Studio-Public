@@ -321,6 +321,7 @@ extension DraftListFilter {
     case .pendingChanges: "display.draft-list-filter.pending-changes"
     case .attention: "display.draft-list-filter.attention"
     case .draft: "display.draft-list-filter.draft"
+    case .article: "display.draft-list-filter.article"
     case .checkFailed: "display.draft-list-filter.check-failed"
     case .ready: "display.draft-list-filter.ready"
     case .published: "display.draft-list-filter.published"

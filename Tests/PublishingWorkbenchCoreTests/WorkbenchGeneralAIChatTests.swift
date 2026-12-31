@@ -255,6 +255,37 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
     XCTAssertFalse(request.context.includesImplicitArticleContext)
   }
 
+  func testPrivateArticleReferencesAreExcludedWithoutLocalConnection() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
+      aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults))
+    var draft = try XCTUnwrap(store.selectedDraft)
+    draft.visibility = .private
+    store.updateDraft(draft)
+    let references: [AIContextReference] = [
+      .specifiedArticle(draftID: draft.id, title: draft.title, characterCount: 1),
+      .currentArticle(draftID: draft.id, title: draft.title, characterCount: 1),
+      .publishCheck(draftID: draft.id, issueCount: 0, characterCount: 0),
+    ]
+    XCTAssertTrue(store.aiStore.approvedGeneralAIChatContextReferences(references).isEmpty)
+    XCTAssertTrue(store.aiStore.approvedAIChatContextReferences(references, for: draft).isEmpty)
+    XCTAssertEqual(
+      store.aiStore.approvedGeneralAIChatContextReferences(references, localEndpoint: true),
+      references)
+    let conversation = AIConversation(
+      scope: .general,
+      messages: [
+        AIPublishingChatMessage(
+          role: .user, content: "Question", contextMode: .general, contextReferences: references)
+      ])
+    let request = try await store.aiStore.generalAIChatRequest(for: conversation)
+    XCTAssertNil(request.context.explicitContextPrompt)
+    XCTAssertTrue(request.context.explicitContextReferences.isEmpty)
+  }
+
   func testGeneralConversationCRUDKeepsConnectionBindingAndDoesNotCreateDrafts() throws {
     let directory = FileManager.default.temporaryDirectory
       .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -1012,13 +1043,13 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
     let knowledgeLibrary = KnowledgeLibraryService(
       rootURL: directory.appendingPathComponent("knowledge", isDirectory: true)
     )
-    _ = try await commitKnowledgeTestDocument(
+    _ = try await TestWorkbenchFactory.commitKnowledgeDocument(
       title: "允许的 Agent 资料",
       text: "Agent 资料边界：这段内容允许远程 AI 使用。",
       allowsRemoteAIUse: true,
       library: knowledgeLibrary
     )
-    _ = try await commitKnowledgeTestDocument(
+    _ = try await TestWorkbenchFactory.commitKnowledgeDocument(
       title: "私有 Agent 资料",
       text: "Agent 资料边界：这段私有内容不能发送。",
       allowsRemoteAIUse: false,
@@ -1073,7 +1104,7 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
     let knowledgeLibrary = KnowledgeLibraryService(
       rootURL: directory.appendingPathComponent("knowledge", isDirectory: true)
     )
-    let documentID = try await commitKnowledgeTestDocument(
+    let documentID = try await TestWorkbenchFactory.commitKnowledgeDocument(
       title: "通用显式资料",
       text: "通用对话显式资料撤权后不应再发送任何请求。",
       allowsRemoteAIUse: true,
@@ -1885,29 +1916,6 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
       XCTFail("Failed to serialize general-agent text fixture: \(error)")
       return Data()
     }
-  }
-
-  private func commitKnowledgeTestDocument(
-    title: String,
-    text: String,
-    allowsRemoteAIUse: Bool,
-    library: KnowledgeLibraryService
-  ) async throws -> UUID {
-    let hash = KnowledgeChunkingService.contentHash(for: text)
-    let candidate = KnowledgeImportCandidate(
-      kind: .markdown,
-      title: title,
-      sourceName: "\(title).md",
-      allowsRemoteAIUse: allowsRemoteAIUse,
-      originalContentHash: hash,
-      normalizedText: text,
-      normalizedContentHash: hash,
-      sections: [KnowledgeExtractedSection(headingPath: title, text: text)]
-    )
-    let result = try await library.commit(
-      KnowledgeImportPreview(sourceName: "fixture", candidates: [candidate])
-    )
-    return try XCTUnwrap(result.documentIDs.first)
   }
 
   private func jsonBody(_ data: Data) throws -> [String: Any] {

@@ -65,7 +65,7 @@ case "$VIEWPORT_OUTPUT_PATH" in
   *) VIEWPORT_OUTPUT_PATH="$ROOT_DIR/$VIEWPORT_OUTPUT_PATH" ;;
 esac
 
-SWIFT_HOME="${SWIFT_BUILD_HOME:-/private/tmp/personal-site-publisher-swift-home}"
+SWIFT_HOME="${SWIFT_BUILD_HOME:-$ROOT_DIR/.build/tmp/swift-home}"
 SWIFT_BINARY="${SWIFT_BIN:-swift}"
 PERFORMANCE_COMMIT="${PERFORMANCE_BENCHMARK_COMMIT:-$(git rev-parse HEAD)}"
 PERFORMANCE_TOOLCHAIN="${PERFORMANCE_BENCHMARK_TOOLCHAIN:-$("$SWIFT_BINARY" --version | head -n 1)}"
@@ -97,7 +97,6 @@ env \
   PERFORMANCE_BENCHMARK_MACHINE="$PERFORMANCE_MACHINE" \
   "$SWIFT_BINARY" test \
     --configuration "$BUILD_CONFIGURATION" \
-    --disable-sandbox \
     --filter MarkdownSyntaxHighlightBenchmarkTests/testGeneratedDocumentBaseline
 
 env \
@@ -110,7 +109,6 @@ env \
   MARKDOWN_SYNTAX_BENCHMARK_CONFIGURATION="$BUILD_CONFIGURATION" \
   "$SWIFT_BINARY" test \
     --configuration "$BUILD_CONFIGURATION" \
-    --disable-sandbox \
     --skip-build \
     --filter MarkdownViewportHighlightBenchmarkTests/testIncrementalViewportPipelineDocumentSizeIndependence
 

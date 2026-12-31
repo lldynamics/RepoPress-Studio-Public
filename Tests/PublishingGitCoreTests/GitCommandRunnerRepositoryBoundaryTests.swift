@@ -104,6 +104,20 @@ final class GitCommandRunnerRepositoryBoundaryTests: XCTestCase {
       FileManager.default.fileExists(atPath: root.appendingPathComponent("launched").path))
   }
 
+  func testNestedModuleDirectoryMustBePhysical() throws {
+    let base = try directory()
+    defer { try? FileManager.default.removeItem(at: base) }
+    let manager = FileManager.default
+    let directory = base.appendingPathComponent("modules/project")
+    try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+    let link = directory.appendingPathComponent("dependency")
+    try manager.createSymbolicLink(at: link, withDestinationURL: base)
+    let scan = GitConfigurationSafetyScanner.moduleConfigurationURLs(
+      under: [base], isSymbolicLink: { _ in false })
+    XCTAssertNotNil(scan.failureReason)
+    XCTAssertTrue(scan.urls.isEmpty)
+  }
+
   func testRepositoryConfigScannerBlocksParserDifferentialsAndSubmoduleConfigs() async throws {
     let maliciousConfigs = [
       "[core] sshCommand = id #]\n",

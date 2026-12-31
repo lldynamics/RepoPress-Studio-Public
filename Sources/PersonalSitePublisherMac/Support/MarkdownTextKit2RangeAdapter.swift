@@ -9,6 +9,17 @@ enum MarkdownTextKit2RangeAdapter {
     textView.textStorage?.length ?? (textView.string as NSString).length
   }
 
+  /// Validate before adding the front matter offset or calling NSMaxRange.
+  nonisolated static func documentRange(
+    _ range: NSRange, offset: Int = 0, length: Int
+  ) -> NSRange? {
+    guard offset >= 0, offset <= length, range.location != NSNotFound,
+      range.location >= 0, range.location <= length - offset, range.length >= 0,
+      range.length <= length - offset - range.location
+    else { return nil }
+    return NSRange(location: offset + range.location, length: range.length)
+  }
+
   struct RangeResolver {
     let manager: NSTextLayoutManager
     let contentManager: NSTextContentManager
@@ -37,11 +48,7 @@ enum MarkdownTextKit2RangeAdapter {
       return nil
     }
     let length = documentLength(in: textView)
-    guard range.location != NSNotFound,
-      range.location >= 0,
-      range.length >= 0,
-      range.location <= length,
-      range.length <= length - range.location,
+    guard documentRange(range, length: length) != nil,
       let start = contentManager.location(
         contentManager.documentRange.location,
         offsetBy: range.location

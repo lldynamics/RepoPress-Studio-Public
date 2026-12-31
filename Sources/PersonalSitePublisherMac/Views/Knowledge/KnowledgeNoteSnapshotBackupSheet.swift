@@ -5,18 +5,35 @@ struct KnowledgeNoteSnapshotBackupSheet: View {
   @ObservedObject var knowledge: KnowledgeStore
   @Environment(\.dismiss) private var dismiss
 
-  @AppStorage("knowledgeNoteSnapshotLastSuccessAt") private var lastSnapshotSuccessAt = 0.0
-  @AppStorage("knowledgeNoteSnapshotLastSuccessLocation") private var lastSnapshotSuccessLocation =
-    ""
-  @AppStorage("knowledgeNoteSnapshotLastError") private var lastSnapshotError = ""
-  @AppStorage("knowledgeNoteICloudAutoBackupEnabled") private var automaticICloudBackupEnabled =
-    false
-  @AppStorage("knowledgeNoteICloudSnapshotLastSuccessAt") private var automaticSnapshotSuccessAt =
-    0.0
-  @AppStorage("knowledgeNoteICloudSnapshotLastURL") private var automaticSnapshotLastURL = ""
-  @AppStorage("knowledgeNoteICloudSnapshotUploadStatus") private var automaticSnapshotUploadStatus =
-    ""
-  @AppStorage("knowledgeNoteICloudSnapshotLastError") private var automaticSnapshotError = ""
+  @AppStorage private var lastSnapshotSuccessAt: Double
+  @AppStorage private var lastSnapshotSuccessLocation: String
+  @AppStorage private var lastSnapshotError: String
+  @AppStorage private var automaticICloudBackupEnabled: Bool
+  @AppStorage private var automaticSnapshotSuccessAt: Double
+  @AppStorage private var automaticSnapshotLastURL: String
+  @AppStorage private var automaticSnapshotUploadStatus: String
+  @AppStorage private var automaticSnapshotError: String
+
+  init(knowledge: KnowledgeStore) {
+    self.knowledge = knowledge
+    let preferences = knowledge.notePreferences
+    _lastSnapshotSuccessAt = AppStorage(
+      wrappedValue: 0.0, preferences.key("knowledgeNoteSnapshotLastSuccessAt"))
+    _lastSnapshotSuccessLocation = AppStorage(
+      wrappedValue: "", preferences.key("knowledgeNoteSnapshotLastSuccessLocation"))
+    _lastSnapshotError = AppStorage(
+      wrappedValue: "", preferences.key("knowledgeNoteSnapshotLastError"))
+    _automaticICloudBackupEnabled = AppStorage(
+      wrappedValue: false, preferences.key("knowledgeNoteICloudAutoBackupEnabled"))
+    _automaticSnapshotSuccessAt = AppStorage(
+      wrappedValue: 0.0, preferences.key("knowledgeNoteICloudSnapshotLastSuccessAt"))
+    _automaticSnapshotLastURL = AppStorage(
+      wrappedValue: "", preferences.key("knowledgeNoteICloudSnapshotLastURL"))
+    _automaticSnapshotUploadStatus = AppStorage(
+      wrappedValue: "", preferences.key("knowledgeNoteICloudSnapshotUploadStatus"))
+    _automaticSnapshotError = AppStorage(
+      wrappedValue: "", preferences.key("knowledgeNoteICloudSnapshotLastError"))
+  }
 
   @State private var isWorking = false
   @State private var errorMessage: String?
@@ -248,11 +265,11 @@ struct KnowledgeNoteSnapshotBackupSheet: View {
         resultMessage = String(
           localized: "已在\(lastSnapshotSuccessLocation)创建包含 \(package.notes.count) 条笔记的快照。")
         if let signature = snapshotResult.1 {
-          UserDefaults.standard.set(now, forKey: "knowledgeNoteICloudSnapshotLastSuccessAt")
-          UserDefaults.standard.set(
+          knowledge.notePreferences.set(now, forKey: "knowledgeNoteICloudSnapshotLastSuccessAt")
+          knowledge.notePreferences.set(
             snapshotResult.0.path, forKey: "knowledgeNoteICloudSnapshotLastURL")
-          UserDefaults.standard.set(signature, forKey: "knowledgeNoteICloudSnapshotContentHash")
-          UserDefaults.standard.set(
+          knowledge.notePreferences.set(signature, forKey: "knowledgeNoteICloudSnapshotContentHash")
+          knowledge.notePreferences.set(
             KnowledgeNoteSnapshotUploadStatus.waitingForUpload.rawValue,
             forKey: "knowledgeNoteICloudSnapshotUploadStatus")
           automaticSnapshotSuccessAt = now
@@ -276,14 +293,15 @@ struct KnowledgeNoteSnapshotBackupSheet: View {
         let package = try await knowledge.exportNotePackage(selectedIDs: [])
         let creation = try await knowledge.createICloudNoteSnapshot(package)
         let now = Date().timeIntervalSince1970
-        UserDefaults.standard.set(now, forKey: "knowledgeNoteICloudSnapshotLastSuccessAt")
-        UserDefaults.standard.set(creation.url.path, forKey: "knowledgeNoteICloudSnapshotLastURL")
-        UserDefaults.standard.set(
+        knowledge.notePreferences.set(now, forKey: "knowledgeNoteICloudSnapshotLastSuccessAt")
+        knowledge.notePreferences.set(
+          creation.url.path, forKey: "knowledgeNoteICloudSnapshotLastURL")
+        knowledge.notePreferences.set(
           creation.contentSignature, forKey: "knowledgeNoteICloudSnapshotContentHash")
-        UserDefaults.standard.set(
+        knowledge.notePreferences.set(
           KnowledgeNoteSnapshotUploadStatus.waitingForUpload.rawValue,
           forKey: "knowledgeNoteICloudSnapshotUploadStatus")
-        UserDefaults.standard.removeObject(forKey: "knowledgeNoteICloudSnapshotLastError")
+        knowledge.notePreferences.removeObject(forKey: "knowledgeNoteICloudSnapshotLastError")
         automaticSnapshotSuccessAt = now
         automaticSnapshotLastURL = creation.url.path
         automaticSnapshotUploadStatus = KnowledgeNoteSnapshotUploadStatus.waitingForUpload.rawValue
@@ -364,7 +382,7 @@ struct KnowledgeNoteSnapshotBackupSheet: View {
         _ = try await knowledge.createAutomaticNoteSnapshotIfDue()
       } catch {
         automaticSnapshotError = error.localizedDescription
-        UserDefaults.standard.set(
+        knowledge.notePreferences.set(
           error.localizedDescription, forKey: "knowledgeNoteICloudSnapshotLastError")
       }
     }
@@ -373,9 +391,10 @@ struct KnowledgeNoteSnapshotBackupSheet: View {
   private func refreshAutomaticUploadStatus() {
     guard !automaticSnapshotLastURL.isEmpty else { return }
     let snapshotPath = automaticSnapshotLastURL
+    let preferences = knowledge.notePreferences
     Task.detached(priority: .utility) {
       let status = KnowledgeNoteSnapshotBackupService.iCloudUploadStatus(at: snapshotPath)
-      UserDefaults.standard.set(status.rawValue, forKey: "knowledgeNoteICloudSnapshotUploadStatus")
+      preferences.set(status.rawValue, forKey: "knowledgeNoteICloudSnapshotUploadStatus")
     }
   }
 

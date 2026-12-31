@@ -6,6 +6,13 @@ import XCTest
 
 @MainActor
 final class MarkdownInlineFormulaLayoutTests: MarkdownEditorAppKitInteractionTestCase {
+  func testNestedCommandsAndGroupsFallBackToEditableSource() {
+    for atom in ["{", "\\sqrt", "\\frac"] {
+      let source = String(repeating: atom, count: 48) + "x"
+      XCTAssertEqual(MarkdownInlineFormulaPresentation.attributedString(for: source).string, source)
+    }
+  }
+
   func testNarrowViewportRendersCompleteFormulaCrossingItsBottomEdge() throws {
     let formula =
       "$$\n" + (0..<30).map { "a_\($0) + b_\($0) = c_\($0)" }.joined(separator: "\n")

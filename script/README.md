@@ -12,17 +12,29 @@ Quartz 4 静态预览原内嵌 Python 3 运行器已退役，替换为 `Sources/
 
 `build_and_run.sh --package-nas` 使用当前工作台服务、浏览器资源、许可证和 NAS 部署模板生成带内容摘要的 ZIP。该模式独立于 Xcode，路径打印至标准输出，安装与恢复见 [NAS 指南](../Packaging/linux/nas/README.md)。
 
+`build_and_run.sh --package-linux /path/to/node-v24.22.3-linux-x64.tar.xz` 使用 [Node.js 官方 Linux x64 归档](https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.xz)，校验固定摘要后取出运行时和许可文本，生成 amd64 桌面预览版 `.deb`。构建不联网，不执行归档内的二进制。安装后从应用菜单打开 RepoPress Studio，使用说明见[快速入门](../docs/quick-start.en.md#run-the-writing-workbench-on-linux)。
+
+两种模式共用 `package_linux_workbench.py`。原有内嵌 ZIP 逻辑仅处理 NAS，独立模块让两种格式共用资源清单和输出校验，在 macOS 与 Linux 上均可打包。只通过 `build_and_run.sh` 传入已核对的源码根目录、输出目录、版本、构建号和可选运行时归档。脚本打印产物路径，输入缺失、资源路径为符号链接、摘要不符或同名产物冲突时返回非零。两种工作台打包模式都退役时一并移除该模块。
+
+桌面包的 `.desktop` 入口以 `Terminal=false` 运行产品模块 `Sources/RepoPressWorkbenchServer/desktop/supervisor.py`。无参数时直接打开本地 Web 应用，快捷操作 `--control-panel` 只显示启动器。其他参数会被拒绝，入口不接收工作区或配对链接。GTK 通过桌面会话总线把重复启动请求交给已有实例。GTK 自行等待 Node，在同一进程内等待任意子进程会与 GTK 的子进程管理冲突。因此入口在独立进程中先启用 Linux 子进程收养功能，再启动同目录的 `launcher.py`，等控制窗口和收养的后代全部退出后返回窗口的退出状态。收养或启动失败时显示错误并返回非零。若以后改由桌面会话可靠托管整棵进程树，需同时替换包内入口和相应测试。
+
+用 `./script/check_release_gate.sh --check browser-workbench` 验证配对、停机、重启和 NAS 安装包。Linux 图形桌面另运行 `/usr/bin/python3 -I -B Tests/RepoPressWorkbenchServerTests/test_desktop_window.py`，验证图标入口、浏览器选择、晚于窗口退出的子进程回收和取消关停后的开关状态。用 `dpkg-deb --info` 和 `dpkg-deb --extract` 检查包，再用 `desktop-file-validate` 检查桌面入口。实际安装后双击图标，用临时文章目录测试开关，核对服务端口、控制窗口和浏览器先后退出时的进程状态。
+
 安装包还包含产品侧的 `document_text.py`。资料库在导入或对比 DOCX、EPUB 时，通过标准输入把文件字节交给它，从标准输出取出 UTF-8 正文。Node 标准库缺少现成的 ZIP 与 XML 文档读取器，因此复用 Python 标准库。解析失败时子进程返回非零状态，资料库保留现有版本。浏览器工作台门禁覆盖导入、来源更新和安装包内调用。如果工作台替换了文档读取器，应同时移除该文件与打包入口中的引用。
 
 日常先用 `./script/check_release_gate.sh --quick`：只运行快速质量检查，不构建或运行完整 Swift 测试矩阵，也不跑脚本自测、覆盖率和性能基准。行为变更再按影响定向运行相关用例（现有 `swift test --filter ...`），无需每次执行整套发行流程。`--quick --list` 可先查看实际清单。`build_and_run.sh` 保留 SwiftPM 默认沙箱；平台拒绝构建时应使用正式审批机制，不通过关闭沙箱重试。
 
-发行使用 `./script/check_release_gate.sh --profile direct`，保留完整行为、覆盖率、构建、性能、签名与运行时门槛。需要多个渠道时查询 `--help`；定向通过不等于发行通过。
+发行使用 `./script/check_release_gate.sh --profile direct`，执行清单中归属该发行配置的所有工具自测，保留完整行为、覆盖率、构建、性能、签名与运行时门槛。需要多个渠道时查询 `--help`；定向通过不等于发行通过。
 
 同一次选择包含 `swift-tests` 与 `swift-coverage` 时，先执行一次严格插桩测试，再消费该次结果；独立覆盖率检查会复用当前源码、工作区与 Debug/Release 配置一致的完整结果。测试运行器、覆盖率采集及相关门禁配置变化也会使旧结果失效。显式指定 `--test-result` 或 `SWIFT_COVERAGE_TEST_RESULT` 的无效结果会失败，不会暗中重跑；自动发现结果不可用时，独立采集只委托现有完整测试运行器一次。旧 `SWIFT_COVERAGE_SCRATCH_PATH` 不再控制第二套采集目录，统一产物位于 `.build/swift-test-shards`，执行预算沿用 `SWIFT_TEST_*` 配置。
 
+覆盖率模式只在构建测试产物时启用插桩。分片保留 SwiftPM 对 XCTest 和 Swift Testing 的默认调度，通过 `LLVM_PROFILE_FILE` 分进程收集原始数据。只有全部分片通过且执行数量与清单一致，运行器才合并数据并导出一次覆盖率。任一分片缺少有效数据时检查失败。
+
 每项检查启动时固定诊断输出的脱敏规则，整段输出复用同一份环境快照。命令结束后若输出管道仍未读完，诊断会标记为截断。排查这类结果时请同时核对退出码、分片日志和结果 JSON。
 
-脚本有改动时使用已有 `--tooling --changed-from <基线>`；精确已登记依赖选相关自测，未知影响仍完整运行工具自测。也可用 `--check ID` 明确选择。普通默认检查不再隐含性能基准；性能改动按需选择已有 `release-performance` 或 `swift-module-build-benchmark`，完整发行仍包含它们。本地化自测从日常本地化检查拆出，留在工具自测与完整发行中。CI 显式选择完整 `swift-tests`，因此本地快速路径减负不会减少 CI 测试。
+Linux 上通过 `./script/check_release_gate.sh --check browser-workbench` 运行工作台回归时，命令行运行器会收养并等待测试留下的孤儿进程，包括另起会话的 Git 后台进程。各项检查串行执行，直接子进程的退出码仍由原来的等待逻辑读取。每项结束后查看日志中的 `reaped` 回收数和 `forced` 标记。超出退出宽限期时，运行器只终止内核确认仍由自己收养的进程，需要强制清理的检查不能通过。用 `--check release-runner-contract-tests` 验证运行中回收、延迟退出、失败、超时和残留进程。直接运行 `node --test` 不经过该机制，已归属 PID 1 的旧进程也不在回收范围内。
+
+脚本有改动时使用已有 `--tooling --changed-from <基线>`；精确已登记依赖选相关自测，未知影响仍完整运行工具自测。也可用 `--check ID` 明确选择。普通默认检查不再隐含性能基准。基准保留 SwiftPM 默认沙箱，默认缓存位于项目的 `.build` 内；性能改动按需选择已有 `release-performance` 或 `swift-module-build-benchmark`，完整发行仍包含它们。本地化自测从日常本地化检查拆出，留在工具自测与完整发行中。CI 显式选择完整 `swift-tests`，因此本地快速路径减负不会减少 CI 测试。
 
 工作流按改动路径选择工具自测。PR 的严格测试与覆盖率读取同一份插桩结果，深度任务在覆盖率作业内完成严格测试，快速作业不再重复。启动检查验证并复用同一份 Release manifest。需要捕获功能的 UI 回归另建专用应用，避免把测试能力带入发行包。
 
@@ -32,7 +44,7 @@ Quartz 4 静态预览原内嵌 Python 3 运行器已退役，替换为 `Sources/
 
 | 文件 | 职责 | 主要调用者 / 验证方式 |
 |---|---|---|
-| `build_and_run.sh` | 构建、签名并启动 RepoPress Studio；把共享菜单扩展放入 `Contents/PlugIns`、快捷指令扩展放入 `Contents/Extensions`，先签扩展再签主应用；生成主应用 `repopress` URL 注册，供文章及站点检查快捷动作交接；支持调试、发布、验证、启动性能等模式，并把最终应用放入 `dist/`。 | 维护者、本地发布流程；`test_build_and_run_lock.sh` 验证并发 bundle 锁，`--verify` 验证构建产物与窗口。 |
+| `build_and_run.sh` | 构建、签名并启动 RepoPress Studio；把共享菜单扩展放入 `Contents/PlugIns`、快捷指令扩展放入 `Contents/Extensions`，先签扩展再签主应用；生成主应用 `repopress` URL 注册，供文章及站点检查快捷动作交接；支持调试、发布、验证、启动性能等模式，并把最终应用放入 `dist/`。 | 维护者、本地发布流程；`test_build_and_run_lock.sh` 验证输出目录、包名、符号链接和并发 bundle 锁，`--verify` 验证构建产物与窗口。 |
 | `check_release_gate.sh` | 质量门统一兼容入口，把选择参数交给清单驱动的发布门；本地产物汇总可由显式且重新验证通过的 `RELEASE_ARTIFACT_MANIFEST` 选择主包，否则保留多包歧义阻断。 | 本地维护、CI；`test_release_gate_selection.py` 与 `test_release_gate_runner_contract.py` 验证选择和契约；产物复用见[性能专题](../docs/performance-profiling.md)。支持 `--quick`、`--tooling`、`--profile`（`direct`、`all`）、`--list`、`--check ID`。 |
 | `package_direct_release.sh` | 组装并校验两个系统入口扩展，独立重签扩展与主应用，再公证、验证和替换整套 macOS 直发产物。 | 直接分发发布者；失败恢复与源码绑定见[直发指南](../docs/direct-release.md)，`test_package_direct_release.sh` 验证隔离 fixture。 |
 
@@ -49,7 +61,7 @@ Quartz 4 静态预览原内嵌 Python 3 运行器已退役，替换为 `Sources/
 | `check_ci_quality_workflow.sh` | 检查 GitHub Actions 质量、工具链、共享契约/核心工作流的固定 action、并发组与平台覆盖（含 macOS 原生 `browser-workbench`），以及开发仓和公开模板的 PR 覆盖率接线。 | CI 配置维护；`test_swift_coverage_gate.py` 包含 PR 失效配置负例。 |
 | `check_launch_performance.sh` | 通过标准构建入口执行启动基线检查；Release 请求先校验已有 manifest，复用有效包，失效时正常构建。 | 发行性能流程；调用 `build_and_run.sh --launch-baseline`，失败返回非零；复用边界见[性能指南](../docs/performance-profiling.md)。 |
 | `check_localization_gate.sh` | 检查 Swift 编译器导出的应用本地化键、补充提取键、App 与 Core 中的 `CoreL10n` 资源引用、快捷指令文案和两份快捷指令扩展 catalog 的编译结果，以及分享扩展的资源编译和 target 成员关系。 Core `.strings` 中精确重复的键会被拒绝，保留有显示语义的空白差异。清单与本地化编译保留 SwiftPM 沙箱，不自动解析依赖或读取 Keychain/netrc。`--share-extension-only` 只检查分享扩展，不编译主应用。 | quick/本地化维护；与 `sync_ui_localizations.py` 配合，脚本断言失败即阻断。 |
-| `check_public_snapshot.sh` | 检查公开快照的源边界、敏感路径、共享 Swift 包子树和其来源摘要；`--remote-history` 对已有公开 checkout 拉取全部远端分支与标签并检查完整历史。 | 公开快照发布前；`test_public_snapshot_export.sh` 验证分支、标签、浅克隆和拉取失败；操作语义见[直发指南](../docs/direct-release.md)。 |
+| `check_public_snapshot.sh` | 检查公开快照的源边界、敏感路径、共享 Swift 包子树和其来源摘要，按完整路径和 SHA-256 核对逐张审阅的内置素材。`--export-exclusions` 输出导出和历史检查共用的排除模式。`--remote-history` 对已有公开 checkout 拉取全部远端分支与标签并检查完整历史。 | 公开快照发布前；`test_public_snapshot_export.sh` 验证分支、标签、浅克隆和拉取失败；操作语义见[直发指南](../docs/direct-release.md)。 |
 | `check_quality_baseline_policy.py` | 拒绝质量基线被无声放宽，保证阈值单调或有明确迁移；生产 Swift 文件和工作台自有 JS、MJS、CSS 按各自配置限制行数，已登记的大文件缩短后须同步收紧上限。工作台的 JS 与 MJS 还通过浏览器工作台测试执行 Node 语法检查，并禁止 eval、new Function 和 document.write。`--tighten-source-lines` 只下调过时上限并移除已降至 600 行以内的条目，常规检查只读。 | release gate；`test_quality_baseline_policy.py`。 |
 | `check_repository_source_boundary.sh` | 检查仓库源码边界、SwiftPM 构建锁、两个系统入口扩展、UI 测试输入、链接目录和发布模式下的来源完整性。普通模式只报告 checked paths 下没有未跟踪的构建/发布输入；`--release` 还要求当前 HEAD 对应的提交工作树完全干净。 | quick/发布；`test_repository_source_boundary.sh`。 |
 | `check_swift_accessibility_fields.py` | 查找 `TextField`/`TextEditor` 缺少直接 accessibility label 的 Swift 源码。 | `check_accessibility.sh`；`test_swift_accessibility_fields.py`。 |
@@ -58,7 +70,7 @@ Quartz 4 静态预览原内嵌 Python 3 运行器已退役，替换为 `Sources/
 | `check_swift_module_boundaries.py` | 核对实际依赖与精确策略，检查循环、源码导入、第三方产品和兼容导出，记录依赖审计报告；规则查询用 `--describe-policy`。 | quick/CI；`test_swift_module_boundaries.py`；职责与证据边界见[模块依赖指南](../docs/module-dependencies.md)。 |
 | `Shared/RepoPressCoreContracts/swift/verify-source.py` | 核对已提交的共享 Swift 源码、测试与 fixture 是否匹配 `source-lock.json`。 | `shared-repopress-source-lock` 通过 `check_release_gate.sh` 运行；公开快照门复用它，不能另建平行摘要检查。 |
 | `check_swift_release_build.sh` | 使用发布配置编译 SwiftPM 产品并校验可交付构建。 | release profile；`test_swift_release_build_gate.sh`。 |
-| `check_swift_safety.py` | 拒绝未审查的强制操作、`try?` 和 `@unchecked Sendable`。仅排除检查根目录内部的 `.build`，隔离 checkout 位于父目录 `.build` 下时仍扫描全部源码。 | quick；`test_swift_safety_gate.py`。 |
+| `check_swift_safety.py` | 拒绝未审查的强制操作、`try?` 和 `@unchecked Sendable`。按屏蔽注释和字符串后的代码匹配例外。`swift_safety_exceptions.json` 按文件和调用限定高风险操作，声明次数的例外必须精确匹配，失效规则也会阻断。仅排除检查根目录内部的 `.build`，隔离 checkout 位于父目录 `.build` 下时仍扫描全部源码。 | quick；`test_swift_safety_gate.py`。 |
 | `check_swift_strict_build.sh` | 按清单语言模式执行严格并发构建，默认编译测试，也可限定一个 target。 | direct profile 或定向 `--check swift-strict-build`；`test_swift_strict_build_gate.sh`。 |
 | `check_test_isolation.py` | 拒绝测试使用应用默认持久化位置或登录钥匙串凭据，保障测试隔离：从 `Sources` 找出默认值为 `KeychainTokenStore(...)` 的参数，要求测试调用显式传入，测试自建的 `KeychainTokenStore` 必须 `inMemory: true`。 | quick；`test_check_test_isolation.py`。 |
 | `check_typography.py` | 检查工作台最小可读字号与相关字体契约；图标尺寸必须使用 `WorkbenchIconSize`。 | quick；`test_typography_gate.py`。 |
@@ -129,7 +141,7 @@ Swift 严格构建与完整测试入口保留 SwiftPM 子进程沙箱，包含�
 | `release_artifact_manifest.py` | 创建并验证 Release 应用 artifact 交接 manifest，复用应用摘要逻辑。`block-preview` 核对预览资源摘要和指定的许可目录。构建输入摘要包含本地共享 Swift 包的声明和产品源码，输入缺失或变化时拒绝复用旧产物。`validate --for-launch` 额外核对实际 plist、版本、完整签名及启动沙盒配置，可用 `--version-config` 指定版本配置。 | `check_ui_runtime.sh`、启动基线、直接打包；`test_release_artifact_manifest.py`。 |
 | `release_gate_runner.py` | 读取 `release_checks.json`，选择并执行质量门，输出结果 schema。`--tooling --changed-from REF` 使用已审查的精确路径依赖；未知影响回退全量。 | `check_release_gate.sh`；`test_release_gate_runner_contract.py`、`test_release_gate_selection.py`。 |
 | `run_swift_test_process.py` | 在独立进程中运行完整 SwiftPM 测试清单，负责构建配置选择、分片、证据和子进程清理；可选采集同次测试覆盖率；启动前用原子工作区 provenance 校验 `.build/swift-test-shards`，发现跨工作区或无 provenance 的旧缓存时只通过缓存管理器清理。 | `run_swift_tests.sh`、release gate；`test_run_swift_test_process.py`、`test_run_swift_tests.py`。 |
-| `verify_cloud_signature.py` | 从 `Packaging/SigningIdentity.xcconfig` 延迟读取团队、App ID、App Group 与 iCloud 容器配置；核对已签名 Mac 应用与嵌入的 iCloud provisioning profile（支持 `--root`），并通过 `--check-repo-consistency`（已接入 `quick` 门禁 `signing-identity-consistency`）校验仓库内 entitlements、扩展工程配置及 Swift 常量一致。 | `check_release_gate.sh --quick`、`build_and_run.sh` 的云调试签名与 `package_direct_release.sh` 的云发行验证；`test_verify_cloud_signature.py`（`cloud-signature-tests`）离线验证匹配、过期、错配、自定义 `--root` 与签名标识漂移；失败返回非零且不修改应用包。 |
+| `verify_cloud_signature.py` | 从 `Packaging/SigningIdentity.xcconfig` 延迟读取团队、App ID、App Group 与 iCloud 容器配置；按开发或生产环境逐键核对签名权限、类型与值，并核对嵌入的 iCloud provisioning profile（支持 `--root`），并通过 `--check-repo-consistency`（已接入 `quick` 门禁 `signing-identity-consistency`）校验仓库内 entitlements、扩展工程配置及 Swift 常量一致。 | `check_release_gate.sh --quick`、`build_and_run.sh` 的云调试签名与 `package_direct_release.sh` 的云发行验证；`test_verify_cloud_signature.py`（`cloud-signature-tests`）离线验证匹配、过期、错配、自定义 `--root` 与签名标识漂移；失败返回非零且不修改应用包。 |
 | `window_visibility_probe.swift` | 等待指定 PID 的可见、前置窗口并输出运行时证据。 | `build_and_run.sh --verify` 或人工启动验证；编译为临时 probe 后运行。 |
 
 `verify_cloud_signature.py` 是两个现有签名入口共享的只读核对组件，不能只靠其中一个入口的参数检查覆盖最终签名。输入依次为 profile 路径、已签名 `.app` 路径和 `Development` 或 `Production`；成功输出一行匹配结果，任何缺项或错配均非零退出。它不生成文件或联系 Apple；真实云端可用性仍由签名后的设备测试证明。若以后改用统一的 Xcode 托管签名并有等效的最终产物核对，可连同两个调用点退役本组件。

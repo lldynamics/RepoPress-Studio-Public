@@ -172,8 +172,9 @@ function renderInline(raw, inlineContext) {
   text = tokenizeInlineCode(text, stash);
   text = tokenizeInlineMath(text, stash);
 
-  // Extract images and links BEFORE HTML escaping to avoid double-escaping URLs/titles.
-  text = text.replace(/!\[([^\]]*)\]\(([^\s)]+)(?:\s+"([^"\n]*)")?\)/gu, (full, alt, src, title) => {
+  // Disjoint labels stop at either bracket. An incomplete destination cannot rescan the next ](.
+  // Extract images and links before escaping to avoid double-escaping URLs/titles.
+  text = text.replace(/!\[([^[\]]*)\]\(((?:(?!\]\()[^\s)])+)(?:\s+"([^"\n]*)")?\)/gu, (full, alt, src, title) => {
     const safeSrc = sanitizeURL(src, { allowMailto: false });
     if (!safeSrc) return escapeHTML(full);
     const titleAttr = title ? ` title="${escapeAttr(title)}"` : '';
@@ -181,13 +182,13 @@ function renderInline(raw, inlineContext) {
   });
 
   // Wikilinks: [[Target]] or [[Target|Display Label]]
-  text = text.replace(/\[\[([^\]|\n]+?)(?:\|([^\]\n]+?))?\]\]/gu, (_full, target, label) => {
+  text = text.replace(/\[\[([^[\]|\n]+)(?:\|([^[\]\n]+))?\]\]/gu, (_full, target, label) => {
     const cleanTarget = target.trim();
     const display = (label ?? target).trim();
     if (!cleanTarget) return '';
     const href = cleanTarget.startsWith('#')
       ? '#' + cleanTarget.slice(1).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/gu, '')
-      : '/' + cleanTarget.toLowerCase().replace(/[^\p{L}\p{N}/_-]+/gu, '-').replace(/^-+|-+$/gu, '');
+      : '/' + cleanTarget.toLowerCase().replace(/[^\p{L}\p{N}/_-]+/gu, '-').replace(/^[-/]+|(?<!-)-+$/gu, '');
     return stash(`<a class="wikilink" data-wiki-target="${escapeAttr(cleanTarget)}" href="${escapeAttr(href)}">${escapeHTML(display)}</a>`);
   });
 
@@ -205,17 +206,15 @@ function renderInline(raw, inlineContext) {
     });
   }
 
-  text = text.replace(/\[([^\]]+)\]\(([^\s)]+)(?:\s+"([^"\n]*)")?\)/gu, (full, label, href, title) => {
+  text = text.replace(/\[([^[\]]+)\]\(((?:(?!\]\()[^\s)])+)(?:\s+"([^"\n]*)")?\)/gu, (full, label, href, title) => {
     const safeHref = sanitizeURL(href, { allowMailto: true });
     if (!safeHref) return escapeHTML(label);
     const titleAttr = title ? ` title="${escapeAttr(title)}"` : '';
     return stash(`<a href="${escapeAttr(safeHref)}"${titleAttr}>${escapeHTML(label)}</a>`);
   });
 
-  // Escape remaining raw HTML text.
   text = escapeHTML(text);
 
-  // Formatting
   text = text
     .replace(/\*\*([^*]+)\*\*/gu, '<strong>$1</strong>')
     .replace(/__([^_]+)__/gu, '<strong>$1</strong>')

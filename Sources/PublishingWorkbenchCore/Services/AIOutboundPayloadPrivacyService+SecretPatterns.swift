@@ -27,14 +27,17 @@ extension AIOutboundPayloadPrivacyService {
     #"(?<![A-Za-z0-9_-])glpat-[A-Za-z0-9_-]{20,}"#,
     #"(?<![A-Za-z0-9_-])xox[baprs]-[A-Za-z0-9-]{10,}"#,
     #"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])"#,
-    #"(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])"#,
+    #"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])"#,
+    #"(?<![\w-])(?:sk_live_|hf_|npm_|pypi-|ya29\.)[A-Za-z0-9._-]{16,}"#,
+    #"(?<![\w-])eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}"#,
     #"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|(?:\r?\n[A-Za-z0-9+/=:-]{16,})+)"#,
   ]
 
   static let secretAssignmentPattern =
-    #"(?i)(?:\"?[A-Z0-9_-]*(?:_API_KEY|_ACCESS_TOKEN|_SECRET[A-Z0-9_-]*)\"?|\"?(?:api[_ -]?key|access[_ -]?token|authorization|password|token)\"?)\s*[:=]\s*(?:Bearer\s+)?(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s,;}\]]+)"#
+    #"(?i)(?:\"?[A-Z0-9_-]*(?:_API_KEY|_ACCESS_TOKEN|_SECRET[A-Z0-9_-]*)\"?|\"?(?:api[_ -]?key|access[_ -]?token|authorization|client[_ -]?secret|password|token)\"?)\s*[:=]\s*(?:(?:Bearer|Basic|Token)\s+)?(?:\"(?:\\.|[^\"\\\r\n])*(?:\"|\z)|'[^'\r\n]*'|[^\s,;}\]]+)"#
 
-  static let basicAuthURLPattern = #"(?i)[a-z][a-z0-9+.-]*://([^/\s:@]+:[^/\s@]+)@[^\s<>\"']+"#
+  static let basicAuthURLPattern =
+    #"(?i)[a-z][a-z0-9+.-]*://([^/\s@"'<>]+(?::[^/\s"'<>]+)?)@[^\s<>\"']+"#
 
   func sanitizedStandaloneCredentials(
     in value: String,
@@ -153,9 +156,11 @@ extension AIOutboundPayloadPrivacyService {
         case .parts(let parts):
           return .parts(
             parts.map { part in
-              guard part.type == .text, let text = part.text else { return part }
               var sanitizedPart = part
-              sanitizedPart.text = scan(text)
+              sanitizedPart.text = part.text.map(scan)
+              if let url = part.imageURL?.url, !url.lowercased().hasPrefix("data:image/") {
+                sanitizedPart.imageURL?.url = scan(url)
+              }
               return sanitizedPart
             })
         }
@@ -163,6 +168,7 @@ extension AIOutboundPayloadPrivacyService {
       if let toolCalls = message.toolCalls {
         updated.toolCalls = toolCalls.map { toolCall in
           var updatedToolCall = toolCall
+          updatedToolCall.function.name = scan(toolCall.function.name)
           updatedToolCall.function.arguments = scan(toolCall.function.arguments)
           return updatedToolCall
         }

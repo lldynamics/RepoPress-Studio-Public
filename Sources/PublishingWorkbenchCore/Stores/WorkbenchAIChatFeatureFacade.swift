@@ -39,6 +39,23 @@ public final class WorkbenchAIChatFeatureFacade: ObservableObject {
     store.aiStore.chatKeyAvailability(for: draft)
   }
 
+  public var streamingReply: AIChatStreamingReply? { store.aiStore.streamingReply }
+
+  public var writingSiteID: UUID { store.activeProfileID }
+
+  public func writingPreferences(for siteID: UUID) -> SiteWritingPreferences {
+    store.writingPreferences[siteID]
+  }
+
+  public func saveWritingPresets(
+    _ presets: [WritingAssistantPreset], for siteID: UUID, revision: String
+  ) -> Bool {
+    var current = store.writingPreferences[siteID]
+    guard current.revision == revision else { return false }
+    current.presets = presets
+    return store.saveWritingPreferences(current, for: siteID)
+  }
+
   public var chatModelGrade: AIChatModelGrade {
     store.aiChatModelGrade
   }
@@ -101,7 +118,8 @@ public final class WorkbenchAIChatFeatureFacade: ObservableObject {
 
     observe(store.aiStore.$aiChatManualRetryState)
     observe(store.aiStore.$aiGeneralChatManualRetryState)
-    observe(store.aiStore.$generalChatRetryPreview)
+    observe(store.aiStore.$generalChatRetryPreview.map { $0?.operationID })
+    observe(store.aiStore.$streamingReply.map { $0?.messageID })
     store.aiStore.$aiChatSessionLifecycleRevision
       .removeDuplicates()
       .sink { [weak self] revision in

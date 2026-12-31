@@ -228,8 +228,10 @@ extension MacMarkdownTextView.Coordinator {
     overlay.textView = textView
     overlay.ghostText = ghostText
     overlay.isHidden = ghostText.isEmpty
-    overlay.setAccessibilityLabel("续写建议")
-    overlay.setAccessibilityHelp("按 Tab 采纳预测内容，按 Escape 忽略预测内容")
+    overlay.setAccessibilityLabel(String(localized: "续写建议"))
+    overlay.setAccessibilityHelp(
+      String(localized: "按 ⌥→ 采纳一个词，按 ⌥↓ 采纳一句，按 Tab 采纳全部，按 Esc 忽略余下建议。")
+    )
     overlay.setAccessibilityValue(ghostText)
     textView.addSubview(overlay)
     ghostTextOverlayView = overlay
@@ -247,6 +249,7 @@ extension MacMarkdownTextView.Coordinator {
     // Restoring from a read-only presentation may supply the same value;
     // visibility is state in its own right and must be resumed explicitly.
     overlay.isHidden = text.isEmpty || textView.hasMarkedText()
+      || textView.selectedRange().location < bodyUTF16Offset || textView.selectedRange().length != 0
     overlay.setAccessibilityValue(text)
   }
 

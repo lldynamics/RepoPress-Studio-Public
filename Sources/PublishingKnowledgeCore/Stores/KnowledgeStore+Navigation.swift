@@ -117,12 +117,30 @@ extension KnowledgeFolder {
     return visited
   }
 
+  package static func recursiveCounts(
+    direct directFolderDocumentCounts: [UUID: Int], byID foldersByID: [UUID: KnowledgeFolder]
+  ) -> [UUID: Int] {
+    var recursiveFolderDocumentCounts: [UUID: Int] = [:]
+    for (folderID, directCount) in directFolderDocumentCounts {
+      var visited = Set<UUID>()
+      var currentID: UUID? = folderID
+      while let id = currentID, visited.insert(id).inserted {
+        recursiveFolderDocumentCounts[id, default: 0] += directCount
+        currentID = foldersByID[id]?.parentID
+      }
+    }
+    return recursiveFolderDocumentCounts
+  }
+
   /// Returns a slash-separated display path such as "AI 研究 / Prompt 语料".
   public static func displayPath(
     for folderID: UUID,
     in folders: [KnowledgeFolder]
   ) -> String? {
-    let byID = Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0) })
+    displayPath(for: folderID, byID: Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0) }))
+  }
+
+  package static func displayPath(for folderID: UUID, byID: [UUID: KnowledgeFolder]) -> String? {
     guard byID[folderID] != nil else { return nil }
     var names: [String] = []
     var visited = Set<UUID>()
@@ -537,16 +555,9 @@ extension KnowledgeStore {
       let role = corpusRole(for: document)
       corpusRoleCounts[role, default: 0] += 1
     }
-    let foldersByID = Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0) })
-    var recursiveFolderDocumentCounts: [UUID: Int] = [:]
-    for (folderID, directCount) in directFolderDocumentCounts {
-      var visited = Set<UUID>()
-      var currentID: UUID? = folderID
-      while let id = currentID, visited.insert(id).inserted {
-        recursiveFolderDocumentCounts[id, default: 0] += directCount
-        currentID = foldersByID[id]?.parentID
-      }
-    }
+    let recursiveFolderDocumentCounts = KnowledgeFolder.recursiveCounts(
+      direct: directFolderDocumentCounts,
+      byID: Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0) }))
     let snapshot = KnowledgeNavigationSnapshot(
       documentCount: documents.count,
       unfiledDocumentCount: unfiledDocumentCount,

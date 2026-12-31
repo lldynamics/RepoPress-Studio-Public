@@ -638,6 +638,25 @@ struct WorkbenchMCPServerTests {
   }
 
   @Test
+  func restrictedKnowledgeReadsRespectPrivateNoteTagEvenWhenAIAllowed() throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanup() }
+    let server = WorkbenchMCPServer(dataRootURL: fixture.rootURL, allowsWrites: false)
+    let library = KnowledgeLibraryService(
+      rootURL: fixture.layout.knowledgeLibraryURL, allowsCloudTransfers: false)
+    let note = try library.createNote(
+      KnowledgeNote(title: "Reservednote", tags: ["Private"], markdown: "Reservednote content"))
+    try library.setAllowsRemoteAIUse(true, documentID: note.id)
+    let document = try fixture.callTool(
+      server, name: "repopress_knowledge_get", arguments: ["documentID": note.id.uuidString])
+    #expect(document["ok"] as? Bool == false)
+    let search = try fixture.callTool(
+      server, name: "repopress_knowledge_search", arguments: ["query": "Reservednote"])
+    let result = try #require(search["result"] as? [String: Any])
+    #expect(result["count"] as? Int == 0)
+  }
+
+  @Test
   func extendedReadOnlyCommandsQueryKnowledgeNotesLinksHealthAndAttachments() throws {
     let fixture = try Fixture()
     defer { fixture.cleanup() }

@@ -1008,7 +1008,7 @@ struct AssetResourceManagerView: View {
         guard imageWorkbench.isCurrentAssetResourceOperation(operationID, for: profile.id)
         else { return }
         if store.activeProfile.id == profile.id {
-          selectedOrphanPaths.subtract(items.map(\.repositoryPath))
+          selectedOrphanPaths.subtract(result.movedToTrashPaths)
         }
       } catch is CancellationError {
         return
@@ -1061,7 +1061,7 @@ struct AssetResourceManagerView: View {
         else { return }
         if store.activeProfile.id == profile.id {
           compressionAchievement = achievement
-          selectedCompressionPaths.subtract(items.map(\.repositoryPath))
+          selectedCompressionPaths.subtract(result.optimizedPaths)
         }
       } catch is CancellationError {
         return
@@ -1087,9 +1087,9 @@ struct AssetResourceManagerView: View {
 
   private func openAssetDirectory() {
     guard let report else { return }
-    let url = URL(fileURLWithPath: report.repositoryRootPath, isDirectory: true)
-      .appendingPathComponent(report.assetRootPath, isDirectory: true)
-    NSWorkspace.shared.open(url)
+    cleanupReviewMessage = AssetResourceManagerPresentation.openDirectory(
+      repository: report.repositoryRootPath, assetRoot: report.assetRootPath,
+      activeRoot: store.activeProfile.localRepositoryRootPath, open: NSWorkspace.shared.open)
   }
 }
 

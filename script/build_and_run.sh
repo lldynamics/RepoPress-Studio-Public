@@ -8,13 +8,14 @@ REUSE_RELEASE_ARTIFACT=0
 REUSED_RELEASE_ARTIFACT=0
 APP_NAME="PersonalSitePublisherMac"
 APP_DISPLAY_NAME="RepoPress Studio"
-APP_BUNDLE_NAME="${PERSONAL_SITE_PUBLISHER_BUNDLE_NAME:-$APP_DISPLAY_NAME}"
+APP_BUNDLE_NAME="${PERSONAL_SITE_PUBLISHER_BUNDLE_NAME-$APP_DISPLAY_NAME}"
 BUNDLE_ID="${PERSONAL_SITE_PUBLISHER_BUNDLE_ID:-com.jinfang.PersonalSitePublisherMac}"
 MIN_SYSTEM_VERSION="14.0"
 APP_CATEGORY="${APP_CATEGORY:-public.app-category.developer-tools}"
 HUMAN_READABLE_COPYRIGHT="${APP_COPYRIGHT:-Copyright © 2026 Jinfang. All rights reserved.}"
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Compare the physical checkout root with the validated output path. Keep dist itself literal.
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 source "$ROOT_DIR/script/bundle_output_lock.sh"
 VERSION_CONFIG="${BUILD_VERSION_CONFIG:-$ROOT_DIR/Packaging/BuildVersion.xcconfig}"
 VERSION_VALUES="$(
@@ -23,55 +24,13 @@ VERSION_VALUES="$(
     --print-values
 )"
 IFS=$'\t' read -r MARKETING_VERSION BUILD_NUMBER <<<"$VERSION_VALUES"
-DIST_DIR="${PERSONAL_SITE_PUBLISHER_DIST_DIR:-$ROOT_DIR/dist}"
-if [[ "$#" -eq 1 && "$1" == "--package-nas" ]]; then
+DIST_DIR="$(validated_bundle_output_directory "$ROOT_DIR" "${PERSONAL_SITE_PUBLISHER_DIST_DIR-$ROOT_DIR/dist}" "$APP_BUNDLE_NAME")"
+if [[ "$#" -eq 1 && "$1" == "--package-nas" ]] || [[ "$#" -eq 2 && "$1" == "--package-linux" ]]; then
   python3 -I -B "$ROOT_DIR/script/release_artifact_manifest.py" block-preview --root "$ROOT_DIR" \
     --resources "$ROOT_DIR/Sources/PersonalSitePublisherMac/Resources"
-  exec python3 - "$ROOT_DIR" "$DIST_DIR/nas" "$MARKETING_VERSION" "$BUILD_NUMBER" <<'PY'
-import hashlib
-import os
-from pathlib import Path
-import sys
-from tempfile import NamedTemporaryFile
-from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
-
-root, output = map(Path, sys.argv[1:3])
-root = root.resolve()
-version, build = sys.argv[3:]
-nas = root / "Packaging/linux/nas"
-server = root / "Sources/RepoPressWorkbenchServer"
-web = root / "Sources/PersonalSitePublisherMac/Resources"
-files = {name: nas / name for name in ("README.md", "compose.yaml", "workbench.example.json", "Dockerfile.local-tools", "compose.models.yaml")}
-files["LICENSE"] = root / "LICENSE"
-files["TRADEMARKS.md"] = root / "TRADEMARKS.md"
-assets = [*server.glob("*.mjs"), web / "AppIcon.icns", server / "document_text.py", server / "workbench-standalone.css", *web.glob("workbench*.js"),
-          web / "workbench.html", *web.glob("workbench*.css"), web / "workbench-en.json"]
-for name in ("katex", "mermaid"):
-    assets.extend(web / "BlockPreview" / (name + suffix) for suffix in (".min.js", "-LICENSE.txt"))
-for path in assets:
-    files["app/" + path.relative_to(root).as_posix()] = path
-
-output.mkdir(parents=True, exist_ok=True)
-with NamedTemporaryFile(dir=output) as temp:
-    with ZipFile(temp, "w") as archive:
-        for name, path in sorted(files.items()):
-            if path.resolve() != path or not path.is_file():
-                raise SystemExit(f"Missing or indirect NAS package input: {path}")
-            entry = ZipInfo("repopress-nas/" + name)
-            entry.external_attr = 0o100644 << 16
-            archive.writestr(entry, path.read_bytes(), compress_type=ZIP_DEFLATED)
-    temp.flush()
-    temp.seek(0)
-    digest = hashlib.sha256(temp.read()).hexdigest()
-    artifact = output / f"RepoPress-NAS-{version}-b{build}-{digest[:12]}.zip"
-    os.chmod(temp.name, 0o644)
-    try:
-        os.link(temp.name, artifact)
-    except FileExistsError:
-        if artifact.is_symlink() or hashlib.sha256(artifact.read_bytes()).hexdigest() != digest:
-            raise SystemExit(f"Different file already exists: {artifact}")
-print(artifact)
-PY
+  shift
+  exec python3 -I -B "$ROOT_DIR/script/package_linux_workbench.py" \
+    "$ROOT_DIR" "$DIST_DIR" "$MARKETING_VERSION" "$BUILD_NUMBER" "$@"
 fi
 APP_BUNDLE="$DIST_DIR/$APP_BUNDLE_NAME.app"
 APP_CONTENTS="$APP_BUNDLE/Contents"
@@ -122,7 +81,7 @@ WINDOW_VISIBILITY_PROBE_SOURCE="$ROOT_DIR/script/window_visibility_probe.swift"
 WINDOW_VISIBILITY_PROBE_BINARY="${WINDOW_VISIBILITY_PROBE_BINARY:-$ROOT_DIR/.build/window-visibility-probe/window_visibility_probe}"
 
 RUNTIME_HOME="${PERSONAL_SITE_PUBLISHER_RUNTIME_HOME:-${HOME:?HOME is required to launch the app}}"
-SWIFT_BUILD_HOME="${SWIFT_BUILD_HOME:-/private/tmp/personal-site-publisher-swift-home}"
+SWIFT_BUILD_HOME="${SWIFT_BUILD_HOME:-$ROOT_DIR/.build/tmp/swift-home}"
 SWIFT_BUILD_XDG_CACHE_HOME="${SWIFT_BUILD_XDG_CACHE_HOME:-$SWIFT_BUILD_HOME/.cache}"
 SWIFT_BUILD_CLANG_MODULE_CACHE_PATH="${SWIFT_BUILD_CLANG_MODULE_CACHE_PATH:-$SWIFT_BUILD_HOME/.swift-clang-cache}"
 SWIFT_BUILD_MODULE_CACHE_PATH="${SWIFT_BUILD_MODULE_CACHE_PATH:-$SWIFT_BUILD_HOME/.swift-module-cache}"
@@ -169,6 +128,7 @@ Modes:
   --launch-baseline        Build, then measure bundle-open to visible-window time.
   --package-only | package  Build the .app bundle and print its path.
   --package-nas             Package the standalone NAS workbench for Container Station.
+  --package-linux ARCHIVE   Package the local web app and Linux launcher with the pinned Node.js x64 tar.xz.
 
 Options:
   --release                 Build with SwiftPM's Release configuration.
@@ -254,6 +214,10 @@ fi
 
 if [[ "$DIRECT_DISTRIBUTION_BUILD" == "1" && "$BUILD_CONFIGURATION" != "release" ]]; then
   echo "direct-distribution builds require the Release configuration" >&2
+  exit 2
+fi
+if [[ -n "$CLOUD_PROVISIONING_PROFILE" && "$BUILD_CONFIGURATION" == "release" && "${CODE_SIGN_IDENTITY:--}" == "-" ]]; then
+  echo "CloudKit release packaging requires a matching Apple code-signing identity" >&2
   exit 2
 fi
 EXTERNAL_AI_AVAILABLE_PLIST="  <true/>"
@@ -515,7 +479,9 @@ if [[ "$BUNDLE_OUTPUT_LOCK_OWNED" != "1" ]]; then
   acquire_bundle_output_lock "$APP_BUNDLE"
 fi
 trap 'release_bundle_output_lock' EXIT
-rm -rf "$APP_BUNDLE"
+[[ "$(validated_bundle_output_directory "$ROOT_DIR" "$DIST_DIR" "$APP_BUNDLE_NAME")" == "$DIST_DIR" ]] \
+  || { echo "bundle output location changed while building" >&2; exit 1; }
+rm -rf -- "$APP_BUNDLE"
 mkdir -p \
   "$APP_MACOS" \
   "$APP_RESOURCES/ThirdPartyNotices" \
@@ -574,7 +540,7 @@ grep -Fq 'EXTERNAL LICENSES' "$SPARKLE_LICENSE_BUNDLE" || {
   exit 1
 }
 tree_sitter_license_bundle="$THIRD_PARTY_NOTICES_BUNDLE_DIR/TreeSitter-LICENSE.txt"
-grep -Fq 'SwiftTreeSitter 0.25.0' "$tree_sitter_license_bundle" || {
+grep -Fxq 'SwiftTreeSitter (08ef81eb8620617b55b08868126707ad72bf754f)' "$tree_sitter_license_bundle" || {
   echo "packaged SwiftTreeSitter notice is incomplete" >&2
   exit 1
 }
@@ -943,7 +909,7 @@ if [[ -z "$resolved_code_sign_identity" && "$BUILD_CONFIGURATION" == "debug" ]];
 fi
 resolved_code_sign_identity="${resolved_code_sign_identity:--}"
 if [[ -n "$CLOUD_PROVISIONING_PROFILE" ]]; then
-  if [[ "$resolved_code_sign_identity" == "-" && "$BUILD_CONFIGURATION" == "debug" ]]; then
+  if [[ "$resolved_code_sign_identity" == "-" ]]; then
     echo "CloudKit development packaging requires a matching Apple code-signing identity" >&2
     exit 1
   fi
@@ -1074,7 +1040,7 @@ shortcut_extension_sign_arguments+=(--entitlements "$shortcut_extension_entitlem
 "$CODESIGN_TOOL" "${shortcut_extension_sign_arguments[@]}" "$SHORTCUT_EXTENSION_BUNDLE"
 "$CODESIGN_TOOL" "${code_sign_arguments[@]}" "$APP_BUNDLE"
 "$CODESIGN_TOOL" --verify --deep --strict --verbose=2 "$APP_BUNDLE"
-if [[ -n "$CLOUD_PROVISIONING_PROFILE" && "$resolved_code_sign_identity" != "-" ]]; then
+if [[ -n "$CLOUD_PROVISIONING_PROFILE" ]]; then
   cloud_environment="Development"
   if [[ "$BUILD_CONFIGURATION" == "release" ]]; then
     cloud_environment="Production"

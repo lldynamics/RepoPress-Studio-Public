@@ -4,6 +4,65 @@ import XCTest
 @testable import PublishingAICore
 
 final class AIChatModelCatalogSelectionTests: XCTestCase {
+  func testOpenAILegacySelectionsResolveWithoutRewritingProfilesOrManualModels() throws {
+    var current = AIProviderConfig(preset: .openAICompatible)
+    current.applyPresetDefaults()
+    XCTAssertEqual(current.model, "gpt-6-luna")
+    for id in ["gpt-4.1", "gpt-4.1-mini", "gpt-4.1-2025-04-14", "gpt-4.1-mini-2025-04-14"] {
+      let original = AIProviderConfig(
+        preset: .openAICompatible, baseURL: "https://API.OPENAI.COM:443/v1/", model: id,
+        requiresAPIKey: true, advancedSettings: .init(systemPrompt: "fixture", temperature: 0.2))
+      let restored = try JSONDecoder().decode(
+        AIProviderConfig.self, from: JSONEncoder().encode(original))
+      XCTAssertEqual(restored, original)
+      XCTAssertEqual(restored.model, id)
+      XCTAssertEqual(restored.normalizedModel, "gpt-6-luna")
+      XCTAssertEqual(restored.capabilityCacheKey.model, "gpt-6-luna")
+      for task in AIModelTaskKind.allCases {
+        let routed = AIChatModelCatalog.config(for: task, baseConfig: restored)
+        var expected = original
+        expected.model = "gpt-6-luna"
+        XCTAssertEqual(routed, expected, "\(id) \(task)")
+        XCTAssertEqual(routed.dataSharingConsentIdentifier, original.dataSharingConsentIdentifier)
+      }
+      for grade in AIChatModelGrade.allCases {
+        let view = AIChatModelSelectionPresentationService.presentation(
+          grade: grade, selectedModel: id, config: current)
+        XCTAssertEqual(view.activeModel, "gpt-6-luna")
+        XCTAssertEqual(view.modelCandidates, ["gpt-6-luna"])
+        XCTAssertEqual(view.canEditCustomModel, grade == .custom)
+      }
+      var manual = original
+      manual.preset = .custom
+      XCTAssertEqual(manual.normalizedRequestModel, id)
+    }
+    XCTAssertEqual(
+      AIChatModelCatalog.model(for: .custom, config: current, currentModel: "gpt-6.1-terra"),
+      "gpt-6.1-terra")
+    for id in ["gpt-4.1-nano", "gpt-4.1-mini-2099-01-01", "user/gpt-4.1", "gpt-6.1-terra", ""] {
+      current.model = id
+      for grade in AIChatModelGrade.allCases {
+        XCTAssertEqual(AIChatModelCatalog.model(for: grade, config: current, currentModel: id), id)
+      }
+    }
+  }
+
+  func testSameNamedLegacyModelsOutsideTheExactOpenAIOriginAreNotMigrated() {
+    for address in [
+      "https://api.openai.com:444/v1", "http://api.openai.com/v1", "https://api.openai.com/v1?",
+      "https://api.openai.com/v1#note", "https://api.openai.com/V1", "https://api.openai.com/v1//",
+      "https://user@api.openai.com/v1", "https://api.openai.com/%761", "https://api.openai.com:/v1",
+      "https://api.openai.com.other.example/v1", "https://api.openai.com/proxy/v1", "",
+    ] {
+      let config = AIProviderConfig(
+        preset: .openAICompatible, baseURL: address, model: "gpt-4.1-mini")
+      XCTAssertEqual(config.normalizedRequestModel, "gpt-4.1-mini", address)
+      XCTAssertEqual(
+        AIChatModelCatalog.modelCandidates(activeModel: "gpt-4.1", config: config),
+        ["gpt-4.1", "gpt-4.1-mini"], address)
+    }
+  }
+
   func testModelGradesAndTaskKindsExposeDistinctStablePickerValues() {
     let grades = AIChatModelGrade.allCases
     XCTAssertEqual(grades.map(\.id), grades.map(\.rawValue))

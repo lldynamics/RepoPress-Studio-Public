@@ -8,14 +8,14 @@ final class WorkbenchAgentKnowledgeServiceTests: XCTestCase {
     let rootURL = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: rootURL) }
     let library = KnowledgeLibraryService(rootURL: rootURL.appendingPathComponent("library"))
-    let allowedID = try await commit(
+    let allowedID = try await TestWorkbenchFactory.commitKnowledgeDocument(
       title: "允许远程检索",
       text: "共享资料中的关键词和正文。",
       sourceURL: URL(string: "https://example.com/allowed"),
       allowsRemoteAIUse: true,
       library: library
     )
-    _ = try await commit(
+    _ = try await TestWorkbenchFactory.commitKnowledgeDocument(
       title: "禁止远程检索",
       text: "共享资料中的关键词和私有正文。",
       sourceURL: URL(string: "https://example.com/private"),
@@ -42,7 +42,7 @@ final class WorkbenchAgentKnowledgeServiceTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: rootURL) }
     let library = KnowledgeLibraryService(rootURL: rootURL.appendingPathComponent("library"))
     for index in 0..<12 {
-      _ = try await commit(
+      _ = try await TestWorkbenchFactory.commitKnowledgeDocument(
         title: "边界资料 \(index)",
         text: "边界查询词 \(index) 可检索。",
         allowsRemoteAIUse: true,
@@ -85,7 +85,7 @@ final class WorkbenchAgentKnowledgeServiceTests: XCTestCase {
     let rootURL = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: rootURL) }
     let library = KnowledgeLibraryService(rootURL: rootURL.appendingPathComponent("library"))
-    let documentID = try await commit(
+    let documentID = try await TestWorkbenchFactory.commitKnowledgeDocument(
       title: "稳定资料",
       text: String(repeating: "稳定正文 ", count: 11_000),
       allowsRemoteAIUse: true,
@@ -111,7 +111,7 @@ final class WorkbenchAgentKnowledgeServiceTests: XCTestCase {
     let rootURL = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: rootURL) }
     let library = KnowledgeLibraryService(rootURL: rootURL.appendingPathComponent("library"))
-    let documentID = try await commit(
+    let documentID = try await TestWorkbenchFactory.commitKnowledgeDocument(
       title: "长资料",
       text: (0..<2_000).map { "段落\($0)：后段可读取的资料正文。" }.joined(separator: "\n"),
       allowsRemoteAIUse: true,
@@ -145,7 +145,7 @@ final class WorkbenchAgentKnowledgeServiceTests: XCTestCase {
     let rootURL = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: rootURL) }
     let library = KnowledgeLibraryService(rootURL: rootURL.appendingPathComponent("library"))
-    let deniedID = try await commit(
+    let deniedID = try await TestWorkbenchFactory.commitKnowledgeDocument(
       title: "本地私有资料",
       text: "不允许远程读取。",
       allowsRemoteAIUse: false,
@@ -161,7 +161,7 @@ final class WorkbenchAgentKnowledgeServiceTests: XCTestCase {
       XCTAssertFalse(error.localizedDescription.contains(rootURL.path))
     }
 
-    let archivedID = try await commit(
+    let archivedID = try await TestWorkbenchFactory.commitKnowledgeDocument(
       title: "已归档资料",
       text: "即使曾允许远程使用，归档后也不能读取。",
       allowsRemoteAIUse: true,
@@ -189,7 +189,7 @@ final class WorkbenchAgentKnowledgeServiceTests: XCTestCase {
     let rootURL = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: rootURL) }
     let library = KnowledgeLibraryService(rootURL: rootURL.appendingPathComponent("library"))
-    let documentID = try await commit(
+    let documentID = try await TestWorkbenchFactory.commitKnowledgeDocument(
       title: "独立授权资料",
       text: "片段读取应只取决于远程 AI 授权，不依赖本地语义索引。",
       allowsRemoteAIUse: true,
@@ -217,11 +217,11 @@ final class WorkbenchAgentKnowledgeServiceTests: XCTestCase {
     let rootURL = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: rootURL) }
     let library = KnowledgeLibraryService(rootURL: rootURL.appendingPathComponent("library"))
-    let firstID = try await commit(
+    let firstID = try await TestWorkbenchFactory.commitKnowledgeDocument(
       title: "第一份资料", text: "跨文档片段定位校验。",
       allowsRemoteAIUse: true, library: library
     )
-    let secondID = try await commit(
+    let secondID = try await TestWorkbenchFactory.commitKnowledgeDocument(
       title: "第二份资料", text: "另一份允许读取的独立内容。",
       allowsRemoteAIUse: true, library: library
     )
@@ -295,14 +295,14 @@ final class WorkbenchAgentKnowledgeServiceTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: rootURL) }
     let library = KnowledgeLibraryService(rootURL: rootURL.appendingPathComponent("library"))
     for index in 0..<5 {
-      _ = try await commit(
+      _ = try await TestWorkbenchFactory.commitKnowledgeDocument(
         title: "背景资料 \(index)",
         text: "普通长文段落，仅顺带提了一次 琥珀航线 作为举例。",
         allowsRemoteAIUse: true,
         library: library
       )
     }
-    let bestID = try await commit(
+    let bestID = try await TestWorkbenchFactory.commitKnowledgeDocument(
       title: "琥珀航线 完整技术规范",
       text: "琥珀航线 的核心架构、路由协议与 琥珀航线 故障恢复指南。",
       allowsRemoteAIUse: true,
@@ -314,30 +314,6 @@ final class WorkbenchAgentKnowledgeServiceTests: XCTestCase {
       limit: 1
     )
     XCTAssertEqual(hits.first?.documentID, bestID)
-  }
-
-  private func commit(
-    title: String,
-    text: String,
-    sourceURL: URL? = nil,
-    allowsRemoteAIUse: Bool,
-    library: KnowledgeLibraryService
-  ) async throws -> UUID {
-    let hash = KnowledgeChunkingService.contentHash(for: text)
-    let candidate = KnowledgeImportCandidate(
-      kind: .markdown,
-      title: title,
-      sourceURL: sourceURL,
-      sourceName: "\(title).md",
-      allowsRemoteAIUse: allowsRemoteAIUse,
-      originalContentHash: hash,
-      normalizedText: text,
-      normalizedContentHash: hash,
-      sections: [KnowledgeExtractedSection(headingPath: title, text: text)]
-    )
-    let preview = KnowledgeImportPreview(sourceName: "fixture", candidates: [candidate])
-    let result = try await library.commit(preview)
-    return try XCTUnwrap(result.documentIDs.first)
   }
 
   private func temporaryDirectory() throws -> URL {

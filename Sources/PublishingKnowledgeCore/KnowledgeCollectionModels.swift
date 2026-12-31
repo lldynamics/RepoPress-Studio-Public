@@ -239,6 +239,29 @@ public enum KnowledgeFolderScope: Hashable, Sendable {
   case folder(UUID)
   case smartCollection(KnowledgeSmartCollectionRule)
   case savedCollection(KnowledgeSavedCollection)
+
+  /// Freeze one scope per list projection, including its cycle-safe subtree.
+  package func matcher(folders: [KnowledgeFolder], pinnedIDs: Set<UUID>)
+    -> (KnowledgeDocument) -> Bool
+  {
+    let smart = KnowledgeSmartCollectionService()
+    switch self {
+    case .all: return { _ in true }
+    case .unfiled: return { $0.folderID == nil }
+    case .corpusRole(let expected):
+      return {
+        KnowledgeCorpusRole.resolve(
+          allowsRemoteAIUse: $0.allowsRemoteAIUse, isPinned: pinnedIDs.contains($0.id)
+        ) == expected
+      }
+    case .folder(let id):
+      let allowed = KnowledgeFolder.descendantFolderIDs(of: id, in: folders)
+      return { $0.folderID.map(allowed.contains) ?? false }
+    case .smartCollection(let rule): return { smart.matches($0, rule: rule) }
+    case .savedCollection(let collection):
+      return { smart.matches($0, rules: collection.rules, matchMode: collection.matchMode) }
+    }
+  }
 }
 
 public enum KnowledgeSmartCollectionKind: String, Codable, CaseIterable, Identifiable, Sendable {

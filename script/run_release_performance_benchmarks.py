@@ -407,7 +407,7 @@ def run_lane(args: argparse.Namespace) -> int:
         },
     )
     swift_home = Path(
-        os.environ.get("SWIFT_BUILD_HOME", "/private/tmp/personal-site-publisher-performance-swift-home")
+        os.environ.get("SWIFT_BUILD_HOME", str(ROOT / ".build/tmp/performance-swift-home"))
     ).expanduser()
     environment = os.environ.copy()
     environment.update(
@@ -471,7 +471,6 @@ def run_lane(args: argparse.Namespace) -> int:
             "test",
             "--configuration",
             "release",
-            "--disable-sandbox",
             "--skip-build",
             "--filter",
             "SiteMaintenanceRelationBenchmarkTests/testGeneratedRelationScanScaleBaseline",

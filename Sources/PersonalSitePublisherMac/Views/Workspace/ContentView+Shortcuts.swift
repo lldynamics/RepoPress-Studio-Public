@@ -3,16 +3,22 @@ import PublishingDomainContracts
 import PublishingKnowledgeCore
 import SwiftUI
 
-enum ShortcutPendingConfirmation: Identifiable {
+enum ShortcutPendingConfirmation {
   case newArticle
   case quickNote(text: String, title: String?, isPrivate: Bool)
   case saveWeb(url: URL, title: String?)
 
-  var id: String {
+  var message: String {
     switch self {
-    case .newArticle: return "new-article"
-    case .quickNote(let text, let title, _): return "quick-note:\(title ?? ""):\(text.prefix(64))"
-    case .saveWeb(let url, _): return "save-web:\(url.absoluteString)"
+    case .newArticle: return String(localized: "新建文章")
+    case .quickNote(let text, let title, let isPrivate):
+      let visibility = isPrivate ? String(localized: "私密") : String(localized: "非私密")
+      let heading = title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+      let preview = text.prefix(320)
+      let excerpt = String(preview) + (preview.endIndex == text.endIndex ? "" : "…")
+      return [visibility, heading.map { String($0.prefix(64)) }, excerpt]
+        .compactMap { $0 }.joined(separator: "\n")
+    case .saveWeb(let url, _): return url.absoluteString
     }
   }
 }
@@ -27,11 +33,42 @@ struct ShortcutPendingAlert: Identifiable {
 final class ShortcutExecutionPromptCenter: ObservableObject {
   static let shared = ShortcutExecutionPromptCenter()
 
-  @Published var pendingConfirmation: ShortcutPendingConfirmation?
+  struct Ticket: Identifiable {
+    let id = UUID()
+    let request: ShortcutPendingConfirmation
+  }
+
+  @Published private(set) var ticket: Ticket?
   @Published var pendingAlert: ShortcutPendingAlert?
+  private var waiting: [Ticket] = []
+  private var isDismissing = false
 
   func requestConfirmation(_ request: ShortcutPendingConfirmation) {
-    pendingConfirmation = request
+    guard waiting.count + (ticket == nil ? 0 : 1) < 8 else {
+      presentAlert(
+        title: String(localized: "快捷指令等待确认"),
+        message: String(localized: "待确认的请求已满。处理当前请求后，请重新运行这条快捷指令。"))
+      return
+    }
+    let next = Ticket(request: request)
+    if ticket == nil && !isDismissing {
+      ticket = next
+    } else {
+      waiting.append(next)
+    }
+  }
+
+  @discardableResult
+  func finish(_ id: UUID) -> ShortcutPendingConfirmation? {
+    guard let current = ticket, current.id == id else { return nil }
+    isDismissing = true
+    ticket = nil
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      self.isDismissing = false
+      if !self.waiting.isEmpty { self.ticket = self.waiting.removeFirst() }
+    }
+    return current.request
   }
 
   func presentAlert(title: String, message: String) {
@@ -167,26 +204,30 @@ struct ShortcutExecutionPromptModifier: ViewModifier {
   let onConfirm: @MainActor (ShortcutPendingConfirmation) -> Void
 
   func body(content: Content) -> some View {
+    let ticket = promptCenter.ticket
     content
       .confirmationDialog(
         confirmationTitle,
         isPresented: Binding(
-          get: { promptCenter.pendingConfirmation != nil },
-          set: { if !$0 { promptCenter.pendingConfirmation = nil } }
+          get: { ticket != nil },
+          set: { presented in
+            guard !presented, let ticket else { return }
+            // The dialog may write its binding before dispatching a button action.
+            Task { @MainActor in promptCenter.finish(ticket.id) }
+          }
         ),
         titleVisibility: .visible
       ) {
-        if let pending = promptCenter.pendingConfirmation {
+        if let ticket {
           Button(String(localized: "继续")) {
-            promptCenter.pendingConfirmation = nil
-            onConfirm(pending)
+            if let request = promptCenter.finish(ticket.id) { onConfirm(request) }
           }
           Button(String(localized: "取消"), role: .cancel) {
-            promptCenter.pendingConfirmation = nil
+            promptCenter.finish(ticket.id)
           }
         }
       } message: {
-        Text(verbatim: confirmationMessage)
+        Text(verbatim: ticket?.request.message ?? "")
       }
       .alert(
         promptCenter.pendingAlert?.title ?? "",
@@ -204,7 +245,7 @@ struct ShortcutExecutionPromptModifier: ViewModifier {
   }
 
   private var confirmationTitle: String {
-    switch promptCenter.pendingConfirmation {
+    switch promptCenter.ticket?.request {
     case .newArticle: return String(localized: "新建文章")
     case .quickNote: return String(localized: "快捷笔记")
     case .saveWeb: return String(localized: "保存到 RepoPress")
@@ -212,19 +253,6 @@ struct ShortcutExecutionPromptModifier: ViewModifier {
     }
   }
 
-  private var confirmationMessage: String {
-    switch promptCenter.pendingConfirmation {
-    case .newArticle:
-      return String(localized: "新建文章")
-    case .quickNote(let text, let title, _):
-      return title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        ?? String(text.prefix(120))
-    case .saveWeb(let url, _):
-      return url.absoluteString
-    case nil:
-      return ""
-    }
-  }
 }
 
 extension ContentView {

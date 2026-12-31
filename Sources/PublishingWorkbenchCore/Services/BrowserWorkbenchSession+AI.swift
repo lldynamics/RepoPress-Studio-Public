@@ -14,7 +14,14 @@ extension BrowserWorkbenchSession {
       let draft = try currentDraft(
         id(payload), store: store, includeLocal: allowsLocalDraft(payload))
       guard optionalBoolean(payload["confirmed"]) == true else { throw Self.invalid }
-      guard !store.aiStore.aiChatConversations(for: draft.id).isEmpty else { return ["items": []] }
+      // The browser can submit history as plain text without its provenance.
+      // Re-evaluate eligibility after the Mac permission prompt as well.
+      func shareableHistory() -> [AIConversation] {
+        store.aiStore.aiChatConversations(for: draft.id).filter {
+          !store.aiStore.requiresLocalHistory($0)
+        }
+      }
+      guard !shareableHistory().isEmpty else { return ["items": []] }
       guard await authorizeSiteAction("允许此浏览器读取文章的 AI 对话？", draft.title) else {
         throw BrowserWorkbenchFailure(status: 403, message: "Mac 未允许读取对话。")
       }
@@ -22,7 +29,7 @@ extension BrowserWorkbenchSession {
       try requireEnabled("writing")
       _ = try currentDraft(draft.id, store: store, includeLocal: allowsLocalDraft(payload))
       return [
-        "items": store.aiStore.aiChatConversations(for: draft.id).prefix(8).map { chat in
+        "items": shareableHistory().prefix(8).map { chat in
           [
             "id": chat.id.uuidString, "title": chat.title ?? draft.title,
             "messages": chat.messages.suffix(20).map {

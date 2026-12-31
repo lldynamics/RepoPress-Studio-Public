@@ -1,4 +1,8 @@
-import { handoffHeading, snapshotLabels, snapshotMetadata, computeBodyHunks, applySelectedBodyHunks, historyKey, moveHistory, recycleLocator, rollbackTarget } from './article-history.mjs';
+import { routeForFile, slugImpactFor, slugEdits, verifySlugEdit } from './article-slugs.mjs';
+import { withRegexWorker } from './regex-work.mjs';
+import flow from '../PersonalSitePublisherMac/Resources/workbench-flow.js';
+import { handoffHeading, snapshotReview, snapshotDiff, snapshotEdit, verifyRestoredVersion,
+  historyKey, moveHistory, recycleLocator, rollbackTarget } from './article-history.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync, constants, fchmodSync, fsyncSync, fstatSync, linkSync, lstatSync, mkdirSync, opendirSync,
@@ -19,6 +23,8 @@ export const maximumReplaceTargets = 200;
 export const maximumMarkdownBytes = 1024 * 1024;
 const maximumFiles = 1000;
 const maximumDeferredHeaderBytes = 1024;
+// Only a validated database snapshot may supply a complete serialized file.
+const reviewedSource = Symbol('reviewed snapshot source');
 const rescanCompletion = Symbol('changed completion inventory');
 const maximumCompletionCacheBytes = 2 * 1024 * 1024;
 const maximumEntries = 5000;
@@ -337,15 +343,6 @@ function slugifySegment(value) {
     .slice(0, 64) || 'article';
 }
 
-function routeForFile(relative, slug) {
-  const slash = relative.lastIndexOf('/');
-  const folder = relative.slice(0, slash + 1);
-  const stem = relative.slice(slash + 1, -3); // All callers have a validated .md path.
-  const custom = slug?.trim();
-  const leaf = custom ? custom.replace(/^\/+|\/+$/gu, '') : (stem === 'index' ? '' : stem);
-  return '/' + (leaf ? folder + leaf : folder.slice(0, -1));
-}
-
 function isLocalDraftID(id) {
   return typeof id === 'string' && /^local:[0-9a-f-]{36}$/u.test(id);
 }
@@ -360,7 +357,7 @@ function validWritingCaret(body, caret) {
 function localDraftVersion(row) {
   return digest(Buffer.from(JSON.stringify([
     row.title, row.summary, row.slug, row.date, row.tags_json, row.categories_json,
-    row.authors_json, row.cover_attachment_id, row.body, row.updated_at
+    row.authors_json, row.cover_attachment_id, row.body, row.updated_at, Boolean(row.is_private)
   ])));
 }
 
@@ -624,6 +621,7 @@ export class MarkdownStore {
       date: row.date || '',
       updatedAt: row.updated_at,
       siteDraft: undefined,
+      isPrivate: Boolean(row.is_private),
       localDraft: true,
       tags,
       categories
@@ -631,41 +629,15 @@ export class MarkdownStore {
   }
 
   localDraftDocument(row) {
-    const tags = JSON.parse(row.tags_json || '[]');
-    const categories = JSON.parse(row.categories_json || '[]');
-    const authors = JSON.parse(row.authors_json || '[]');
     const meta = {
-      title: row.title,
-      summary: row.summary || '',
+      ...this.localDraftRow(row),
       slug: row.slug ?? '',
-      date: row.date || '',
-      tags,
-      categories,
-      authors,
-      coverAttachmentID: row.cover_attachment_id || '',
-      siteDraft: undefined
+      authors: JSON.parse(row.authors_json || '[]'),
+      coverAttachmentID: row.cover_attachment_id || ''
     };
     return {
-      id: row.id,
-      title: meta.title,
-      summary: meta.summary,
-      slug: meta.slug,
-      date: meta.date,
-      tags,
-      categories,
-      authors,
-      coverAttachmentID: meta.coverAttachmentID,
-      siteDraft: undefined,
-      isLocalDraft: true,
-      localDraft: true,
-      folder: '',
-      route: '',
-      updatedAt: row.updated_at,
-      body: row.body,
-      version: row.version,
-      filePending: false,
-      attachments: [],
-      figures: [],
+      ...meta, isLocalDraft: true, body: row.body, version: row.version,
+      filePending: false, attachments: [], figures: [],
       seo: buildSEO(meta, row.body, '', this.siteUrl)
     };
   }
@@ -1085,16 +1057,31 @@ export class MarkdownStore {
     return this.document(file, id, publication);
   }
 
+  // Inventory scans need the same parsed text as an editor, without opening
+  // media directories, hashing a revision or computing publishing state.
+  #scanDocument(id) {
+    if (isLocalDraftID(id)) return this.open(id);
+    const file = this.read(id);
+    if (!this.structured) {
+      const body = visibleBody(file.bytes);
+      return { ...this.row(file, id, body), body };
+    }
+    const { meta, body, structured } = this.parseFile(file);
+    return {
+      id, body, title: meta.title, summary: meta.summary, date: meta.date,
+      tags: meta.tags, categories: meta.categories, slug: structured ? meta.slug : null,
+      siteDraft: structured ? meta.siteDraft : undefined,
+      route: routeForFile(file.relative, meta.slug)
+    };
+  }
+
   document(file, id, publication) {
-    const rawBody = visibleBody(file.bytes);
     const ver = revision(file.info, file.bytes);
     if (!this.structured) {
-      return { ...this.row(file, id, rawBody), body: rawBody, version: ver };
+      const body = visibleBody(file.bytes);
+      return { ...this.row(file, id, body), body, version: ver };
     }
-    const parsed = parseMarkdownDocument(rawBody, file.relative, {
-      defaultFormat: this.frontMatterFormat,
-      structured: true
-    });
+    const parsed = this.parseFile(file);
     const folder = file.relative.includes('/') ? file.relative.slice(0, file.relative.lastIndexOf('/')) : '';
     const route = routeForFile(file.relative, parsed.meta.slug);
     const updatedAt = new Date(Number(file.info.mtimeMs)).toISOString();
@@ -1130,7 +1117,7 @@ export class MarkdownStore {
     };
   }
 
-  create(title, requestID = randomUUID(), { template = '', localDraft = false } = {}) {
+  create(title, requestID = randomUUID(), { template = '', localDraft = false, isPrivate = false } = {}) {
     if (typeof title !== 'string' || !title.isWellFormed() || !title.trim() ||
         title.length > 500 || /[\r\n\u0000]/u.test(title)) {
       throw new WorkbenchError(400, 'Enter a title on a single line.');
@@ -1168,6 +1155,7 @@ export class MarkdownStore {
         categories_json: '[]',
         authors_json: '[]',
         cover_attachment_id: '',
+        is_private: Number(isPrivate === true),
         body: starterBody,
         created_at: nowISO,
         updated_at: nowISO,
@@ -1177,12 +1165,12 @@ export class MarkdownStore {
       this.database.db.prepare(`
         INSERT INTO local_drafts (
           id, site_id, title, summary, slug, date, tags_json, categories_json,
-          authors_json, cover_attachment_id, body, version, created_at, updated_at, request_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          authors_json, cover_attachment_id, body, version, created_at, updated_at, request_id, is_private
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         row.id, row.site_id, row.title, row.summary, row.slug, row.date, row.tags_json,
         row.categories_json, row.authors_json, row.cover_attachment_id, row.body,
-        row.version, row.created_at, row.updated_at, row.request_id
+        row.version, row.created_at, row.updated_at, row.request_id, row.is_private
       );
       return this.localDraftDocument(row);
     }
@@ -1249,6 +1237,7 @@ export class MarkdownStore {
         categories_json: JSON.stringify(nextCats),
         authors_json: JSON.stringify(nextAuthors),
         cover_attachment_id: nextCover,
+        is_private: typeof payload.isPrivate === 'boolean' ? Number(payload.isPrivate) : existing.is_private,
         body,
         updated_at: nowISO
       };
@@ -1259,12 +1248,12 @@ export class MarkdownStore {
         const result = db.prepare(`
           UPDATE local_drafts
           SET title = ?, summary = ?, slug = ?, date = ?, tags_json = ?, categories_json = ?,
-              authors_json = ?, cover_attachment_id = ?, body = ?, version = ?, updated_at = ?
+              authors_json = ?, cover_attachment_id = ?, body = ?, version = ?, updated_at = ?, is_private = ?
           WHERE id = ? AND site_id = ? AND version = ?
         `).run(
           updated.title, updated.summary, updated.slug, updated.date, updated.tags_json,
           updated.categories_json, updated.authors_json, updated.cover_attachment_id,
-          updated.body, updated.version, updated.updated_at, id, this.siteID, version
+          updated.body, updated.version, updated.updated_at, updated.is_private, id, this.siteID, version
         );
         if (!result.changes) throw conflict();
         this.recordEditActivity(id, updated.title, existing.body, body);
@@ -1280,49 +1269,8 @@ export class MarkdownStore {
       const file = { relative, ...readFile(path, maximumMarkdownBytes) };
       if (revision(file.info, file.bytes) !== version) throw conflict();
 
-      const currentVisible = visibleBody(file.bytes);
-      let targetText;
-      let prevBodyForActivity = currentVisible;
-      let nextTitleForActivity = '';
-
-      if (!this.structured) {
-        if (currentVisible === body) return this.document(file, id, publication);
-        targetText = body;
-      } else {
-        const parsed = parseMarkdownDocument(currentVisible, relative, {
-          defaultFormat: this.frontMatterFormat,
-          structured: true
-        });
-        prevBodyForActivity = parsed.body;
-        if (!parsed.structured) {
-          if (currentVisible === body) return this.document(file, id, publication);
-          targetText = body;
-          nextTitleForActivity = parsed.meta.title;
-        } else {
-          const updates = {
-            body,
-            ...(payload.title !== undefined ? { title: validateTextValue(payload.title, 'Title', 500) } : {}),
-            ...(payload.summary !== undefined ? { summary: validateTextValue(payload.summary, 'Summary', 2000) } : {}),
-            ...(payload.slug !== undefined && payload.slug !== null ? { slug: validateTextValue(payload.slug, 'Slug', 200) } : {}),
-            ...(payload.date !== undefined ? { date: validateTextValue(payload.date, 'Date', 64) } : {}),
-            ...(payload.tags !== undefined ? { tags: sanitizeStringArray(payload.tags, parsed.meta.tags) } : {}),
-            ...(payload.categories !== undefined ? { categories: sanitizeStringArray(payload.categories, parsed.meta.categories) } : {}),
-            ...(payload.authors !== undefined ? { authors: sanitizeStringArray(payload.authors, parsed.meta.authors) } : {}),
-            ...(payload.aliases !== undefined ? { aliases: sanitizeStringArray(payload.aliases, parsed.meta.aliases || []) } : {}),
-            ...(payload.coverAttachmentID !== undefined ? { coverAttachmentID: validateTextValue(payload.coverAttachmentID, 'Cover', 256) } : {}),
-            ...(typeof payload.siteDraft === 'boolean' ? { siteDraft: payload.siteDraft } : {}),
-            ...(typeof payload.isPrivate === 'boolean' ? { isPrivate: payload.isPrivate } : {})
-          };
-          nextTitleForActivity = updates.title ?? parsed.meta.title;
-          targetText = serializeMarkdownDocument(parsed, updates, { defaultFormat: this.frontMatterFormat });
-          if (targetText === currentVisible) return this.document(file, id, publication);
-        }
-      }
-
-      const encoded = encodedEdit(file.bytes, targetText);
-      if (encoded.length > maximumMarkdownBytes) {
-        throw new WorkbenchError(413, 'The Markdown file exceeds 1 MiB.');
-      }
+      const { encoded, prevBodyForActivity, nextTitleForActivity } = this.#siteEdit(file, payload);
+      if (!encoded) return this.document(file, id, publication);
       writeFileAtomically(path, encoded, { previous: version, mode: file.info.mode, parentDescriptor });
       const written = { relative, ...readFile(path, maximumMarkdownBytes) };
       if (!written.bytes.equals(encoded)) throw conflict();
@@ -1337,6 +1285,43 @@ export class MarkdownStore {
     });
   }
 
+  // Prepare bytes with the exact same serializer, BOM and line ending rules
+  // for batch preflight and for the final revision-checked write.
+  #siteEdit(file, payload) {
+    const { body } = payload;
+    const currentVisible = visibleBody(file.bytes);
+    const parsed = parseMarkdownDocument(currentVisible, file.relative, {
+      defaultFormat: this.frontMatterFormat, structured: this.structured
+    });
+    let targetText = body;
+    let nextTitleForActivity = this.structured ? parsed.meta.title : '';
+    if (payload[reviewedSource] !== undefined) {
+      targetText = payload[reviewedSource];
+      nextTitleForActivity = payload.title;
+    } else if (parsed.structured) {
+      const updates = {
+        body,
+        ...(payload.title !== undefined ? { title: validateTextValue(payload.title, 'Title', 500) } : {}),
+        ...(payload.summary !== undefined ? { summary: validateTextValue(payload.summary, 'Summary', 2000) } : {}),
+        ...(payload.slug !== undefined && payload.slug !== null ? { slug: validateTextValue(payload.slug, 'Slug', 200) } : {}),
+        ...(payload.date !== undefined ? { date: validateTextValue(payload.date, 'Date', 64) } : {}),
+        ...(payload.tags !== undefined ? { tags: sanitizeStringArray(payload.tags, parsed.meta.tags) } : {}),
+        ...(payload.categories !== undefined ? { categories: sanitizeStringArray(payload.categories, parsed.meta.categories) } : {}),
+        ...(payload.authors !== undefined ? { authors: sanitizeStringArray(payload.authors, parsed.meta.authors) } : {}),
+        ...(payload.aliases !== undefined ? { aliases: sanitizeStringArray(payload.aliases, parsed.meta.aliases || []) } : {}),
+        ...(payload.coverAttachmentID !== undefined ? { coverAttachmentID: validateTextValue(payload.coverAttachmentID, 'Cover', 256) } : {}),
+        ...(typeof payload.siteDraft === 'boolean' ? { siteDraft: payload.siteDraft } : {}),
+        ...(typeof payload.isPrivate === 'boolean' ? { isPrivate: payload.isPrivate } : {})
+      };
+      nextTitleForActivity = updates.title ?? parsed.meta.title;
+      targetText = serializeMarkdownDocument(parsed, updates, { defaultFormat: this.frontMatterFormat });
+    }
+    if (targetText === currentVisible) return {};
+    const encoded = encodedEdit(file.bytes, targetText);
+    if (encoded.length > maximumMarkdownBytes) throw new WorkbenchError(413, 'The Markdown file exceeds 1 MiB.');
+    return { encoded, prevBodyForActivity: parsed.body, nextTitleForActivity };
+  }
+
   slugPreview(payload) {
     const doc = this.open(payload.id, { localDraft: Boolean(payload.localDraft) });
     if (doc.isLocalDraft) {
@@ -1349,191 +1334,65 @@ export class MarkdownStore {
     };
   }
 
-  slugImpact({ id, slug }) {
-    if (!id || isLocalDraftID(id)) {
-      throw new WorkbenchError(400, 'Slug redirect impact is only available for site articles.');
+  *#slugSources(excluded) {
+    for (const rel of this.paths().sort()) {
+      const id = fileID(rel);
+      if (id === excluded) continue;
+      let source;
+      try { source = this.open(id); } catch (error) { skipChangedFile(error); continue; }
+      yield { rel, source };
     }
-    const targetDoc = this.open(id);
-    const relative = relativePath(id).join('/');
-    const oldRoute = routeForFile(relative, targetDoc.slug);
-    const nextSlug = typeof slug === 'string' ? slug.trim() : '';
-    const newRoute = routeForFile(relative, nextSlug);
-    const normOld = oldRoute.replace(/\/+$/u, '').toLowerCase();
-    const oldStem = basename(relative, '.md').toLowerCase();
-    const oldSlugNorm = (targetDoc.slug || '').trim().replace(/^\/+|\/+$/gu, '').toLowerCase();
-    const newSlugLeaf = nextSlug.replace(/^\/+|\/+$/gu, '') || (oldStem === 'index' ? '' : oldStem);
-    const existingAliases = Array.isArray(targetDoc.aliases) ? targetDoc.aliases : [];
-
-    const maskCodeInBody = body => {
-      const lines = String(body || '').split('\n');
-      let fence = null;
-      return lines.map(line => {
-        const marker = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
-        if (fence) {
-          if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = null;
-          return ' '.repeat(line.length);
-        }
-        if (marker) { fence = marker[1]; return ' '.repeat(line.length); }
-        return line.replace(/(`+)([^`]*?)\1/gu, span => ' '.repeat(span.length));
-      }).join('\n');
-    };
-
-    const impactedArticles = [];
-    if (oldRoute !== newRoute) {
-      for (const rel of this.paths()) {
-        const sourceID = fileID(rel);
-        if (sourceID === id) continue;
-        let source;
-        try { source = this.open(sourceID); } catch { continue; }
-        const body = source.body || '';
-        const prose = maskCodeInBody(body);
-        const matches = [];
-        for (const m of prose.matchAll(/(?<!!)\[([^\]]*)\]\(([^)\s]+)\)/gu)) {
-          const fullHref = m[2];
-          if (/^[a-z][a-z0-9+.-]*:|^\/\//iu.test(fullHref)) continue;
-          const suffixIdx = fullHref.search(/[?#]/u);
-          const rawPath = suffixIdx >= 0 ? fullHref.slice(0, suffixIdx) : fullHref;
-          const suffix = suffixIdx >= 0 ? fullHref.slice(suffixIdx) : '';
-          let decoded;
-          try { decoded = decodeURIComponent(rawPath).replace(/\/+$/u, '').toLowerCase(); }
-          catch { continue; }
-          const resolved = decoded.startsWith('/')
-            ? decoded
-            : '/' + join(dirname(rel), decoded).replace(/\\/gu, '/').replace(/^\/+/u, '').replace(/\/+$/u, '');
-          if (resolved === normOld) {
-            const hrefStart = m.index + m[0].lastIndexOf('(') + 1;
-            const trailingSlash = rawPath.endsWith('/') && newRoute !== '/' ? '/' : '';
-            matches.push({
-              kind: 'link',
-              start: hrefStart,
-              end: hrefStart + fullHref.length,
-              raw: fullHref,
-              replacement: newRoute + trailingSlash + suffix,
-              excerpt: body.slice(Math.max(0, m.index - 24), m.index + m[0].length + 32).replace(/\s+/gu, ' ').trim()
-            });
-          }
-        }
-        for (const m of prose.matchAll(/\[\[([^\]|\n]+)(\|[^\]\n]+)?\]\]/gu)) {
-          const rawTarget = m[1];
-          const trimmed = rawTarget.trim();
-          const suffixIdx = trimmed.search(/[?#]/u);
-          const basePart = (suffixIdx >= 0 ? trimmed.slice(0, suffixIdx) : trimmed).replace(/\/+$/u, '').toLowerCase();
-          const suffix = suffixIdx >= 0 ? trimmed.slice(suffixIdx) : '';
-          const matchedOld = basePart === normOld || (oldSlugNorm && basePart === oldSlugNorm);
-          if (matchedOld) {
-            const targetStart = m.index + 2;
-            const replacementCore = trimmed.startsWith('/') ? newRoute : (newSlugLeaf || newRoute);
-            matches.push({
-              kind: 'wikilink',
-              start: targetStart,
-              end: targetStart + rawTarget.length,
-              raw: rawTarget,
-              replacement: replacementCore + suffix,
-              excerpt: body.slice(Math.max(0, m.index - 24), m.index + m[0].length + 32).replace(/\s+/gu, ' ').trim()
-            });
-          }
-        }
-        if (matches.length) {
-          impactedArticles.push({
-            id: sourceID,
-            title: source.title || basename(rel, '.md'),
-            relativePath: rel,
-            version: source.version,
-            matchCount: matches.length,
-            matches
-          });
-        }
-      }
-    }
-
-    return {
-      id,
-      title: targetDoc.title,
-      version: targetDoc.version,
-      oldSlug: targetDoc.slug || '',
-      newSlug: nextSlug,
-      oldRoute,
-      newRoute,
-      unchanged: oldRoute === newRoute,
-      existingAliases,
-      impactedArticles
-    };
   }
 
-  applySlugChange({ id, version, slug, addAlias = true, updateArticleIDs = [], confirmed = false }) {
-    if (!confirmed) throw new WorkbenchError(400, 'Confirm applying the slug change.');
+  slugImpact({ id, slug }) {
+    if (!id || isLocalDraftID(id) || typeof slug !== 'string') {
+      throw new WorkbenchError(400, 'Slug redirect impact is only available for site articles.');
+    }
+    const target = this.open(id);
+    if (!this.structured || target.sourceOnly) throw new WorkbenchError(422, '请先修复文章头部，再修改网址别名。');
+    const next = validateTextValue(slug.trim(), 'Slug', 200);
+    const impact = slugImpactFor(target, relativePath(id).join('/'), next, this.#slugSources(id));
+    // The client chooses a subset, but only from the exact plan it reviewed.
+    const revisions = impact.impactedArticles.map(item => [item.id, item.version, digest(JSON.stringify(item.matches))]);
+    impact.digest = digest(JSON.stringify([this.siteID, id, target.version, impact.oldRoute, next, impact.newRoute, revisions]));
+    return impact;
+  }
+
+  applySlugChange(request) {
+    const { id, version, slug, expected, confirmed } = request;
+    if (confirmed !== true) throw new WorkbenchError(400, 'Confirm applying the slug change.');
     const impact = this.slugImpact({ id, slug });
-    const targetDoc = this.open(id);
-    if (version && targetDoc.version !== version) throw conflict();
-    if (impact.unchanged) {
-      return { article: targetDoc, oldRoute: impact.oldRoute, newRoute: impact.newRoute, aliasAdded: false, updatedReferences: [] };
+    if (version !== impact.version || expected !== impact.digest) throw conflict();
+    const target = this.open(id);
+    if (target.version !== version) throw conflict();
+    const { oldRoute, newRoute } = impact;
+    const { edits, aliasAdded } = slugEdits(impact, target, request, sourceID => this.open(sourceID));
+    // Even a successful compensating write would change the file revision.
+    // Check all final serialized bytes before the first backup or rename.
+    for (const { payload } of edits) {
+      const file = this.read(payload.id);
+      if (revision(file.info, file.bytes) !== payload.version) throw conflict();
+      const { encoded } = this.#siteEdit(file, payload);
+      if (!encoded) throw conflict();
+      const parsed = this.parseFile({ relative: file.relative, bytes: encoded });
+      verifySlugEdit(payload, parsed.meta, parsed.body, !parsed.structured);
     }
-
-    const nextAliases = [...(Array.isArray(targetDoc.aliases) ? targetDoc.aliases : [])];
-    let aliasAdded = false;
-    const canonicalOldAlias = impact.oldRoute.endsWith('/') ? impact.oldRoute : impact.oldRoute + '/';
-    if (addAlias && impact.oldRoute && impact.oldRoute !== '/' &&
-        !nextAliases.some(a => String(a).replace(/\/+$/u, '').toLowerCase() === impact.oldRoute.replace(/\/+$/u, '').toLowerCase())) {
-      nextAliases.push(canonicalOldAlias);
-      aliasAdded = true;
-    }
-
-    if (this.database) {
-      this.createSnapshot({ id, version: targetDoc.version, localDraft: false, reason: '网址别名改名前自动备份' });
-    }
-    const updatedTarget = this.save({
-      id,
-      version: targetDoc.version,
-      localDraft: false,
-      title: targetDoc.title,
-      summary: targetDoc.summary,
-      slug: impact.newSlug,
-      date: targetDoc.date,
-      tags: targetDoc.tags,
-      categories: targetDoc.categories,
-      authors: targetDoc.authors,
-      aliases: nextAliases,
-      coverAttachmentID: targetDoc.coverAttachmentID,
-      siteDraft: targetDoc.siteDraft,
-      isPrivate: targetDoc.isPrivate,
-      body: targetDoc.body
-    });
-
-    const wantedIDs = new Set(Array.isArray(updateArticleIDs) ? updateArticleIDs.map(String) : []);
-    const updatedReferences = [];
-    for (const item of impact.impactedArticles) {
-      if (!wantedIDs.has(item.id)) continue;
-      const sourceDoc = this.open(item.id);
-      if (sourceDoc.version !== item.version) continue;
-      const sorted = [...item.matches].sort((a, b) => b.start - a.start);
-      let nextBody = sourceDoc.body;
-      for (const m of sorted) {
-        if (nextBody.slice(m.start, m.end) === m.raw) {
-          nextBody = nextBody.slice(0, m.start) + m.replacement + nextBody.slice(m.end);
-        }
-      }
-      if (nextBody !== sourceDoc.body) {
-        if (this.database) {
-          this.createSnapshot({ id: item.id, version: sourceDoc.version, localDraft: false, reason: '联动更新内链前自动备份' });
-        }
-        this.save({
-          id: item.id,
-          version: sourceDoc.version,
-          localDraft: false,
-          body: nextBody
+    return this.withAtomicArticleEdits(save => {
+      let article = target;
+      const updatedReferences = [];
+      for (const { payload, reference } of edits) {
+        if (this.database) this.createSnapshot({
+          id: payload.id, version: payload.version,
+          reason: reference ? '联动更新内链前自动备份' : '网址别名改名前自动备份'
         });
-        updatedReferences.push({ id: item.id, title: item.title, replacements: sorted.length });
+        const saved = save(payload);
+        verifySlugEdit(payload, saved, saved.body, saved.sourceOnly);
+        if (reference) updatedReferences.push(reference);
+        else article = saved;
       }
-    }
-
-    return {
-      article: updatedTarget,
-      oldRoute: impact.oldRoute,
-      newRoute: impact.newRoute,
-      aliasAdded,
-      aliases: nextAliases,
-      updatedReferences
-    };
+      if (article.route !== newRoute) throw conflict();
+      return { article, oldRoute, newRoute, aliasAdded, aliases: article.aliases, updatedReferences };
+    });
   }
 
   exportMarkdown(payload) {
@@ -1670,7 +1529,7 @@ export class MarkdownStore {
   }
 
   articleBacklinks(id) {
-    const targetDoc = this.open(id);
+    const targetDoc = this.#scanDocument(id);
     const allDocs = [];
     const byRoute = new Map();
     const byTitle = new Map();
@@ -1679,14 +1538,14 @@ export class MarkdownStore {
     for (const rel of this.paths()) {
       const aid = fileID(rel);
       let d;
-      try { d = this.open(aid); } catch { continue; }
+      try { d = aid === id ? targetDoc : this.#scanDocument(aid); } catch { continue; }
       const entry = {
         id: aid,
         title: d.title || basename(rel, '.md'),
         route: d.route || '',
         relative: rel,
         stem: basename(rel, '.md'),
-        body: d.body || ''
+        references: extractTargets(d.body || '')
       };
       allDocs.push(entry);
       if (entry.route) byRoute.set(entry.route.replace(/\/+$/u, '').toLowerCase(), entry);
@@ -1695,7 +1554,7 @@ export class MarkdownStore {
       byRel.set(rel.toLowerCase(), entry);
     }
 
-    const extractTargets = body => {
+    function extractTargets(body) {
       // Preserve offsets when masking examples so excerpts still use the author's text.
       const lines = body.split('\n');
       let fence = null;
@@ -1737,7 +1596,7 @@ export class MarkdownStore {
     const outgoing = [];
     for (const source of allDocs) {
       const seen = new Set();
-      for (const ref of extractTargets(source.body)) {
+      for (const ref of source.references) {
         const target = resolveTarget(ref, source.relative);
         if (!target || target.id === source.id || seen.has(target.id)) continue;
         seen.add(target.id);
@@ -1776,6 +1635,7 @@ export class MarkdownStore {
       authors: JSON.parse(existing.authors_json || '[]'),
       coverAttachmentID: existing.cover_attachment_id || '',
       siteDraft: true,
+      isPrivate: Boolean(existing.is_private),
       body: existing.body
     }, { defaultFormat: this.frontMatterFormat });
 
@@ -1819,16 +1679,17 @@ export class MarkdownStore {
     return { ...created, previousID: id };
   }
 
+  #snapshotDocument({ id, version, localDraft }) {
+    // Capture parsed fields and original Markdown from one revision.
+    const file = localDraft || isLocalDraftID(id) ? null : this.read(id);
+    const doc = file ? this.document(file, id) : this.open(id, { localDraft });
+    if ((version !== undefined && doc.version !== version) || (!file && !doc.isLocalDraft)) throw conflict();
+    return { doc, raw: file ? visibleBody(file.bytes) : null, relative: file?.relative };
+  }
+
   createSnapshot({ id, version, localDraft = false, reason = '手动快照' }) {
     if (!this.database) throw new WorkbenchError(403, 'Version history requires a configured database.');
-    const doc = this.open(id, { localDraft });
-    if (version && doc.version !== version) throw conflict();
-
-    let rawMarkdown = null;
-    if (!doc.isLocalDraft) {
-      const file = this.read(id);
-      rawMarkdown = visibleBody(file.bytes);
-    }
+    const { doc, raw: rawMarkdown } = this.#snapshotDocument({ id, version, localDraft });
     const snapID = randomUUID();
     const at = new Date().toISOString();
     this.database.db.prepare(`
@@ -1842,7 +1703,7 @@ export class MarkdownStore {
       doc.title || '', doc.summary || '', doc.slug ?? null, doc.date || '',
       JSON.stringify(doc.tags || []), JSON.stringify(doc.categories || []), JSON.stringify(doc.authors || []),
       typeof doc.siteDraft === 'boolean' ? (doc.siteDraft ? 1 : 0) : null,
-      doc.body, rawMarkdown, doc.coverAttachmentID || '', doc.isLocalDraft ? null : Number(Boolean(doc.isPrivate))
+      doc.body, rawMarkdown, doc.coverAttachmentID || '', Number(Boolean(doc.isPrivate))
     );
     return { ok: true, id: snapID, at };
   }
@@ -1861,80 +1722,40 @@ export class MarkdownStore {
     return { versions: rows };
   }
 
-  diffVersion({ id, version, snapshot, localDraft = false }) {
+  #snapshotReview(payload) {
     if (!this.database) throw new WorkbenchError(404, 'Snapshot not found.');
-    const doc = this.open(id, { localDraft });
-    if (version && doc.version !== version) throw conflict();
-    const snap = this.database.db.prepare(`
+    const { doc, raw, relative } = this.#snapshotDocument(payload);
+    const db = this.database.db;
+    const snap = db.prepare(`
       SELECT * FROM article_snapshots WHERE id = ? AND site_id = ? AND article_id = ?
-    `).get(snapshot, this.siteID, historyKey(this.database.db, this.siteID, id));
+    `).get(payload.snapshot, this.siteID, historyKey(db, this.siteID, doc.id));
     if (!snap) throw new WorkbenchError(404, 'Snapshot not found.');
-
-    const changes = [];
-    const fieldChanges = [];
-    for (const [key, restored] of Object.entries(snapshotMetadata(snap))) {
-      const current = doc[key] ?? (Array.isArray(restored) ? [] : typeof restored === 'boolean' ? false : '');
-      if (JSON.stringify(current) !== JSON.stringify(restored)) {
-        changes.push({ label: snapshotLabels[key], current, restored });
-        fieldChanges.push({ key, label: snapshotLabels[key], current, restored });
-      }
-    }
-    const diff = computeLineDiff(snap.body, doc.body);
-    const hunks = computeBodyHunks(doc.body, snap.body).slice(0, 64);
-    return { added: diff.added, removed: diff.removed, fields: changes.map(item => item.label), changes, fieldChanges, lines: diff.lines, hunks };
+    return { doc, raw, review: snapshotReview(snap, doc, relative, this.frontMatterFormat) };
   }
 
-  partialRestoreVersion({ id, version, snapshot, localDraft = false, restoreFields = [], bodyMode = 'none', bodyHunkIndices = [] }) {
-    if (!this.database) throw new WorkbenchError(404, 'Snapshot not found.');
-    const doc = this.open(id, { localDraft });
-    if (version && doc.version !== version) throw conflict();
-    const snap = this.database.db.prepare(`
-      SELECT * FROM article_snapshots WHERE id = ? AND site_id = ? AND article_id = ?
-    `).get(snapshot, this.siteID, historyKey(this.database.db, this.siteID, id));
-    if (!snap) throw new WorkbenchError(404, 'Snapshot not found.');
+  diffVersion(payload) {
+    return snapshotDiff(this.#snapshotReview(payload));
+  }
 
-    const snapMeta = snapshotMetadata(snap);
-    const allowedKeys = new Set(Object.keys(snapMeta));
-    const fieldsToRestore = Array.isArray(restoreFields)
-      ? restoreFields.filter(key => typeof key === 'string' && allowedKeys.has(key))
-      : [];
-    const normalizedBodyMode = ['none', 'all', 'selected'].includes(bodyMode) ? bodyMode : 'none';
-    const selectedHunks = Array.isArray(bodyHunkIndices)
-      ? bodyHunkIndices.map(n => Number(n)).filter(n => Number.isInteger(n) && n >= 0)
-      : [];
-
-    if (!fieldsToRestore.length && (normalizedBodyMode === 'none' || (normalizedBodyMode === 'selected' && !selectedHunks.length))) {
-      throw new WorkbenchError(400, 'Select at least one metadata field or body section to restore.');
-    }
-
-    const nextMeta = {
-      title: doc.title,
-      summary: doc.summary,
-      slug: doc.slug ?? '',
-      date: doc.date,
-      tags: doc.tags || [],
-      categories: doc.categories || [],
-      authors: doc.authors || [],
-      coverAttachmentID: doc.coverAttachmentID || '',
-      isPrivate: Boolean(doc.isPrivate),
-      ...(typeof doc.siteDraft === 'boolean' ? { siteDraft: doc.siteDraft } : {})
-    };
-    for (const key of fieldsToRestore) {
-      nextMeta[key] = snapMeta[key];
-    }
-
-    let nextBody = doc.body;
-    if (normalizedBodyMode === 'all') nextBody = snap.body;
-    else if (normalizedBodyMode === 'selected') nextBody = applySelectedBodyHunks(doc.body, snap.body, selectedHunks);
-
-    this.createSnapshot({ id, version: doc.version, localDraft: doc.isLocalDraft, reason: '局部恢复前自动备份' });
-    return this.save({
-      id,
-      version: doc.version,
-      localDraft: doc.isLocalDraft,
-      ...nextMeta,
-      body: nextBody
+  #restoreSnapshot(payload, partial) {
+    const { doc, review } = this.#snapshotReview(payload);
+    if (payload.version !== doc.version) throw conflict();
+    const edit = snapshotEdit(doc, review, partial ? payload : null);
+    const target = { id: doc.id, version: doc.version, localDraft: doc.isLocalDraft };
+    return this.withAtomicArticleEdits(save => {
+      this.createSnapshot({ ...target, reason: partial ? '局部恢复前自动备份' : '恢复前自动备份' });
+      const saved = save({ ...target, ...edit.metadata, body: edit.body, [reviewedSource]: edit.source });
+      verifyRestoredVersion(saved, doc, edit);
+      return saved;
     });
+  }
+
+  partialRestoreVersion(payload) {
+    return this.#restoreSnapshot(payload, true);
+  }
+
+  restoreVersion(payload) {
+    return this.#restoreSnapshot(payload, false);
   }
 
   unpublishImpact({ id }) {
@@ -1966,25 +1787,6 @@ export class MarkdownStore {
       publishedCount: incoming.filter(item => item.isPublished).length,
       incoming
     };
-  }
-
-  restoreVersion({ id, version, snapshot, localDraft = false }) {
-    if (!this.database) throw new WorkbenchError(404, 'Snapshot not found.');
-    const doc = this.open(id, { localDraft });
-    if (version && doc.version !== version) throw conflict();
-    const snap = this.database.db.prepare(`
-      SELECT * FROM article_snapshots WHERE id = ? AND site_id = ? AND article_id = ?
-    `).get(snapshot, this.siteID, historyKey(this.database.db, this.siteID, id));
-    if (!snap) throw new WorkbenchError(404, 'Snapshot not found.');
-
-    this.createSnapshot({ id, version: doc.version, localDraft: doc.isLocalDraft, reason: '恢复前自动备份' });
-    return this.save({
-      id,
-      version: doc.version,
-      localDraft: doc.isLocalDraft,
-      ...snapshotMetadata(snap),
-      body: snap.body
-    });
   }
 
   trashArticle({ id, version, confirmed }) {
@@ -2130,7 +1932,8 @@ export class MarkdownStore {
         throw new WorkbenchError(400, 'Regular expression query must be 256 characters or fewer.');
       }
       const source = regex ? query : query.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-      const wrapped = wholeWord ? `\\b(?:${source})\\b` : source;
+      // Keep the boundary identical to MarkdownFindReplaceService on macOS.
+      const wrapped = wholeWord ? String.raw`(?<![\p{L}\p{N}_])(?:${source})(?![\p{L}\p{N}_])` : source;
       const flags = caseSensitive ? 'gu' : 'giu';
       try {
         matcher = new RegExp(wrapped, flags);
@@ -2138,86 +1941,70 @@ export class MarkdownStore {
         throw new WorkbenchError(400, 'Invalid regular expression.');
       }
     }
-    const seen = new Set();
-    const plan = [];
-    const byteDelta = Buffer.byteLength(replacement) - Buffer.byteLength(query);
-    for (const target of targets) {
-      if (typeof target?.id !== 'string' || seen.has(target.id)) {
-        throw new WorkbenchError(400, 'Select each article once.');
-      }
-      seen.add(target.id);
-      const localDraft = isLocalDraftID(target.id);
-      if (localDraft && !includeLocal) {
-        if (confirm) throw missing();
-        continue;
-      }
-      let doc;
-      try {
-        doc = this.open(target.id, { localDraft });
-      } catch (error) {
-        if (!confirm && [404, 409].includes(error.status)) continue;
-        throw error;
-      }
-      if (confirm && doc.version !== target.version) throw conflict();
-      let count = 0;
-      let nextBody = doc.body;
-      let sampleBefore = '';
-      let sampleAfter = '';
-      if (!useRegex) {
-        for (let at = doc.body.indexOf(query); at >= 0; at = doc.body.indexOf(query, at + query.length)) {
-          if (count === 0) {
-            sampleBefore = doc.body.slice(Math.max(0, at - 25), at + query.length + 25).replace(/\n/gu, ' ');
+    return withRegexWorker(async run => {
+      const seen = new Set();
+      const plan = [];
+      const byteDelta = Buffer.byteLength(replacement) - Buffer.byteLength(query);
+      for (const target of targets) {
+        if (typeof target?.id !== 'string' || seen.has(target.id)) {
+          throw new WorkbenchError(400, 'Select each article once.');
+        }
+        seen.add(target.id);
+        const localDraft = isLocalDraftID(target.id);
+        if (localDraft && !includeLocal) {
+          if (confirm) throw missing();
+          continue;
+        }
+        let doc;
+        try {
+          doc = this.open(target.id, { localDraft });
+        } catch (error) {
+          if (!confirm && [404, 409].includes(error.status)) continue;
+          throw error;
+        }
+        if (confirm && doc.version !== target.version) throw conflict();
+        let count = 0;
+        let nextBody = doc.body;
+        let sampleBefore = '';
+        let sampleAfter = '';
+        if (!useRegex) {
+          for (let at = doc.body.indexOf(query); at >= 0; at = doc.body.indexOf(query, at + query.length)) {
+            if (count === 0) {
+              sampleBefore = doc.body.slice(Math.max(0, at - 25), at + query.length + 25).replace(/\n/gu, ' ');
+            }
+            count++;
           }
-          count++;
-        }
-        if (!count) continue;
-        if (Buffer.byteLength(doc.body) + count * byteDelta > maximumMarkdownBytes) {
-          throw new WorkbenchError(413, 'The replaced Markdown file exceeds 1 MiB.');
-        }
-        if (confirm) nextBody = doc.body.replaceAll(query, () => replacement);
-        else sampleAfter = sampleBefore.replace(query, () => replacement);
-      } else {
-        matcher.lastIndex = 0;
-        let match;
-        while ((match = matcher.exec(doc.body)) !== null) {
-          if (count === 0) {
-            sampleBefore = doc.body.slice(Math.max(0, match.index - 25), match.index + match[0].length + 25).replace(/\n/gu, ' ');
+          if (!count) continue;
+          if (Buffer.byteLength(doc.body) + count * byteDelta > maximumMarkdownBytes) {
+            throw new WorkbenchError(413, 'The replaced Markdown file exceeds 1 MiB.');
           }
-          count++;
-          if (count > 10_000) throw new WorkbenchError(400, 'Too many matches in a single article.');
-          if (!match[0].length) matcher.lastIndex += doc.body.codePointAt(matcher.lastIndex) > 0xffff ? 2 : 1;
+          if (confirm) nextBody = doc.body.replaceAll(query, () => replacement);
+          else sampleAfter = sampleBefore.replace(query, () => replacement);
+        } else {
+          const result = await run({
+            kind: 'replace', source: matcher.source, flags: matcher.flags, body: doc.body,
+            replacement, regex: Boolean(regex), confirm, maxBytes: maximumMarkdownBytes
+          });
+          if (!result.count) continue;
+          ({ count, sampleBefore, sampleAfter, nextBody } = result);
         }
-        if (!count) continue;
-        matcher.lastIndex = 0;
-        nextBody = regex
-          ? doc.body.replace(matcher, replacement)
-          : doc.body.replace(matcher, () => replacement);
-        if (Buffer.byteLength(nextBody) > maximumMarkdownBytes) {
-          throw new WorkbenchError(413, 'The replaced Markdown file exceeds 1 MiB.');
+        const item = { id: doc.id, title: doc.title, version: doc.version, count, sampleBefore, sampleAfter };
+        if (confirm) {
+          item.localDraft = localDraft;
+          item.body = nextBody;
         }
-        if (!confirm) {
-          matcher.lastIndex = 0;
-          sampleAfter = regex
-            ? sampleBefore.replace(matcher, replacement)
-            : sampleBefore.replace(matcher, () => replacement);
-        }
+        plan.push(item);
       }
-      const item = { id: doc.id, title: doc.title, version: doc.version, count, sampleBefore, sampleAfter };
-      if (confirm) {
-        item.localDraft = localDraft;
-        item.body = nextBody;
-      }
-      plan.push(item);
-    }
-    return plan;
+      return plan;
+    });
   }
 
-  replacePreview(payload) {
-    return { items: this.replacementPlan(payload, false) };
+  async replacePreview(payload) {
+    return { items: await this.replacementPlan(payload, false) };
   }
 
-  replaceConfirm(payload) {
-    const plan = this.replacementPlan(payload, true);
+  async replaceConfirm(payload) {
+    const plan = await this.replacementPlan(payload, true);
     return this.withAtomicArticleEdits(save => {
       const rollbackItems = [];
       for (const { id, title, version, localDraft, body, count } of plan) {
@@ -2524,7 +2311,7 @@ export class MarkdownStore {
     for (const rel of this.paths()) {
       const id = fileID(rel);
       let doc;
-      try { doc = this.open(id); } catch { continue; }
+      try { doc = this.#scanDocument(id); } catch { continue; }
       liveIDs.add(id);
       totalArticles += 1;
       if (doc.siteDraft) draftCount += 1;
@@ -2672,7 +2459,7 @@ export class MarkdownStore {
     const source = this.open(id, { localDraft });
     const translatedTitle = `${source.title} (${lang})`;
     if (source.isLocalDraft) {
-      const created = this.create(translatedTitle, randomUUID(), { localDraft: true });
+      const created = this.create(translatedTitle, randomUUID(), { localDraft: true, isPrivate: source.isPrivate });
       const saved = this.save({
         id: created.id,
         version: created.version,
@@ -2700,6 +2487,7 @@ export class MarkdownStore {
       categories: source.categories,
       authors: source.authors,
       siteDraft: true,
+      isPrivate: Boolean(source.isPrivate),
       body: source.body
     }, { defaultFormat: this.frontMatterFormat });
     this.checkNewArticle(candidateRel, fullText);
@@ -2710,12 +2498,11 @@ export class MarkdownStore {
     return { draft };
   }
 
-  search(query, { includeLocal = false } = {}) {
+  search(query, { includeLocal = false, includeTitle = false } = {}) {
     if (typeof query !== 'string' || !query.trim() || query.length > 256) {
       throw new WorkbenchError(400, 'Enter a search term of up to 256 characters.');
     }
-    const escaped = query.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-    const pattern = new RegExp(escaped, 'iu');
+    const {match} = flow.articleSearch(query, !this.structured);
     const hits = [];
     let total = 0;
 
@@ -2724,35 +2511,14 @@ export class MarkdownStore {
       if (total > maximumSearchBytes) {
         throw new WorkbenchError(413, 'There is too much Markdown for a workspace search. Choose a smaller directory.');
       }
-      const fields = this.structured
-        ? [
-          ['title', doc.title || ''],
-          ['summary', doc.summary || ''],
-          ['tags', (doc.tags || []).join(' · ')],
-          ['categories', (doc.categories || []).join(' · ')],
-          ['slug', doc.slug || ''],
-          ['body', doc.body || '']
-        ]
-        : [['title', doc.title || ''], ['body', doc.body || '']];
-      for (const [field, text] of fields) {
-        if (!text) continue;
-        const match = pattern.exec(text);
-        if (!match) continue;
-        hits.push({
-          id: doc.id,
-          field,
-          match: match[0],
-          start: match.index,
-          snippet: text.slice(Math.max(0, match.index - 45), match.index + match[0].length + 65)
-        });
-        break;
-      }
+      const hit = match(doc);
+      if (hit) hits.push({id:doc.id, ...hit, ...(includeTitle ? {title:doc.title} : {})});
     };
 
     for (const relative of this.paths()) {
       const id = fileID(relative);
       let doc;
-      try { doc = this.open(id); } catch (error) {
+      try { doc = this.#scanDocument(id); } catch (error) {
         if ([404, 409, 422].includes(error.status)) continue;
         throw error;
       }
@@ -2760,8 +2526,8 @@ export class MarkdownStore {
     }
 
     if (includeLocal && this.structured && this.database) {
-      const rows = this.database.db.prepare('SELECT * FROM local_drafts WHERE site_id = ?').all(this.siteID);
-      for (const row of rows) inspectDoc(this.localDraftDocument(row));
+      const rows = this.database.db.prepare('SELECT * FROM local_drafts WHERE site_id = ?').iterate(this.siteID);
+      for (const row of rows) inspectDoc({...this.localDraftRow(row), slug:row.slug ?? '', body:row.body});
     }
 
     return { hits };

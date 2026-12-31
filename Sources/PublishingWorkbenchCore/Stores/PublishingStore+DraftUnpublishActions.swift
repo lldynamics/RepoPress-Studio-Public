@@ -167,11 +167,11 @@ extension PublishingStore {
         CoreL10n.format("%@；%@。图片资源未自动删除。", remoteSummary, localSummary),
         status: locallyCleanedCount == 1 ? .success : .warning
       )
+      saveBeforeDeploymentCheck(store: store)
       if store.shouldRefreshDeploymentStatusAfterRemoteOperation(releaseRecord) {
         await store.refreshDeploymentStatus(for: releaseRecord, updatesMessage: false)
         guard remoteRepositoryMutationIsCurrent(operation, store: store) else { return nil }
       }
-      store.save()
       return result
     } catch {
       guard remoteRepositoryMutationIsCurrent(operation, store: store) else { return nil }

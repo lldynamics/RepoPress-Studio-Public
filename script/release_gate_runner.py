@@ -142,15 +142,17 @@ def redact_diagnostic_line(value: str, replacements: tuple[str, ...]) -> str:
     for secret in replacements:
         redacted = redacted.replace(secret, "<redacted-env>")
     redacted = re.sub(
-        r"(?i)\b(bearer\s+|token\s*[=:]\s*|api[_-]?key\s*[=:]\s*|"
+        r"(?i)\b((?:bearer|basic)\s+|token\s*[=:]\s*|api[_-]?key\s*[=:]\s*|"
         r"secret\s*[=:]\s*|password\s*[=:]\s*)([^\s,;]+)",
         r"\1<redacted>",
         redacted,
     )
     redacted = re.sub(
-        r"\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+        r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
         r"sk-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|"
-        r"AKIA[0-9A-Z]{16})\b",
+        r"glpat-[A-Za-z0-9_-]{16,}|AIza[A-Za-z0-9_-]{35}|AGE-SECRET-KEY-[0-9A-Z]{20,}|"
+        r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|"
+        r"(?:AKIA|ASIA)[0-9A-Z]{16})(?![A-Za-z0-9_-])",
         "<redacted-token>",
         redacted,
     )
@@ -175,9 +177,14 @@ class RedactedOutputCapture:
         self.tail = ""
         self.captured_bytes = 0
         self.truncated = False
+        self.inside_private_key = False
 
     def consume(self, value: str) -> None:
-        safe_value = redact_diagnostic_line(value, self.replacements)
+        if self.inside_private_key or re.search(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY", value):
+            self.inside_private_key = not re.search(r"-----END (?:[A-Z0-9]+ )*PRIVATE KEY", value)
+            safe_value = "<redacted-key>\n"
+        else:
+            safe_value = redact_diagnostic_line(value, self.replacements)
         sys.stdout.write(safe_value)
         sys.stdout.flush()
         encoded = safe_value.encode("utf-8", errors="replace")
@@ -662,6 +669,82 @@ def argv_for(check: dict[str, object]) -> list[str]:
     return [str(ROOT / value) if value.startswith("script/") else value for value in check["command"]]
 
 
+class LinuxCheckReaper:
+    """Own orphaned descendants only in the serial, standalone gate process."""
+
+    def __init__(self) -> None:
+        import ctypes
+
+        prctl = ctypes.CDLL(None, use_errno=True).prctl
+        prctl.argtypes = [ctypes.c_int] + [ctypes.c_ulong] * 4
+        pr_set_child_subreaper = 36
+        if prctl(pr_set_child_subreaper, 1, 0, 0, 0) != 0:
+            error = ctypes.get_errno()
+            raise OSError(error, f"cannot enable child subreaping: {os.strerror(error)}")
+        signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+        self.reaped = 0
+
+    def collect(self, protected_pid: int | None = None) -> bool:
+        """Reap exited orphans, leaving the check's status for Popen.wait()."""
+        while True:
+            try:
+                child = os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            except ChildProcessError:
+                return False  # ECHILD: even late adoptees are gone.
+            if child is None or child.si_pid == protected_pid:
+                return True
+            os.waitpid(child.si_pid, 0)
+            self.reaped += 1
+
+    def wait(self, process: subprocess.Popen[str], timeout: int) -> int:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                return process.wait(timeout=max(0, min(0.1, deadline - time.monotonic())))
+            except subprocess.TimeoutExpired:
+                if time.monotonic() >= deadline:
+                    raise
+                self.collect(process.pid)
+
+    @staticmethod
+    def signal_adoptees(sig: int) -> None:
+        # A detached helper can leave the check's process group. Verify kernel
+        # parentage before signalling. No other thread waits or recycles a PID.
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdecimal():
+                continue
+            pid = int(entry.name)
+            try:
+                fields = (entry / "stat").read_bytes().rsplit(b")", 1)[1].split()
+            except (FileNotFoundError, ProcessLookupError, PermissionError):
+                continue
+            if int(fields[1]) != os.getpid():
+                continue
+            try:
+                if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
+                    os.kill(pid, sig)
+            except (ChildProcessError, ProcessLookupError):
+                continue
+
+    def finish(self) -> bool:
+        """Allow late exits, then bound cleanup of helpers that never exit."""
+        started = time.monotonic()
+        forced = False
+        while self.collect():
+            elapsed = time.monotonic() - started
+            if elapsed >= 3:
+                raise SystemExit("release gate: child cleanup incomplete, refusing to start another check")
+            if elapsed >= 2:
+                # Killing a parent can expose another generation.
+                self.signal_adoptees(signal.SIGKILL)
+                forced = True
+            elif elapsed >= 1 and not forced:
+                self.signal_adoptees(signal.SIGTERM)
+                forced = True
+            time.sleep(0.02)
+        return forced
+
+
 def run(
     check: dict[str, object],
     default_timeout: int,
@@ -682,6 +765,7 @@ def run(
     output = RedactedOutputCapture(environment)
     process: subprocess.Popen[str] | None = None
     reader: threading.Thread | None = None
+    reaper: LinuxCheckReaper | None = None
 
     def stream_output() -> None:
         assert process is not None and process.stdout is not None
@@ -689,6 +773,8 @@ def run(
             output.consume(line)
 
     try:
+        if sys.platform == "linux" and __name__ == "__main__":
+            reaper = LinuxCheckReaper()
         process = subprocess.Popen(
             command,
             cwd=ROOT,
@@ -704,9 +790,11 @@ def run(
         reader = threading.Thread(target=stream_output, name=f"release-gate-{check_id}", daemon=True)
         reader.start()
         try:
-            return_code = process.wait(timeout=timeout_seconds)
+            return_code = (
+                reaper.wait(process, timeout_seconds) if reaper else process.wait(timeout=timeout_seconds)
+            )
             status = "passed" if return_code == 0 else "failed"
-        except subprocess.TimeoutExpired:
+        except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
             status = "timed_out"
             return_code = 124
             execution_error = f"timed out after {timeout_seconds} seconds"
@@ -719,10 +807,20 @@ def run(
                 except OSError:
                     pass
                 process.wait()
+            if isinstance(error, KeyboardInterrupt):
+                raise
     except OSError as error:
         return_code = 127
         execution_error = redact_diagnostic_text(str(error), environment)
     finally:
+        if reaper and process and process.returncode is not None:
+            forced = reaper.finish()
+            print(f"release gate [{check_id}]: reaped {reaper.reaped} adopted children, forced={forced}",
+                  flush=True)
+            if forced and status == "passed":
+                status = "failed"
+                return_code = 1
+                execution_error = "check left running descendants requiring termination"
         if reader:
             reader.join(timeout=5)
             if reader.is_alive():
@@ -1387,24 +1485,7 @@ def configure_swift_environment() -> None:
     if swift_build_home_env:
         home = Path(swift_build_home_env)
     else:
-        tmpdir = os.environ.get("TMPDIR")
-        candidates = []
-        if tmpdir:
-            candidates.append(Path(tmpdir) / "personal-site-publisher-swift-home")
-        candidates.append(Path("/private/tmp/personal-site-publisher-swift-home"))
-        candidates.append(ROOT / ".build/tmp/swift-home")
-
         home = ROOT / ".build/tmp/swift-home"
-        for cand in candidates:
-            try:
-                cand.mkdir(parents=True, exist_ok=True)
-                test_file = cand / f".write_test_{os.getpid()}"
-                test_file.write_text("ok", encoding="utf-8")
-                test_file.unlink(missing_ok=True)
-                home = cand
-                break
-            except OSError:
-                continue
 
     os.environ["HOME"] = str(home)
     os.environ["SWIFT_BUILD_HOME"] = str(home)
@@ -1518,7 +1599,6 @@ def main() -> int:
             check
             for check in checks
             if check["id"] in selected_ids
-            and (not is_tooling_self_test(check) or "release" in check.get("groups", []))
         ]
     else:
         # Tooling behavior tests have their own path-filtered CI job and remain

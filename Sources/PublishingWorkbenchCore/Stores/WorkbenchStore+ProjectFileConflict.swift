@@ -83,7 +83,7 @@ extension WorkbenchStore {
     synchronizeDraftBodyEditorBuffer(with: replacement)
     // The retained full draft and exact archive now cover this editor journal
     // record. A genuinely different unresolved recovery remains available.
-    if previousRecoveryRecord?.recoveredBodyMarkdown == review.draft.bodyMarkdown {
+    if previousRecoveryRecord?.matchesRecoveredBody(review.draft.bodyMarkdown) == true {
       draftRecoveryRecords[review.draft.id] = nil
       refreshPendingDraftRecoveries()
     }

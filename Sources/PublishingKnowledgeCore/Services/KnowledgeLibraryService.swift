@@ -40,6 +40,7 @@ public final class KnowledgeLibraryService: @unchecked Sendable {
     }
   }
 
+  let notePreferences: KnowledgeNoteSnapshotPreferences
   public let allowsCloudTransfers: Bool
   public let rootURL: URL
   let databaseLock = NSLock()
@@ -85,12 +86,13 @@ public final class KnowledgeLibraryService: @unchecked Sendable {
   public convenience init(
     rootURL: URL? = nil,
     allowsCloudTransfers: Bool,
+    workspaceID: UUID? = nil,
     chunkingService: KnowledgeChunkingService = KnowledgeChunkingService(),
     fileManager: FileManager = .default
   ) {
     self.init(
       rootURL: rootURL,
-      allowsCloudTransfers: allowsCloudTransfers,
+      allowsCloudTransfers: allowsCloudTransfers, workspaceID: workspaceID,
       chunkingService: chunkingService,
       fileManager: fileManager,
       searchCancellationCheck: { try Task.checkCancellation() }
@@ -115,6 +117,7 @@ public final class KnowledgeLibraryService: @unchecked Sendable {
   init(
     rootURL: URL? = nil,
     allowsCloudTransfers: Bool,
+    workspaceID: UUID? = nil,
     chunkingService: KnowledgeChunkingService = KnowledgeChunkingService(),
     fileManager: FileManager = .default,
     semanticEmbeddingService: KnowledgeSemanticEmbeddingService =
@@ -123,6 +126,8 @@ public final class KnowledgeLibraryService: @unchecked Sendable {
   ) {
     self.allowsCloudTransfers = allowsCloudTransfers
     self.rootURL = rootURL ?? Self.defaultRootURL(fileManager: fileManager)
+    self.notePreferences = KnowledgeNoteSnapshotPreferences.standard.scoped(
+      to: self.rootURL, workspaceID: workspaceID)
     self.chunkingService = chunkingService
     self.semanticEmbeddingService = semanticEmbeddingService
     self.fileManager = fileManager

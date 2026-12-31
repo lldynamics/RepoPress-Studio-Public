@@ -14,7 +14,7 @@ extension WorkbenchStore {
       publishingStore.selectDraft(nil, store: self)
       return nil
     }
-    guard let draft = drafts.first(where: { $0.id == id }) else {
+    guard let draft = self.draft(for: id) else {
       let fallbackDraft = selectedDraft ?? writingDrafts.first
       guard let fallbackDraft else {
         publishingStore.selectDraft(nil, store: self)

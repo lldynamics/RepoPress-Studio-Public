@@ -23,11 +23,9 @@ struct ContentView: View {
     RSSReaderUserPreferences.defaultBackgroundRefreshIntervalMinutes
   @AppStorage("didCompleteFirstRunSetup") private var didCompleteFirstRunSetup = false
   @AppStorage("writing.preferredLayout") private var preferredLayout = "standard"
-  @AppStorage("writing.compactFormatting") private var compactFormatting = false
-  @AppStorage("writing.showSummary") private var showSummary = false
-  @AppStorage("writing.showCover") private var showCover = false
   @AppStorage("writing.toolbarLabels") private var toolbarLabels = false
   @State private var floatingAssistant = false
+  @AppStorage(WritingExperience.key) private var writerMode = ""
   @State private var selectedLayout = "standard"
   @State var isFocusMode = false
   @State private var isSidebarPresented = true
@@ -44,6 +42,7 @@ struct ContentView: View {
   @State private var isTaskCenterPresented = false
   @State var modalPresentation = WorkspaceModalPresentationState()
   @State private var firstRunHandoffProfile: SiteProfile?
+  @State private var firstRunStart: FirstRunWritingStart?
   @State var commandPaletteArticleRequest: DraftFullTextSearchRequest?
   @State private var deferredFullTextSearchRequest: DraftFullTextSearchRequest?
   @State var deferredPublishIssue = WorkspaceDeferredPublishIssueState()
@@ -52,7 +51,7 @@ struct ContentView: View {
   @State var publishReadinessNavigationRequest: PublishReadinessNavigationRequest?
   @State var readinessInspectorSheet: PublishReadinessNavigationRequest?
   @State var articlePublishRepairSession: ArticlePublishRepairSession?
-  @State var articleInspectorPresentation = ArticleInspectorPresentationState()
+  @RetainedObject var articleInspectorPresentation = ArticleInspectorPresentationState()
   @State var commandPaletteEditorCommands: MarkdownEditorCommandActions?
   @State var commandPaletteDraftID: UUID?
   @State var deferredPaletteAIRequest = WorkspaceDeferredAIRequestState()
@@ -63,18 +62,18 @@ struct ContentView: View {
   @State private var aiChatInspectorSurfaceState = AIChatSurfaceState(surface: .inspector)
   // These reference models need stable window lifetime, but ContentView does
   // not read their published values. Feature leaves observe them directly.
-  @State private var aiChatInspectorOperationSession = AIChatSurfaceOperationSession()
-  @State var rssPresentation = RSSReaderPresentationState()
+  @RetainedObject private var aiChatInspectorOperationSession = AIChatSurfaceOperationSession()
+  @RetainedObject var rssPresentation = RSSReaderPresentationState()
   @State var contentHealthFilter: ContentHealthContextFilter = .overview
   @State private var imageWorkbenchContextStage: ImageWorkbenchContextStage = .resources
-  @State var imageBrowserSession = RepositoryImageBrowserSession()
+  @RetainedObject var imageBrowserSession = RepositoryImageBrowserSession()
   @State var repositoryContextStage: RepositoryContextStage = .overview
   @State private var repositoryChangedFileSelection: RepositoryChangedFileSelection?
   @State private var knowledgeInspectorPresentation = KnowledgeLibraryInspectorPresentationState()
   @StateObject private var localSitePreviewState: WorkbenchLocalSitePreviewFeatureFacade
   @StateObject private var externalBrowserPreviewCoordinator: ExternalBrowserPreviewCoordinator
   private let repositoryContentChangeMonitor: RepositoryContentChangeMonitorCoordinator
-  @State var sceneCommandRouter = WorkspaceSceneCommandRouter()
+  @RetainedObject var sceneCommandRouter = WorkspaceSceneCommandRouter()
   @StateObject var windowSession: WorkspaceWindowSession
   @State private var windowTitle = WorkspaceWindowTitle()
   private let windowTitleRegistry = WorkspaceWindowTitleRegistry.shared
@@ -142,7 +141,7 @@ struct ContentView: View {
         )
 
         VStack(spacing: WorkbenchSpacing.control) {
-          if let progressTitle = publishSession.progressTitle, !publishSession.presentsSheet {
+          if let progressTitle = publishSession.floatingProgressTitle {
             Label(progressTitle, systemImage: "paperplane")
               .font(.workbenchBody.weight(.medium))
               .padding(WorkbenchSpacing.card)
@@ -541,10 +540,9 @@ struct ContentView: View {
   }
 
   private func synchronizeWindowSessionActivity() {
-    windowSession.reconcileDraftSelection(
-      validDraftIDs: Set(store.drafts.map(\.id)),
-      fallbackDraftID: shellState.selectedDraftID
-    )
+    windowSession.reconcileDraftSelection(fallbackDraftID: shellState.selectedDraftID) {
+      store.draft(for: $0) != nil
+    }
     windowSession.setKeyWindow(controlActiveState == .key) { section, draftID in
       if store.selectedSection != section {
         store.selectSection(section)
@@ -590,6 +588,7 @@ struct ContentView: View {
         openReleaseHistory: openReleaseHistorySubpage
       ),
       workspaceFirstRunSetupCommandAction: WorkspaceFirstRunSetupCommandAction {
+        firstRunStart = nil
         firstRunHandoffProfile = nil
         modalPresentation.present(.firstRunSetup)
       },
@@ -702,9 +701,7 @@ struct ContentView: View {
             return true
           },
           createDraft: {
-            guard store.activeProfile == profile else {
-              return false
-            }
+            guard store.activeProfile == profile else { return false }
             let draftID = store.createDraftWithoutChangingSelection()
             skipFirstRunSetup()
             focusWindowDraft(draftID, section: .writing)
@@ -718,10 +715,8 @@ struct ContentView: View {
         )
       } else {
         FirstRunSetupView(
-          store: store,
-          finish: finishFirstRunSetup,
-          skip: skipFirstRunSetup
-        )
+          store: store, initialStart: firstRunStart,
+          finish: finishFirstRunSetup, skip: skipFirstRunSetup)
       }
     case .commandPalette:
       WorkspaceCommandPalette(
@@ -746,6 +741,7 @@ struct ContentView: View {
           deferredContentSearchRequest.enqueue(.rss(articleID: articleID, query: query))
         }
       )
+      .environment(\.workspaceWindowSession, windowSession)
     }
   }
 
@@ -850,24 +846,22 @@ struct ContentView: View {
 
   private func presentFirstRunSetupIfNeeded() {
     guard !store.isSafeMode else { return }
-    #if DEBUG || SCREENSHOT_CAPTURE_BUILD
-      let isScreenshotDemo = ScreenshotDemoDataService.isEnabledFromEnvironment
-    #else
-      let isScreenshotDemo = false
-    #endif
-    if !store.activeProfile.localRepositoryRootPath.trimmedForPublishing.isEmpty,
-      !store.hasUnsavedChanges,
-      !store.isPersistenceRecoveryWriteProtected
-    {
-      didCompleteFirstRunSetup = true
+    if let start = launchCoordinator.pendingWritingStart {
+      launchCoordinator.pendingWritingStart = nil
+      firstRunStart = start
+      if case .localDraft = start {
+        switch finishFirstRunSetup(.init(path: .localDrafts, stagedProfile: nil)) {
+        case .completed: return
+        case .failed(let message, _): firstRunStart = .retryLocalDraft(message)
+        }
+      }
+    } else {
+      guard
+        FirstRunSetupPersistenceCommit.shouldPresent(
+          in: store, completed: &didCompleteFirstRunSetup)
+      else { return }
+      firstRunStart = nil
     }
-    guard
-      WorkbenchFirstRunSetupPolicy.shouldPresent(
-        didCompleteSetup: didCompleteFirstRunSetup,
-        profile: store.activeProfile,
-        isScreenshotDemo: isScreenshotDemo
-      )
-    else { return }
     firstRunHandoffProfile = nil
     modalPresentation.present(.firstRunSetup)
   }
@@ -884,6 +878,7 @@ struct ContentView: View {
       firstRunHandoffProfile = store.activeProfile
     case .localDrafts:
       modalPresentation.dismiss(.firstRunSetup)
+      if let id = store.selectedDraftID { focusWindowDraft(id, section: .writing) }
     }
     return .completed
   }
@@ -893,9 +888,7 @@ struct ContentView: View {
     firstRunHandoffProfile = nil
   }
 
-  private var supportsInspector: Bool {
-    true
-  }
+  private var supportsInspector: Bool { true }
 
   private var commandSearchToolbarButton: some View {
     WorkspaceCommandSearchToolbarControl(
@@ -943,31 +936,30 @@ struct ContentView: View {
 
   private var workspacePrimaryActionToolbarGroup: some ToolbarContent {
     ToolbarItemGroup(placement: .primaryAction) {
-      switch WorkspaceToolbarContextPolicy.primaryActionContext(
-        for: windowSession.selectedSection
-      ) {
+      WorkspaceArticleUpdateStatus(store: store, session: publishSession, compact: isCompactLayout)
+
+      let showInspector =
+        supportsInspector && (!isCompactLayout || canRequestInspectorInCurrentLayout)
+      switch WorkspaceToolbarContextPolicy.primaryActionContext(for: windowSession.selectedSection)
+      {
       case .rssReading:
         WorkspaceRSSReadingToolbar(
           rssStore: rssStore,
           commandRouter: sceneCommandRouter
         )
 
-        if supportsInspector && (!isCompactLayout || canRequestInspectorInCurrentLayout) {
-          inspectorToolbarButton
-        }
+        if showInspector { inspectorToolbarButton }
       case .knowledgeLibrary:
         WorkspaceKnowledgeToolbar(
           commandRouter: sceneCommandRouter
         )
 
-        if supportsInspector && (!isCompactLayout || canRequestInspectorInCurrentLayout) {
-          inspectorToolbarButton
-        }
+        if showInspector { inspectorToolbarButton }
       case .images:
-        WorkspaceImagesToolbar(session: imageBrowserSession, rescanAction: rescanWorkspaceImages)
-        if supportsInspector && (!isCompactLayout || canRequestInspectorInCurrentLayout) {
-          inspectorToolbarButton
-        }
+        WorkspaceImagesToolbar(
+          session: imageBrowserSession, profileID: store.activeProfile.id,
+          rescanAction: rescanWorkspaceImages)
+        if showInspector { inspectorToolbarButton }
       case .publishing:
         let previewAvailability = WorkspaceTopBarPresentation.PreviewAvailability(
           isLivePreviewRunning: localSitePreviewState.runtimeStatus.isRunning,
@@ -990,49 +982,31 @@ struct ContentView: View {
           stopLivePreview: { store.stopLocalSitePreview() }
         )
 
-        aiAssistantToolbarButton
-        if supportsInspector && (!isCompactLayout || canRequestInspectorInCurrentLayout) {
-          inspectorToolbarButton
+        if writerMode == WritingExperience.simple.id && windowSession.selectedSection == .writing {
+          SimpleWritingToolsMenu(
+            publish: publishCommandAction,
+            assistant: { _ = openAIAssistantWorkspace(for: windowSession.selectedDraftID) },
+            checks: { openPublishChecks() })
+          if showInspector { inspectorToolbarButton }
+        } else {
+          aiAssistantToolbarButton
+          if showInspector { inspectorToolbarButton }
+          ArticlePublicationStatusView(store: store, selectedDraftID: windowSession.selectedDraftID)
+          WorkspacePreparePublishToolbarButton(
+            store: store, windowSession: windowSession, commandAction: publishCommandAction,
+            showChecksAction: { openPublishChecks() }, action: publishFromToolbar
+          )
+          .id(windowSession.selectedDraftID)
         }
-        ArticlePublicationStatusView(store: store, selectedDraftID: windowSession.selectedDraftID)
-        WorkspacePreparePublishToolbarButton(
-          store: store,
-          windowSession: windowSession,
-          commandAction: publishCommandAction,
-          showChecksAction: { openPublishChecks() },
-          action: publishFromToolbar
-        )
-        .id(windowSession.selectedDraftID)
       }
     }
   }
 
   private var writingLayoutMenu: some View {
-    Menu {
-      Button("标准三栏") { applyWritingLayout("standard") }
-      Button("写作与列表") { applyWritingLayout("writing") }
-      Button("校对与信息") { applyWritingLayout("review") }
-      Button("发布与检查") { applyWritingLayout("publish") }
-      Divider()
-      Button("记住当前布局预设") { preferredLayout = selectedLayout }
-      Button("恢复默认启动布局") { preferredLayout = "standard" }
-      Divider()
-      Button(floatingAssistant ? String(localized: "收起浮动助手") : String(localized: "浮动 AI 助手")) {
-        if !floatingAssistant && windowSession.inspectorTab == .assistant {
-          windowSession.inspectorTab = .information
-        }
-        floatingAssistant.toggle()
-      }
-      Toggle("精简格式工具栏", isOn: $compactFormatting)
-      Toggle("显示工具文字", isOn: $toolbarLabels)
-      Toggle("列表显示摘要", isOn: $showSummary)
-      Toggle("列表显示封面", isOn: $showCover)
-      SiteImagePresetControls(profileID: store.activeProfile.id).id(store.activeProfile.id)
-    } label: {
-      Label("写作布局", systemImage: "rectangle.3.group")
-        .labelStyle(.iconOnly)
-    }
-    .help("写作布局").accessibilityIdentifier("writing-layout-menu")
+    WorkspaceWritingLayoutMenu(
+      selectedLayout: selectedLayout, preferredLayout: $preferredLayout,
+      toolbarLabels: $toolbarLabels, floatingAssistant: $floatingAssistant,
+      windowSession: windowSession, applyLayout: applyWritingLayout)
   }
 
   private func applyWritingLayout(_ preset: String) {
@@ -1101,6 +1075,7 @@ struct ContentView: View {
     if modalPresentation.presented != .publish {
       publishSession.sheetDidDismiss(store: store)
     }
+    firstRunStart = nil
     firstRunHandoffProfile = nil
     deferredPaletteAIRequest.sheetDidDismiss()
     deferredPublishIssue.sheetDidDismiss()

@@ -32,7 +32,7 @@ extension WorkbenchAIStore {
     let connectionID: UUID?
     switch target {
     case .draft(let id), .articleConversation(let id, _):
-      guard let draft = store.drafts.first(where: { $0.id == id }) else { return }
+      guard let draft = store.draft(for: id) else { return }
       let profile = store.profile(for: draft)
       config = store.aiProviderConfig(for: profile)
       connectionID = profile.aiConnectionProfileID
@@ -101,13 +101,14 @@ extension WorkbenchAIStore {
     default:
       return nil
     }
-    guard let draft = store.drafts.first(where: { $0.id == draftID }) else { return nil }
+    guard let draft = store.draft(for: draftID) else { return nil }
     return store.profile(for: draft).id
   }
 
   /// Prepared requests retain a frozen payload, not an enduring grant. Recheck
   /// the live operation, knowledge permissions and credential before every POST.
   func authorizedChatAssistant(
+    historyAccess: AIChatHistoryAccess,
     operationID: UUID,
     config: AIProviderConfig,
     connectionID: UUID?,
@@ -134,6 +135,7 @@ extension WorkbenchAIStore {
         self.activeStreamingAuthorization?.config == config,
         self.activeStreamingAuthorization?.connectionID == connectionID
       else { throw AIOutboundPayloadConfirmationError.drifted }
+      try self.requireChatHistoryAccess(historyAccess, config: config)
       // A rotated key must not authorize sending the captured old credential.
       guard try currentAPIKey() == apiKey else {
         throw AIOutboundPayloadConfirmationError.drifted

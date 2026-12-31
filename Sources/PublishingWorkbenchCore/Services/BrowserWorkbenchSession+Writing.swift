@@ -143,6 +143,7 @@ extension BrowserWorkbenchSession {
       "id": draft.id.uuidString, "title": draft.title, "body": body,
       "version": version(draft, store: store), "siteDraft": draft.draft, "draft": draft.draft,
       "isLocalDraft": draft.isGeneralDraft, "publicationStage": publication.stage.rawValue,
+      "isPrivate": isPrivate(liveDraft, profile: profile),
       "articleState": draft.articleState.rawValue,
       "summary": draft.summary, "tags": draft.tags, "categories": draft.categories,
       "authors": draft.authors,
@@ -155,6 +156,8 @@ extension BrowserWorkbenchSession {
       "route": Self.previewRoute(draft, profile: profile),
       "updatedAt": draft.updatedAt.ISO8601Format(),
       "filePending": store.siteDraftFileSaveFailures[draft.id] != nil,
+      "saveProgress": WorkbenchMarkdownEditorSaveStatusProjection.progress(
+        in: store, draftID: draft.id)?.rawValue ?? "",
       "seo": seoPayload,
       "attachments": attachmentsPayload,
     ]

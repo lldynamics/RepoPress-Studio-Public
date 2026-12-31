@@ -3,7 +3,9 @@ import PublishingCoreSupport
 import SQLite3
 
 extension KnowledgeDatabase {
-  func documents() throws -> [KnowledgeDocument] {
+  func documents(
+    documentID: UUID? = nil, page: (updatedFirst: Bool, limit: Int, offset: Int)? = nil
+  ) throws -> [KnowledgeDocument] {
     try withLock {
       let sql = """
         SELECT id, kind, title, authors_json, language, summary, tags_json,
@@ -11,7 +13,7 @@ extension KnowledgeDatabase {
                allows_ai_use, allows_local_semantic_index, is_archived,
                imported_at, updated_at, current_revision_id
         FROM knowledge_documents d
-        WHERE d.is_archived = 0
+        WHERE d.is_archived = 0 \(documentID == nil ? "" : "AND d.id = ?")
           AND (
             d.kind <> 'note'
             OR NOT EXISTS (
@@ -19,9 +21,17 @@ extension KnowledgeDatabase {
               WHERE m.document_id = d.id AND m.is_archived = 1
             )
           )
-        ORDER BY d.imported_at DESC, d.title COLLATE NOCASE ASC;
+        ORDER BY \(page?.updatedFirst == true ? "d.updated_at DESC," : "")
+          d.imported_at DESC, d.title COLLATE NOCASE ASC
+        \(page == nil ? "" : "LIMIT ? OFFSET ?");
         """
       return try withCachedStatementUnlocked(sql) { statement in
+        if let documentID { bind(documentID.uuidString, at: 1, to: statement) }
+        if let page {
+          let index: Int32 = documentID == nil ? 1 : 2
+          sqlite3_bind_int64(statement, index, Int64(max(0, page.limit)))
+          sqlite3_bind_int64(statement, index + 1, Int64(max(0, page.offset)))
+        }
         var output: [KnowledgeDocument] = []
         while sqlite3_step(statement) == SQLITE_ROW {
           output.append(try decodeDocument(statement, offset: 0))
@@ -63,24 +73,7 @@ extension KnowledgeDatabase {
   }
 
   func document(id: UUID) throws -> KnowledgeDocument? {
-    try withLock {
-      let sql = """
-        SELECT id, kind, title, authors_json, language, summary, tags_json,
-               source_url, source_name, folder_id, source_byte_count,
-               allows_ai_use, allows_local_semantic_index, is_archived,
-               imported_at, updated_at, current_revision_id
-        FROM knowledge_documents WHERE id = ? LIMIT 1;
-        """
-      return try withCachedStatementUnlocked(sql) { statement in
-        bind(id.uuidString, at: 1, to: statement)
-        let result = sqlite3_step(statement)
-        if result == SQLITE_ROW {
-          return try decodeDocument(statement, offset: 0)
-        }
-        guard result == SQLITE_DONE else { throw databaseError() }
-        return nil
-      }
-    }
+    try withLock { try documentUnlocked(id: id) }
   }
 
   func folders() throws -> [KnowledgeFolder] {

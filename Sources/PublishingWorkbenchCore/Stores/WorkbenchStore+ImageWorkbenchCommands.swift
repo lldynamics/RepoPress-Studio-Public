@@ -1,6 +1,79 @@
 import Foundation
 
-extension WorkbenchStore {
+@MainActor
+public protocol ImageBatchCommands: AnyObject {
+  func processSelectedDraftImages(_ operation: ImageBatchOperation)
+  /// nil selects all visible attachments. An empty selection processes nothing.
+  func processVisibleDraftImages(
+    _ operation: ImageBatchOperation, includedAttachmentIDsByDraftID: [UUID: Set<UUID>]?
+  )
+}
+
+extension ImageBatchCommands {
+  public func optimizeSelectedDraftJPEGImages() { processSelectedDraftImages(.optimizeJPEG) }
+
+  public func optimizeVisibleDraftJPEGImages() {
+    processVisibleDraftImages(.optimizeJPEG, includedAttachmentIDsByDraftID: nil)
+  }
+
+  public func optimizeVisibleDraftJPEGImages(
+    includedAttachmentIDsByDraftID selection: [UUID: Set<UUID>]
+  ) {
+    processVisibleDraftImages(.optimizeJPEG, includedAttachmentIDsByDraftID: selection)
+  }
+
+  public func sanitizeSelectedDraftImagePrivacy() {
+    processSelectedDraftImages(.removePrivacyMetadata)
+  }
+
+  public func sanitizeVisibleDraftImagePrivacy() {
+    processVisibleDraftImages(.removePrivacyMetadata, includedAttachmentIDsByDraftID: nil)
+  }
+
+  public func sanitizeVisibleDraftImagePrivacy(
+    includedAttachmentIDsByDraftID selection: [UUID: Set<UUID>]
+  ) {
+    processVisibleDraftImages(.removePrivacyMetadata, includedAttachmentIDsByDraftID: selection)
+  }
+
+  public func convertSelectedDraftImagesToWebP() { processSelectedDraftImages(.convertWebP) }
+
+  public func convertVisibleDraftImagesToWebP() {
+    processVisibleDraftImages(.convertWebP, includedAttachmentIDsByDraftID: nil)
+  }
+
+  public func convertVisibleDraftImagesToWebP(
+    includedAttachmentIDsByDraftID selection: [UUID: Set<UUID>]
+  ) {
+    processVisibleDraftImages(.convertWebP, includedAttachmentIDsByDraftID: selection)
+  }
+
+  public func optimizeSelectedDraftSVGImages() { processSelectedDraftImages(.optimizeSVG) }
+
+  public func optimizeVisibleDraftSVGImages() {
+    processVisibleDraftImages(.optimizeSVG, includedAttachmentIDsByDraftID: nil)
+  }
+
+  public func optimizeVisibleDraftSVGImages(
+    includedAttachmentIDsByDraftID selection: [UUID: Set<UUID>]
+  ) {
+    processVisibleDraftImages(.optimizeSVG, includedAttachmentIDsByDraftID: selection)
+  }
+
+  public func resizeSelectedDraftLargeImages() { processSelectedDraftImages(.resizeLargeImages) }
+
+  public func resizeVisibleDraftLargeImages() {
+    processVisibleDraftImages(.resizeLargeImages, includedAttachmentIDsByDraftID: nil)
+  }
+
+  public func resizeVisibleDraftLargeImages(
+    includedAttachmentIDsByDraftID selection: [UUID: Set<UUID>]
+  ) {
+    processVisibleDraftImages(.resizeLargeImages, includedAttachmentIDsByDraftID: selection)
+  }
+}
+
+extension WorkbenchStore: ImageBatchCommands {
   func imageWorkbenchBackgroundStateDidChange() {
     objectWillChange.send()
   }
@@ -91,84 +164,14 @@ extension WorkbenchStore {
     )
   }
 
-  public func optimizeSelectedDraftJPEGImages() {
-    imageStore.optimizeSelectedDraftJPEGImages()
+  public func processSelectedDraftImages(_ operation: ImageBatchOperation) {
+    imageStore.processSelectedDraftImages(operation)
   }
 
-  public func sanitizeSelectedDraftImagePrivacy() {
-    imageStore.sanitizeSelectedDraftImagePrivacy()
-  }
-
-  public func sanitizeVisibleDraftImagePrivacy() {
-    imageStore.sanitizeVisibleDraftImagePrivacy()
-  }
-
-  public func sanitizeVisibleDraftImagePrivacy(
-    includedAttachmentIDsByDraftID: [UUID: Set<UUID>]
+  public func processVisibleDraftImages(
+    _ operation: ImageBatchOperation, includedAttachmentIDsByDraftID selection: [UUID: Set<UUID>]?
   ) {
-    imageStore.sanitizeVisibleDraftImagePrivacy(
-      includedAttachmentIDsByDraftID: includedAttachmentIDsByDraftID
-    )
-  }
-
-  public func optimizeVisibleDraftJPEGImages() {
-    imageStore.optimizeVisibleDraftJPEGImages()
-  }
-
-  public func optimizeVisibleDraftJPEGImages(
-    includedAttachmentIDsByDraftID: [UUID: Set<UUID>]
-  ) {
-    imageStore.optimizeVisibleDraftJPEGImages(
-      includedAttachmentIDsByDraftID: includedAttachmentIDsByDraftID
-    )
-  }
-
-  public func convertSelectedDraftImagesToWebP() {
-    imageStore.convertSelectedDraftImagesToWebP()
-  }
-
-  public func convertVisibleDraftImagesToWebP() {
-    imageStore.convertVisibleDraftImagesToWebP()
-  }
-
-  public func convertVisibleDraftImagesToWebP(
-    includedAttachmentIDsByDraftID: [UUID: Set<UUID>]
-  ) {
-    imageStore.convertVisibleDraftImagesToWebP(
-      includedAttachmentIDsByDraftID: includedAttachmentIDsByDraftID
-    )
-  }
-
-  public func optimizeSelectedDraftSVGImages() {
-    imageStore.optimizeSelectedDraftSVGImages()
-  }
-
-  public func optimizeVisibleDraftSVGImages() {
-    imageStore.optimizeVisibleDraftSVGImages()
-  }
-
-  public func optimizeVisibleDraftSVGImages(
-    includedAttachmentIDsByDraftID: [UUID: Set<UUID>]
-  ) {
-    imageStore.optimizeVisibleDraftSVGImages(
-      includedAttachmentIDsByDraftID: includedAttachmentIDsByDraftID
-    )
-  }
-
-  public func resizeSelectedDraftLargeImages() {
-    imageStore.resizeSelectedDraftLargeImages()
-  }
-
-  public func resizeVisibleDraftLargeImages() {
-    imageStore.resizeVisibleDraftLargeImages()
-  }
-
-  public func resizeVisibleDraftLargeImages(
-    includedAttachmentIDsByDraftID: [UUID: Set<UUID>]
-  ) {
-    imageStore.resizeVisibleDraftLargeImages(
-      includedAttachmentIDsByDraftID: includedAttachmentIDsByDraftID
-    )
+    imageStore.processVisibleDraftImages(operation, includedAttachmentIDsByDraftID: selection)
   }
 
   public func cropSelectedDraftCoverImageForSocialPreview() {

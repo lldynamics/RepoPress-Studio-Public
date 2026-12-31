@@ -1,4 +1,5 @@
 import AppKit
+import PublishingDomainContracts
 import PublishingWorkbenchCore
 import SwiftUI
 
@@ -534,5 +535,40 @@ struct AssetResourceManagerRow: View {
     .accessibilityValue(
       "\(item.kind.workbenchLocalizedDisplayName)，\(ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file))，\(item.references.count) 个已识别引用"
     )
+  }
+}
+
+extension ImageWorkbenchView {
+  func importRepositoryImages(
+    _ urls: [URL], folder: String, inventory: RepositoryImageInventory, sanitizeMetadata: Bool
+  ) {
+    let profile = store.activeProfile
+    let source = RepositoryImageInventorySource(profile)
+    guard !importing, session.matches(source: source) else { return }
+    importing = true
+    session.importReport = nil
+    Task { @MainActor in
+      defer { importing = false }
+      var items: [RepositoryImageImportReport.Item] = []
+      var seen: Set<URL> = []
+      for url in urls {
+        guard !Task.isCancelled, source == RepositoryImageInventorySource(store.activeProfile),
+          session.matches(source: source)
+        else { return }
+        let repeated = !seen.insert(url.standardizedFileURL).inserted
+        let item = await Task.detached(priority: .utility) {
+          RepositoryImageInventoryService().importImageItem(
+            url, folder: folder, inventory: inventory, profile: profile,
+            sanitizeMetadata: sanitizeMetadata, repeated: repeated)
+        }.value
+        items.append(item)
+      }
+      guard source == RepositoryImageInventorySource(store.activeProfile),
+        session.matches(source: source)
+      else { return }
+      let report = RepositoryImageImportReport(items: items)
+      session.importReport = report
+      if report.imported > 0 { await refreshRepositoryInventory() }
+    }
   }
 }

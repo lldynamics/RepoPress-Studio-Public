@@ -10,6 +10,8 @@ struct RepositoryImageBrowserView: View {
   let onProcess: (ImageWorkbenchBatchAction) -> Void
   let duplicates: RepositoryImageDuplicateActions
   let onOpenRepositorySettings: () -> Void
+  var onImport: (([URL], String, RepositoryImageInventory, Bool) -> Void)?
+  @AppStorage("repositoryImages.sanitizeMetadataOnImport") private var sanitizeMetadata = false
   @FocusState private var galleryFocused: Bool
   @State private var isDropTargeted = false
   @State private var duplicateReview: RepositoryImageDuplicateRequest?
@@ -102,6 +104,17 @@ struct RepositoryImageBrowserView: View {
             processMenu
           }
         }
+      }
+      if onImport != nil {
+        Toggle("导入时清理图片副本的隐私元数据", isOn: $sanitizeMetadata)
+          .toggleStyle(.checkbox)
+          .font(.workbenchSupporting)
+          .disabled(isWorking)
+          .help(String(localized: "不修改原图。清理时可能重新编码，无法完整检查的图片将跳过。"))
+          .accessibilityIdentifier("repository-image-sanitize-on-import")
+      }
+      if let report = session.importReport {
+        RepositoryImageImportReportView(report: report) { session.importReport = nil }
       }
       if let error = session.errorMessage, session.inventory != nil {
         Label(error, systemImage: "exclamationmark.triangle")
@@ -393,47 +406,16 @@ struct RepositoryImageBrowserView: View {
 
   private func importExternalImages(_ urls: [URL]) -> Bool {
     guard let inventory = session.inventory else { return false }
-    let allowedExtensions: Set<String> = [
-      "png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "heic", "tiff", "tif",
-    ]
-    let imageURLs = urls.filter {
-      $0.isFileURL && allowedExtensions.contains($0.pathExtension.lowercased())
-    }
-    guard !imageURLs.isEmpty else { return false }
+    guard urls.contains(where: \.isFileURL) else { return false }
     let relativeFolder: String
     if case .folder(let path) = session.scope {
       relativeFolder = path
     } else {
       relativeFolder = inventory.assetRootPath
     }
-    let destinationDirectory = URL(fileURLWithPath: inventory.repositoryRootPath, isDirectory: true)
-      .appendingPathComponent(relativeFolder, isDirectory: true)
-    let fileManager = FileManager.default
-    var didImport = false
-    do {
-      try fileManager.createDirectory(at: destinationDirectory, withIntermediateDirectories: true)
-      for sourceURL in imageURLs {
-        let standardizedSource = sourceURL.standardizedFileURL
-        var targetURL = destinationDirectory.appendingPathComponent(sourceURL.lastPathComponent)
-        if standardizedSource == targetURL.standardizedFileURL { continue }
-        let stem = targetURL.deletingPathExtension().lastPathComponent
-        let ext = targetURL.pathExtension
-        var suffix = 2
-        while fileManager.fileExists(atPath: targetURL.path) {
-          let candidateName = ext.isEmpty ? "\(stem)-\(suffix)" : "\(stem)-\(suffix).\(ext)"
-          targetURL = destinationDirectory.appendingPathComponent(candidateName)
-          suffix += 1
-        }
-        try fileManager.copyItem(at: sourceURL, to: targetURL)
-        didImport = true
-      }
-    } catch {
-      session.errorMessage = error.localizedDescription
-    }
-    if didImport {
-      onRefresh()
-    }
-    return didImport
+    guard !isWorking, let onImport else { return false }
+    onImport(urls, relativeFolder, inventory, sanitizeMetadata)
+    return true
   }
 
   private var emptyState: some View {

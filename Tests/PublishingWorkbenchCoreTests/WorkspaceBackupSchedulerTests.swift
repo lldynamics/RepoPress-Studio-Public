@@ -8,6 +8,133 @@ import os
 
 @MainActor
 final class WorkspaceBackupSchedulerTests: XCTestCase {
+  func testSchedulesHistoryAndRetentionAreIsolatedEvenInSharedFolder() async throws {
+    let first = try makeHarness()
+    defer { first.cleanup() }
+    let second = try makeHarness()
+    defer { second.cleanup() }
+    let shared = first.injectedBackupURL
+    let left = makeScheduler(first)
+    left.setFrequency(.weekly)
+    await left.performBackup(isAutomatic: true)
+    let leftCopy = try XCTUnwrap(left.recentBackups.first)
+    let legacy = shared.appendingPathComponent(
+      WorkspaceBackupService.automaticBackupFilePrefix + "old.psworkspacebackup")
+    try FileManager.default.copyItem(at: leftCopy.backupURL, to: legacy)
+    for url in [leftCopy.backupURL, legacy] {
+      try FileManager.default.setAttributes(
+        [.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: url.path)
+    }
+
+    let right = WorkspaceBackupScheduler(
+      store: second.store, defaults: first.defaults, defaultDestinationFolderURL: shared)
+    XCTAssertEqual(right.settings, WorkspaceBackupScheduleSettings())
+    XCTAssertNil(right.latestBackup)
+    await right.refreshRecentBackups()
+    XCTAssertTrue(right.recentBackups.isEmpty)
+    right.setSelectedCategories([.workbench])
+    await right.performBackup(isAutomatic: true)
+    let rightCopy = try XCTUnwrap(right.recentBackups.first)
+    XCTAssertNotEqual(leftCopy.backupURL, rightCopy.backupURL)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: legacy.path))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: leftCopy.backupURL.path))
+    await left.refreshRecentBackups()
+    XCTAssertEqual(left.recentBackups.map(\.backupURL), [leftCopy.backupURL])
+    await right.refreshRecentBackups()
+    XCTAssertEqual(right.recentBackups.map(\.backupURL), [rightCopy.backupURL])
+    let alternate = second.rootURL.appendingPathComponent("alternate")
+    try FileManager.default.createDirectory(at: alternate, withIntermediateDirectories: true)
+    try right.setDestinationFolder(alternate)
+    let reopened = WorkspaceBackupScheduler(
+      store: first.store, defaults: first.defaults, defaultDestinationFolderURL: shared)
+    XCTAssertEqual(reopened.settings, left.settings)
+    XCTAssertEqual(reopened.settings.frequency, .weekly)
+    XCTAssertEqual(reopened.settings.lastBackupPath, leftCopy.backupURL.path)
+    XCTAssertEqual(reopened.destinationFolderURL, shared)
+    XCTAssertNotEqual(right.destinationFolderURL.path, reopened.destinationFolderURL.path)
+    XCTAssertEqual(reopened.latestBackup, left.latestBackup)
+    await right.stopAndWaitForBackgroundWork()
+  }
+
+  func testReplacementAtSamePathCannotAdoptPriorWorkspaceOrLegacySchedule() async throws {
+    let dataID = UUID()
+    let original = try makeHarness(workspaceDataID: dataID)
+    defer { original.cleanup() }
+    let first = makeScheduler(original)
+    first.setFrequency(.weekly)
+    await first.performBackup(isAutomatic: true)
+    let previous = try XCTUnwrap(first.latestBackup)
+    let defaults = original.defaults
+    defaults.set(
+      try JSONEncoder().encode(first.settings), forKey: WorkspaceBackupScheduler.settingsKey)
+    let path = original.store.persistenceStore.persistence.fileURL.standardizedFileURL.path
+    defaults.set(
+      try JSONEncoder().encode(previous),
+      forKey: WorkspaceBackupScheduler.settingsKey + ".latest." + path)
+    let replacement = makeStore(
+      rootURL: original.rootURL, backupURL: original.injectedBackupURL, workspaceDataID: UUID())
+    let second = WorkspaceBackupScheduler(
+      store: replacement, defaults: defaults,
+      defaultDestinationFolderURL: original.injectedBackupURL)
+    XCTAssertEqual(second.settings.frequency, .off)
+    XCTAssertNil(second.settings.destinationPath)
+    XCTAssertNil(second.settings.lastBackupPath)
+    XCTAssertNil(second.latestBackup)
+    XCTAssertNotNil(second.settings.lastError)
+    await second.refreshRecentBackups()
+    XCTAssertTrue(second.recentBackups.isEmpty)
+    let copy = try makeHarness(workspaceDataID: dataID)
+    defer { copy.cleanup() }
+    XCTAssertNotEqual(
+      WorkspaceBackupScheduler.settingsKey(for: original.store),
+      WorkspaceBackupScheduler.settingsKey(for: copy.store))
+    let reopened = WorkspaceBackupScheduler(
+      store: original.store, defaults: defaults,
+      defaultDestinationFolderURL: original.injectedBackupURL)
+    XCTAssertEqual(reopened.settings, first.settings)
+    XCTAssertEqual(reopened.latestBackup, previous)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: previous.url.path))
+  }
+
+  func testLegacyScheduleRequiresMatchingWorkspaceRecordAndDestination() async throws {
+    let first = try makeHarness()
+    defer { first.cleanup() }
+    let second = try makeHarness()
+    defer { second.cleanup() }
+    let original = makeScheduler(first)
+    original.setFrequency(.weekly)
+    await original.performBackup(isAutomatic: true)
+    let completed = try XCTUnwrap(original.latestBackup)
+    XCTAssertTrue(completed.isAutomatic)
+    let defaults = first.defaults
+    let key = WorkspaceBackupScheduler.settingsKey(for: first.store)
+    defaults.removeObject(forKey: key)
+    let foreignURL = second.injectedBackupURL
+    var legacy = original.settings
+    legacy.destinationPath = foreignURL.path
+    defaults.set(try JSONEncoder().encode(legacy), forKey: WorkspaceBackupScheduler.settingsKey)
+    let mismatched = WorkspaceBackupScheduler(
+      store: first.store, defaults: defaults, defaultDestinationFolderURL: first.injectedBackupURL)
+    XCTAssertEqual(mismatched.settings.frequency, .off)
+    XCTAssertNil(mismatched.settings.destinationPath)
+    XCTAssertNil(mismatched.settings.lastBackupAt)
+    XCTAssertNotNil(mismatched.settings.lastError)
+
+    legacy.destinationPath = first.injectedBackupURL.path
+    defaults.set(try JSONEncoder().encode(legacy), forKey: WorkspaceBackupScheduler.settingsKey)
+    let foreign = WorkspaceBackupScheduler(
+      store: second.store, defaults: defaults, defaultDestinationFolderURL: foreignURL)
+    XCTAssertEqual(foreign.settings.frequency, .off)
+    XCTAssertNil(foreign.settings.destinationPath)
+    XCTAssertNil(foreign.settings.lastBackupPath)
+    XCTAssertNil(foreign.latestBackup)
+    let owner = WorkspaceBackupScheduler(
+      store: first.store, defaults: defaults, defaultDestinationFolderURL: first.injectedBackupURL)
+    XCTAssertEqual(owner.settings, legacy)
+    XCTAssertEqual(try loadSettings(from: first), legacy)
+    XCTAssertEqual(owner.latestBackup, completed)
+  }
+
   func testHistoryIsBoundToVerifiedDataAndClearsBeforeDestinationRefresh() async throws {
     let harness = try makeHarness()
     defer { harness.cleanup() }
@@ -66,7 +193,7 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
       selectedCategoryIDs: [WorkspaceBackupCategory.workbench.rawValue],
       preserveAutomaticBackupHistoryOnSelectedDisk: true
     )
-    try persist(legacy, in: harness.defaults)
+    try persist(legacy, in: harness)
     let scheduler = WorkspaceBackupScheduler(store: harness.store, defaults: harness.defaults)
 
     XCTAssertEqual(
@@ -366,10 +493,10 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
     await localScheduler.runBackupNow()
     XCTAssertNotNil(localScheduler.settings.lastBackupPath)
 
-    var settings = try loadSettings(from: harness.defaults)
+    var settings = try loadSettings(from: harness)
     settings.destinationPath = harness.injectedBackupURL.path
     settings.destinationIsICloud = true
-    try persist(settings, in: harness.defaults)
+    try persist(settings, in: harness)
     let cloudScheduler = WorkspaceBackupScheduler(
       store: harness.store, defaults: harness.defaults,
       defaultDestinationFolderURL: harness.injectedBackupURL
@@ -386,10 +513,10 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
     await localScheduler.runBackupNow()
     XCTAssertNotNil(localScheduler.settings.lastBackupPath)
 
-    var settings = try loadSettings(from: harness.defaults)
+    var settings = try loadSettings(from: harness)
     settings.destinationPath = harness.rootURL.appendingPathComponent("NewICloudTarget").path
     settings.destinationIsICloud = true
-    try persist(settings, in: harness.defaults)
+    try persist(settings, in: harness)
     let switchedScheduler = WorkspaceBackupScheduler(
       store: harness.store, defaults: harness.defaults,
       defaultDestinationFolderURL: harness.injectedBackupURL
@@ -411,7 +538,7 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
         lastBackupPath: packageURL.path,
         destinationIsICloud: true
       ),
-      in: harness.defaults
+      in: harness
     )
     let scheduler = WorkspaceBackupScheduler(
       store: harness.store, defaults: harness.defaults,
@@ -441,10 +568,10 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
     manifestData.append(Data(repeating: 0x20, count: maximumByteCount + 1 - manifestData.count))
     try manifestData.write(to: manifestURL)
 
-    var settings = try loadSettings(from: harness.defaults)
+    var settings = try loadSettings(from: harness)
     settings.destinationPath = harness.injectedBackupURL.path
     settings.destinationIsICloud = true
-    try persist(settings, in: harness.defaults)
+    try persist(settings, in: harness)
     let scheduler = WorkspaceBackupScheduler(
       store: harness.store, defaults: harness.defaults,
       defaultDestinationFolderURL: harness.injectedBackupURL
@@ -466,7 +593,7 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
         destinationPath: harness.injectedBackupURL.path,
         lastBackupPath: packageURL.path,
         destinationIsICloud: true
-      ), in: harness.defaults)
+      ), in: harness)
     let scheduler = WorkspaceBackupScheduler(
       store: harness.store, defaults: harness.defaults,
       defaultDestinationFolderURL: harness.injectedBackupURL)
@@ -506,7 +633,7 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
     let legacyDefaultURL = WorkspaceBackupService.defaultAutomaticBackupDirectoryURL()
     try persist(
       WorkspaceBackupScheduleSettings(destinationPath: legacyDefaultURL.path),
-      in: harness.defaults
+      in: harness
     )
 
     let scheduler = WorkspaceBackupScheduler(
@@ -524,7 +651,7 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
     let selectedURL = harness.rootURL.appendingPathComponent("SelectedBackups")
     try persist(
       WorkspaceBackupScheduleSettings(destinationPath: selectedURL.path),
-      in: harness.defaults
+      in: harness
     )
 
     let scheduler = WorkspaceBackupScheduler(
@@ -555,7 +682,7 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
 
     XCTAssertEqual(scheduler.destinationFolderURL.path, standardizedURL.path)
     XCTAssertEqual(scheduler.settings.destinationPath, standardizedURL.path)
-    let persisted = try loadSettings(from: harness.defaults)
+    let persisted = try loadSettings(from: harness)
     XCTAssertEqual(persisted.destinationPath, standardizedURL.path)
   }
 
@@ -568,7 +695,7 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
     )
     for index in 0..<(WorkspaceBackupScheduler.automaticRetentionCount + 2) {
       let url = harness.injectedBackupURL.appendingPathComponent(
-        "\(WorkspaceBackupService.automaticBackupFilePrefix)20260804-\(String(format: "%06d", index)).psworkspacebackup",
+        "\(WorkspaceBackupScheduler.automaticBackupFilePrefix(for: harness.store))20260804-\(String(format: "%06d", index)).psworkspacebackup",
         isDirectory: true
       )
       try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -608,7 +735,7 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
     )
     for index in 0..<(WorkspaceBackupScheduler.automaticRetentionCount + 2) {
       let url = harness.injectedBackupURL.appendingPathComponent(
-        "\(WorkspaceBackupService.automaticBackupFilePrefix)20260804-\(String(format: "%06d", index)).psworkspacebackup",
+        "\(WorkspaceBackupScheduler.automaticBackupFilePrefix(for: harness.store))20260804-\(String(format: "%06d", index)).psworkspacebackup",
         isDirectory: true
       )
       try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -657,7 +784,7 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
     )
     for index in 0..<14 {
       let packageURL = harness.injectedBackupURL.appendingPathComponent(
-        "\(WorkspaceBackupService.automaticBackupFilePrefix)20260923-\(String(format: "%06d", index)).psworkspacebackup",
+        "\(WorkspaceBackupScheduler.automaticBackupFilePrefix(for: harness.store))20260923-\(String(format: "%06d", index)).psworkspacebackup",
         isDirectory: true
       )
       try FileManager.default.createDirectory(at: packageURL, withIntermediateDirectories: true)
@@ -738,7 +865,7 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
       fileURLWithPath: "/Volumes/CodexMissing-\(UUID().uuidString)/Backups", isDirectory: true)
     try persist(
       WorkspaceBackupScheduleSettings(destinationPath: path.path),
-      in: harness.defaults
+      in: harness
     )
     let scheduler = WorkspaceBackupScheduler(store: harness.store, defaults: harness.defaults)
     XCTAssertThrowsError(try scheduler.setDestinationFolder(path))
@@ -774,7 +901,7 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
       at: harness.injectedBackupURL, withIntermediateDirectories: true)
     for index in 0..<(WorkspaceBackupScheduler.automaticRetentionCount + 2) {
       let url = harness.injectedBackupURL.appendingPathComponent(
-        "\(WorkspaceBackupService.automaticBackupFilePrefix)off-start-\(index).psworkspacebackup",
+        "\(WorkspaceBackupScheduler.automaticBackupFilePrefix(for: harness.store))off-start-\(index).psworkspacebackup",
         isDirectory: true
       )
       try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -808,7 +935,7 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
     )
     for index in 0..<(WorkspaceBackupScheduler.automaticRetentionCount + 2) {
       let url = harness.injectedBackupURL.appendingPathComponent(
-        "\(WorkspaceBackupService.automaticBackupFilePrefix)stop-start-\(index).psworkspacebackup",
+        "\(WorkspaceBackupScheduler.automaticBackupFilePrefix(for: harness.store))stop-start-\(index).psworkspacebackup",
         isDirectory: true
       )
       try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -841,7 +968,7 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
     try FileManager.default.createDirectory(at: freshFolder, withIntermediateDirectories: true)
     for index in 0..<WorkspaceBackupScheduler.automaticRetentionCount {
       let packageURL = oldFolder.appendingPathComponent(
-        "\(WorkspaceBackupService.automaticBackupFilePrefix)old-\(index).psworkspacebackup",
+        "\(WorkspaceBackupScheduler.automaticBackupFilePrefix(for: harness.store))old-\(index).psworkspacebackup",
         isDirectory: true
       )
       try FileManager.default.createDirectory(at: packageURL, withIntermediateDirectories: true)
@@ -980,7 +1107,8 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
       at: harness.injectedBackupURL, withIntermediateDirectories: true)
     for index in 0..<13 {
       let old = harness.injectedBackupURL.appendingPathComponent(
-        "\(WorkspaceBackupService.automaticBackupFilePrefix)old-\(index).psworkspacebackup")
+        "\(WorkspaceBackupScheduler.automaticBackupFilePrefix(for: harness.store))old-\(index).psworkspacebackup"
+      )
       try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)
       try FileManager.default.setAttributes(
         [
@@ -1084,7 +1212,7 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
       lastBackupPath: missingPath,
       selectedCategoryIDs: [WorkspaceBackupCategory.operationHistory.rawValue]
     )
-    try persist(initial, in: harness.defaults)
+    try persist(initial, in: harness)
     let scheduler = WorkspaceBackupScheduler(
       store: harness.store, defaults: harness.defaults,
       defaultDestinationFolderURL: harness.injectedBackupURL
@@ -1102,7 +1230,7 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
     XCTAssertFalse(scheduler.isRunning)
   }
 
-  private func makeHarness() throws -> WorkspaceBackupSchedulerHarness {
+  private func makeHarness(workspaceDataID: UUID? = nil) throws -> WorkspaceBackupSchedulerHarness {
     let rootURL = FileManager.default.temporaryDirectory.appendingPathComponent(
       "workspace-backup-scheduler-\(UUID().uuidString)",
       isDirectory: true
@@ -1116,10 +1244,23 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
       WorkspaceBackupService.automaticBackupDirectoryName,
       isDirectory: true
     ).standardizedFileURL
-    let store = WorkbenchStore(
+    let store = makeStore(
+      rootURL: rootURL, backupURL: injectedBackupURL, workspaceDataID: workspaceDataID)
+    return WorkspaceBackupSchedulerHarness(
+      rootURL: rootURL,
+      suiteName: suiteName,
+      defaults: defaults,
+      injectedBackupURL: injectedBackupURL,
+      store: store
+    )
+  }
+
+  private func makeStore(rootURL: URL, backupURL: URL, workspaceDataID: UUID?) -> WorkbenchStore {
+    WorkbenchStore(
       persistence: WorkbenchPersistence(
         fileURL: rootURL.appendingPathComponent("Workbench/workbench.json")
       ),
+      workspaceDataID: workspaceDataID,
       initialSnapshotSource: .preloaded(WorkbenchSnapshotLoadResult(snapshot: nil)),
       safeMode: true,
       freshWorkspaceSeedPolicy: .blank,
@@ -1130,33 +1271,26 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
         rootDirectoryURL: rootURL.appendingPathComponent("ManagedAttachments")
       ),
       rssReaderFileURL: rootURL.appendingPathComponent("RSSReader/reader.sqlite"),
-      workspaceBackupDirectoryURL: injectedBackupURL, keychainTokenStore: .inMemoryAI(),
+      workspaceBackupDirectoryURL: backupURL, keychainTokenStore: .inMemoryAI(),
       repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
-    )
-    return WorkspaceBackupSchedulerHarness(
-      rootURL: rootURL,
-      suiteName: suiteName,
-      defaults: defaults,
-      injectedBackupURL: injectedBackupURL,
-      store: store
     )
   }
 
   private func persist(
     _ settings: WorkspaceBackupScheduleSettings,
-    in defaults: UserDefaults
+    in harness: WorkspaceBackupSchedulerHarness
   ) throws {
-    defaults.set(
+    harness.defaults.set(
       try JSONEncoder().encode(settings),
-      forKey: WorkspaceBackupScheduler.settingsKey
+      forKey: WorkspaceBackupScheduler.settingsKey(for: harness.store)
     )
   }
 
   private func loadSettings(
-    from defaults: UserDefaults
+    from harness: WorkspaceBackupSchedulerHarness
   ) throws -> WorkspaceBackupScheduleSettings {
     let data = try XCTUnwrap(
-      defaults.data(forKey: WorkspaceBackupScheduler.settingsKey)
+      harness.defaults.data(forKey: WorkspaceBackupScheduler.settingsKey(for: harness.store))
     )
     return try JSONDecoder().decode(WorkspaceBackupScheduleSettings.self, from: data)
   }

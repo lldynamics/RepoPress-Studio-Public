@@ -10,12 +10,13 @@ extension ReleaseRecord {
     trackingRequest: ArticlePublishTrackingRequest? = nil,
     receiptID: UUID? = nil
   ) -> ReleaseRecord? {
-    guard result.pushed, result.remoteCommitSHA == result.commitSHA else { return nil }
+    guard result.pushed, result.remoteCommitSHA == result.commitSHA || result.verifiedInHistory
+    else { return nil }
     let target = article.flatMap { result.committedPaths.contains($0.markdownPath) ? $0 : nil }
     let request = target.flatMap { _ in
       trackingRequest ?? (trackingRequested ? ArticlePublishTrackingRequest(profile: profile) : nil)
     }
-    return ReleaseRecord(
+    var record = ReleaseRecord(
       id: receiptID ?? UUID(),
       kind: .remoteDirectCommit,
       title: CoreL10n.text("仓库推送已确认"),
@@ -41,6 +42,11 @@ extension ReleaseRecord {
       articlePublishTrackingRequest: request,
       localWriteResolutionCutoff: request?.startedAt
     )
+    if result.verifiedInHistory {
+      record.verifiedRemoteDescendantSHA = result.remoteCommitSHA
+      record.summary = CoreL10n.text("已核实此提交在远端分支历史中。分支已有更新，网站部署与页面版本仍需单独验证。")
+    }
+    return record
   }
 }
 
@@ -51,17 +57,23 @@ extension WorkbenchStore {
     article: RepositoryWorktreeArticleVerificationTarget?,
     trackingRequested: Bool = false,
     trackingRequest: ArticlePublishTrackingRequest? = nil,
-    receiptID: UUID? = nil
+    receiptID: UUID? = nil, recordedAt: Date? = nil
   ) {
+    if let receiptID, releaseRecords.contains(where: { $0.id == receiptID }) { return }
     guard
-      let record = ReleaseRecord.confirmedWorktreePush(
+      var record = ReleaseRecord.confirmedWorktreePush(
         result: result, profile: profile, article: article, trackingRequested: trackingRequested,
         trackingRequest: trackingRequest, receiptID: receiptID)
     else {
       return
     }
+    if let recordedAt {
+      record.createdAt = recordedAt
+      record.localWriteResolutionCutoff = record.localWriteResolutionCutoff ?? recordedAt
+    }
     var bindingChanged = false
-    if let article, let blobOID = article.repositoryBlobOID,
+    // Historical reachability says nothing about the blob at the current tip.
+    if !result.verifiedInHistory, let article, let blobOID = article.repositoryBlobOID,
       let digest = article.sourceDocumentDigest,
       result.committedPaths.contains(article.markdownPath),
       let index = publishingStore.drafts.firstIndex(where: {
@@ -79,7 +91,8 @@ extension WorkbenchStore {
     }
     guard
       !releaseRecords.contains(where: {
-        $0.siteProfileID == profile.id && $0.commitSHA == result.commitSHA
+        (receiptID == nil || $0.id == receiptID) && $0.siteProfileID == profile.id
+          && $0.commitSHA == result.commitSHA
           && $0.kind == .remoteDirectCommit && $0.draftID == record.draftID
           && $0.sourceDocumentDigest == record.sourceDocumentDigest
       })
@@ -95,14 +108,16 @@ extension WorkbenchStore {
 
 extension RepositoryWorktreeArticleVerificationTarget {
   static func capture(
-    draft: ArticleDraft?, profile: SiteProfile, snapshot: RepositoryWorktreePublishSnapshot
+    draft: ArticleDraft?, profile: SiteProfile, snapshot: RepositoryWorktreePublishSnapshot,
+    overlay: RepositoryDraftPublishOverlay? = nil
   ) -> Self? {
     guard let draft, draft.belongs(toSiteProfileID: profile.id), !draft.draft,
       draft.visibility == .public,
       let path = draft.repositoryPath?.normalizedRelativePath(),
       let entry = snapshot.entries.first(where: { $0.path == path && $0.kind != .deleted }),
       let data = try? Data(
-        contentsOf: URL(fileURLWithPath: snapshot.repositoryRoot).appendingPathComponent(path)),
+        contentsOf: (overlay?.root ?? URL(fileURLWithPath: snapshot.repositoryRoot))
+          .appendingPathComponent(path)),
       let document = String(data: data, encoding: .utf8),
       RepositoryWorktreeReviewService.frozenDataMatches(
         data, entry: entry, root: URL(fileURLWithPath: snapshot.repositoryRoot),

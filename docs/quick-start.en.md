@@ -9,14 +9,67 @@ fit your own repository and review each confirmation before proceeding.
 
 ## Start writing
 
-1. Open a site workspace backed by your local Git repository, or work on a local
-   draft. RepoPress supports Zola, Hugo, Astro, Jekyll, and Hexo sites.
+1. On a new Mac workspace, drop your blog folder onto the welcome screen or
+   choose a local draft to start writing. RepoPress prepares storage in the
+   recommended location when you choose how to start. Use the links at the
+   bottom first to choose a different location, open a workspace, restore a
+   backup, or migrate older data. You can also practice publishing in a
+   temporary repository. For your own site, review the detected rules before
+   connecting. Replacing an existing repository requires an extra confirmation.
+   RepoPress supports Zola, Hugo, Astro, Jekyll, and Hexo sites.
 2. Write in the Markdown editor and use the preview to review your work. Add
    images and edit article metadata as needed.
 3. Watch for save or project-file warnings. Saving a draft locally and writing
    to a project file do not publish the site; publishing is a separate action.
 
+On the Mac, click **Aa** in the editor toolbar to adjust the font, size, line
+spacing, text width, paper background, paragraph focus, or live block previews
+while viewing the article. **More Editor Preferences…** opens the full settings.
+
+Choose **More actions** → **Customize writing tools** to pin up to six formatting
+tools on this Mac. Unpin an item to make space, then pick another. Move tools
+up or down to change their order. Unpinned tools remain in **Insert** or
+**Format**. In compact layouts, look for both menus under **More actions**.
+
+Paste CSV or TSV data into the Mac editor to make a Markdown table. Use at
+least two rows and two columns, with the headings in the first row. To turn
+text into a link, select the text and paste an HTTP or HTTPS address.
+
+Choose **Compare Side by Side** and open a second article. Turn on **Sync
+Scroll** in the tab bar to scroll both articles from either pane. The Mac
+pairs headings in order and uses relative positions when it cannot pair them.
+
+In the Mac editor’s AI review bar, focus **Keyboard Review**. Press K or J to
+move to the previous or next change, Y to select it, or N to deselect it.
+Press ⌘Return to apply the selection or Esc to exit the review. These keys
+stop controlling the review when you return to the text or chat input.
+
 ## Find and organize articles on the Mac
+
+Focus the article list search field on the Mac or in the browser. Choose
+**Categories**, **Tags**, **Exclude** or **Body** to insert `category:`, `tag:`,
+`-tag:` or `body:`. Type a value, then add another filter. To switch an
+unfinished prefix, click a different filter. Use quotes around a phrase.
+
+In the Mac inspector, **Article Information** starts with status, categories,
+tags, summary and cover. Expand **Publishing and Advanced Settings** for the
+publication date or slug. Expand **Writing and Links** for series, review
+dates and related articles. **Writing Layout** groups startup and display
+options below the four presets. **Image Import for This Site** is available
+in the Images toolbar and the article’s **Cover & Images** section.
+
+On Mac, open **Writing home** from the house icon above the article list.
+It also appears when no article is selected. Choose **Continue writing** to
+return to your tabs and split view. Use the bookmark beside search to save
+a filter, the star in the command palette to pin a command, and **Writing
+presets and examples** beside the AI input to reuse instructions. You can
+edit the resulting message before sending.
+
+Press ⇧⌘K with an empty search field to see **Recent searches**. Select a query
+to restore its scope and text. Control-click an entry to remove it or choose
+**Clear history** to clear this site’s list. This Mac keeps up to eight searches
+per workspace and site when you open results. Searches from or into private
+articles are excluded.
 
 Press ⌥⌘F and choose **Filters**. Try `body:"Swift UI" category:Engineering -tag:archive`
 to find a phrase in the body, restrict results to a category and exclude a tag.
@@ -99,20 +152,26 @@ device. A standalone NAS workspace has its own address and pairing links.
    You can close the native window. To launch into the menu bar next time,
    enable **Launch in the Menu Bar Next Time** under **Settings › General
    and Appearance › Workbench Behavior**.
-2. To set up another device, expand **Connect Other Devices**. To change an
-   existing configuration, expand **Connection Settings**. Pick one connection
-   method. With Tailscale set up on both devices, run `tailscale serve 18461`
-   on the Mac and enter the private HTTPS address it displays. An existing
-   trusted HTTPS reverse proxy can also forward to `127.0.0.1:18461`. For a
-   direct LAN connection, enter a hostname and port belonging to this Mac
-   (for example `https://studio.local:18462`) and select a matching TLS
-   identity from the Mac keychain. The client device must trust its issuer.
-   For certificate-free access on your own trusted network, select **LAN HTTP**. When a hostname resolves to multiple local addresses, the Mac prefers an active Wi-Fi or Ethernet address.
-   Use the suggested Mac address (for example `http://studio.local:18463`) or
-   enter this Mac’s private LAN address and a port. HTTP sends workspace
-   content and credentials in plain text. Anyone able to intercept traffic
-   can read or alter it. Both direct modes bind to the selected LAN address.
-3. Choose **Generate Pairing Code**. After setup, this action is available
+2. Choose how you want to connect. To change a saved setup, expand
+   **Connection Settings**. You can review the options without stopping the
+   service. Generating a code for another address or certificate disconnects
+   current sessions.
+   - **Quick Wi-Fi Pairing** uses the Mac’s local hostname and port 18463
+     to generate a QR code on your own trusted network. HTTP sends workspace
+     content and device credentials in plain text. Anyone able to intercept
+     traffic can read or alter it. To enter an address manually, open
+     **Address and Certificate** and choose **Same Wi-Fi**. Both direct modes
+     bind to a local LAN address, preferring an active Wi-Fi or Ethernet interface.
+   - For encrypted access on that network, select **Use a local HTTPS certificate**,
+     enter the Mac’s address and port (for example `https://studio.local:18462`),
+     and choose a matching keychain identity. The other device must trust the
+     issuer. Choose **Generate Pairing Code**.
+   - For **Write Remotely**, connect both devices to the same Tailscale network.
+     The menu checks common install locations on this Mac. Choose **Copy Tailscale
+     Command** and run it in Terminal. Enter the HTTPS address it displays.
+     You can also forward a trusted HTTPS reverse proxy to `127.0.0.1:18461`.
+     Choose **Generate Pairing Code**. Remote pairing lasts for the session.
+3. After setup, **Generate Pairing Code** is available
    directly from the menu, with the QR code and **Copy Single-Use Pairing
    Link** below it. Scan the code or open the link on the device. The menu
    shows the remaining time and confirms when the device pairs successfully.
@@ -134,11 +193,13 @@ device. A standalone NAS workspace has its own address and pairing links.
    remote browsers. It invalidates temporary sessions and unused pairing codes.
    Remembered devices can reconnect using the same address when you start that
    connection again.
-   Ordinary pairing sessions end when the app quits. For a personal iPad using
-   either direct LAN mode, choose **Remember device** in the paired browser and bookmark
-   the address without the pairing code (or use your browser's **Add to Home Screen** / install prompt via the built-in web app manifest). Safari can reopen the five areas in a new tab. When the
-   Mac app next opens the same workspace and site, it restores the listener
-   using the saved address. If the page has loaded while the workbench is
+   Ordinary pairing sessions end when the app quits. After pairing on a personal
+   device using either direct LAN mode, select **Remember device** and confirm.
+   Bookmark the address without the pairing code. On a phone or tablet, choose
+   **Add to Home Screen** in the browser’s Share menu or main menu. If the Home
+   Screen app asks to pair separately, open it and paste a fresh code there.
+   When the Mac app next opens the same workspace and site, it restores the
+   listener using the saved address. If the page has loaded while the workbench is
    reconnecting, leave the tab open. It retries loading the workspace when
    its live connection returns. Unsaved changes in an interrupted session
    stay in the browser for comparison before saving. Keep the Mac awake and
@@ -147,10 +208,11 @@ device. A standalone NAS workspace has its own address and pairing links.
    lasts up to one year, while a certificate-free LAN HTTP grant lasts up to 14
    days. Signing out on the iPad, clearing Safari site data, or choosing
    **Revoke Connection** on the Mac requires pairing again. Under **Connection Settings** in
-   the Mac menu bar, two optional toggles let remembered LAN HTTPS devices
+   the Mac menu bar, expand **Trusted Device Permissions**. Two optional
+   toggles let remembered LAN HTTPS devices
    auto-approve site build checks (**Auto-allow trusted LAN devices to run build checks**) and seamless site
-   switching (**Auto-allow trusted LAN devices to switch sites**). Both are off by default and are
-   disabled for plain LAN HTTP connections.
+   switching (**Auto-allow trusted LAN devices to switch sites**). Both are off
+   by default and available only for direct LAN HTTPS.
 4. Open an article in the list, or create one with the button next to the
    article count. Enable **Show Local Drafts** to include local-only drafts alongside
    site articles in the list and full-text search. You can also attach images to
@@ -259,7 +321,7 @@ in landscape, **Article List** sits beside the article title when the pinned tab
   While viewing the health report or release history, you can return to the
   list on a phone and stay there as the report updates.
 
-Toolbar **Search** starts with articles in Writing and the whole workspace in other areas. Change **Search Scope** in the dialog. Use ⌘K or Ctrl+K to open workspace search and its command palette for quick commands, articles, Library documents, and RSS items—leaving the query empty (or starting with `>`) lists available quick commands. Save a query to reuse it in this tab. **Search other sites** requests approval on the Mac for the current query. Use the header **Task Center** button to review recent background saves, uploads, translation drafts, and publish status updates. In Writing, **More formats** expands the narrow toolbar, **Focus Mode** hides the sidebars and **Edit in a new window** opens a separate paired editor. In article details, **Editor appearance** adjusts text size and line spacing for this browser. Article details includes Markdown export and moving a site article to the recycle bin. Open **Recycle Bin** in the list to restore it.
+Toolbar **Search** starts with articles in Writing and the whole workspace in other areas. Change **Search Scope** in the dialog. Use ⇧⌘K or Ctrl+Shift+K to open workspace search and its command palette for quick commands, articles, Library documents, and RSS items—leaving the query empty (or starting with `>`) lists available quick commands. Save a query to reuse it in this tab. **Search other sites** requests approval on the Mac for the current query. Use the header **Task Center** button to review recent background saves, uploads, translation drafts, and publish status updates. In Writing, **More formats** expands the narrow toolbar, **Focus Mode** hides the sidebars and **Edit in a new window** opens a separate paired editor. In article details, **Editor appearance** adjusts text size and line spacing for this browser. Article details includes Markdown export and moving a site article to the recycle bin. Open **Recycle Bin** in the list to restore it.
 
 Mermaid blocks render in an isolated document. On the Mac, **Open interactive site preview** opens the running theme site in a new tab. The AI inspector supports separate conversations, model grades, streaming replies, context budget estimates, prompt templates, and article context. In the Library reader use **Source versions** to compare or restore revisions. Refresh an HTTPS source or select an updated PDF, Markdown or text file to compare its contents before saving a new revision. RSS supports OPML import and export, a playback queue and timestamped transcripts from local audio selected on the Mac. On macOS 26 or later the app uses an installed SpeechTranscriber model when available. Open the app from Finder for transcription so macOS can attribute speech recognition permission to RepoPress Studio. In Images use **Broken References** to preview replacements, or **Asset & Link Audit** to audit unreferenced orphaned assets and broken image or internal-link references (click any affected article to open it in Writing). In Site use **Recent releases** to review failed tasks, refresh deployment status or jump to a source location when the deployment supplies one.
 
@@ -286,13 +348,46 @@ are excluded from Writing. To switch sites, use the Site switcher or enter the o
 
 ### Plan and edit in the browser
 
-Open **Writing home** below the article list. On a phone, open **List tools**
-first. Pick up a recent article or review work awaiting publication. In
-**Writing plan**, set a weekly target in lines added, group articles into a
-series and schedule a review. Review dates appear on the calendar. Plans and
-**Saved filters** stay in this browser and are separate for each site.
+With no article selected, **Writing home** shows recent edits, articles ready
+to publish, copies that need review and articles untouched for over 90 days.
+These groups omit private articles. If the last article can be restored, it
+still opens first. Return home from below the article list, or from **List
+tools** on a phone. **Continue writing** returns to your text and selection.
+Expand **Reading and statistics** to load recent reading and progress. In
+**Writing plan**, set a weekly target, group articles into a series and
+schedule a review. Review dates appear on the calendar. A paired Mac counts
+words added. Linux and NAS workbenches count lines added.
 
-- Type `/` at the start of a blank line to insert a block. Open **More formats**
+Plans, saved filters, command favorites and AI writing presets are shared
+per site with the paired Mac or with other browsers on the same full Linux
+or NAS workbench. Separate Mac and NAS workspaces keep separate data.
+Source-only mode and older servers keep browser preferences on this device.
+Recent searches stay local. Each platform shows the commands it can run.
+
+On **Writing home**, expand **Merge local writing preferences** to review
+and select the categories to import. The merge keeps existing shared entries
+and preserves local copies. Set a new word target on Mac if you previously
+used a line target. Other connected devices can read saved searches in
+filters and text in examples. If another device saves first, reload the plan
+or reopen the filter or preset before saving again.
+
+- An empty editor shows a hint for available actions. Type `[[` to link an
+  article or `@` to cite a library item. You can also drop or paste an image.
+- In the full browser workbench, paste CSV or TSV data while connected to
+  make a table. Use at least two rows with the same number of columns (two
+  or more). To create a link, select plain text on one line and paste an
+  HTTP or HTTPS address. **More formats** shows both tips on touchscreens.
+- When space allows, choose **Compare Articles**, select a second article
+  and turn on **Sync Scroll**. Scroll either article to move both. **By
+  heading** aligns headings with the same text and level, falling back to
+  relative positions. **Changes** pauses scrolling together until you close it.
+- With focus in the body, use ⌘K to insert a link and ⌘/ to toggle an HTML
+  comment on the selection or current line. Use ⌥⌘/ for shortcut help.
+  On other keyboards use Ctrl+K, Ctrl+/, and Ctrl+Alt+/.
+- Type `/h2` or `/table` to filter commands at the caret. Use the arrow keys
+  to choose a command, then press Return or Tab to insert it. Esc keeps the
+  text you typed. Common commands work without waiting for the server.
+- Open **More formats**
   and choose **Customize writing tools** to pin up to six actions. Actions that
   do not fit remain in the menu. The browser remembers pane widths separately
   for phone, tablet and desktop layouts.
@@ -310,6 +405,15 @@ series and schedule a review. Review dates appear on the calendar. Plans and
 1. On a trusted device, save a non-private site article while online. Choose
    **Offline writing** and then **Cache current article**. This stores the
    article body in this browser. Keep the page open while offline.
+
+   After choosing **Remember device**, you can turn on **Automatically
+   cache recently opened non-private articles** in **Offline writing**.
+   The setting starts off. Choose 3, 5, 10 or 20 articles per workspace, site
+   and device. The default is 5. Only clean site articles opened or saved
+   online qualify. Private articles, local drafts and source-only documents
+   are excluded. Choose **Keep a copy** or edit and save a copy locally to
+   keep it outside the automatic limit. Reducing the limit or turning the
+   setting off leaves these copies intact.
 2. Open the cached article in **Offline writing** to edit it. Check for
    **Saved locally**. If the browser cannot save, copy your text before
    leaving the page. Clearing browser storage or disconnecting the pairing
@@ -343,6 +447,33 @@ shows how the saved Markdown body differs from the last push on the current
 branch. This comparison requires a verified deployment and excludes rendered HTML.
 
 ## Run the writing workbench on Linux
+
+For a local desktop session on amd64 Debian or Ubuntu, open the preview
+`.deb` in the system installer. Start **RepoPress Studio** from the application
+menu or double-click its desktop shortcut. No terminal is needed. If your
+desktop supports shortcuts, you can add one from the application menu.
+The desktop launcher starts the local web app and opens a one-time link in
+your default browser. It uses the last working folder or creates `RepoPress`
+in Documents on first use. Minimize the launcher to keep writing. Opening the
+icon again reuses the running service and opens a fresh link.
+
+To pick a different Markdown folder or site root before starting, right-click
+the icon and choose **Manage local workbench** where available. You can also
+turn off the switch in the launcher, choose **选择文件夹** (Choose folder),
+and turn it back on. If the browser does not open, choose **手动连接**
+(Connect manually). Open the displayed address on this computer and paste the
+single-use code into the page within two minutes. For an expired session, keep
+the original tab and enter a new code there if the address still matches.
+
+Closing the browser tab leaves the app running. Save your work in the browser
+before turning off the switch or closing the launcher and confirming shutdown.
+The local server stops even if you leave the browser open. A small helper
+waits for any browser processes it adopted, then exits automatically.
+
+The desktop package includes its own Node.js runtime. It accepts connections
+only from this computer and leaves Git push disabled. Back up both the selected
+folder and the `repopress-studio/workspaces` directory under your XDG data
+directory (normally `~/.local/share`). For remote access, use the service below.
 
 Run the zero-dependency standalone workbench from the source checkout on a Linux
 host with Node.js 24. It supports three modes:
@@ -514,9 +645,15 @@ workspace unchanged. Open older copies and manual backups from their files.
    and address the preflight issues shown by the app.
 2. Choose **Publish This…** to commit and push that article and its
    images, or **Publish All…** to commit and push all repository changes.
-3. Review the file list before confirming. These two actions use local Git and
-   do not require an API token. The Git remote may still require credentials or
-   other authentication configured for your environment.
+3. Review the changes before confirming. For an update to a published public
+   article with just one modified file, a passed site build, no warnings and
+   no earlier commits to push, the Mac shows a compact diff. Press ⌘↩ to
+   confirm. You can switch articles and check the toolbar for push, deployment
+   and article verification progress. Select the progress indicator to see
+   results. Other changes keep the full review, including any required
+   acknowledgements for warnings and outgoing commits. Both paths recheck
+   the reviewed files before committing. Local Git requires no API token,
+   though the remote may still require credentials.
 4. Check the result and deployment status. If the result is uncertain, inspect
    the remote before retrying. A Git push and a site's deployment are separate
    steps, so confirm the deployed site before assuming it is live.
@@ -537,11 +674,18 @@ destinations, image paths and code. Click the notice to compare the original
 and proposed values. This local comparison can miss changes. Verify important
 details against your sources before applying the suggestion.
 
-AI is optional. In **Settings → Application Settings → AI & Writing**, configure a
-connection and choose it for the current site. Depending on the connection,
-you can use a cloud API key, a local model service, or a custom gateway. Cloud API setup includes the provider, key, permission to send
-data, model selection, and an explicit connection test. Local services must be
-running with a model prepared in their own application.
+AI is optional. In an empty Mac chat, choose a cloud provider or discover
+local models. For cloud services, review the destination and suggested model,
+enter an API key, and authorize sending data. If remote AI is disabled,
+enabling it also restores previously granted permissions. For local services,
+load a model in Ollama, LM Studio, vLLM, or MLX and select it in the assistant.
+
+Click **Check and Connect** to send a short test message without the current
+article or conversation. A cloud provider may charge for this request.
+Permission is saved when the check starts, even if it fails. The connection,
+model, and any required key are saved after the check succeeds. Manage
+permissions, storage, custom endpoints, and site connections in
+**Settings → Application Settings → AI & Writing**.
 
 Remote AI requests send the content needed for the selected task to the chosen
 service after the applicable authorization. Review the connection and the

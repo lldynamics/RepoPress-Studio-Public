@@ -107,7 +107,7 @@ extension WorkbenchStore {
     }
 
     guard selectedDraftID == draftID,
-      drafts.contains(where: { $0.id == draftID })
+      self.draft(for: draftID) != nil
     else {
       preflightRefreshTask = nil
       if selectedDraftID == draftID {
@@ -295,13 +295,13 @@ extension WorkbenchStore {
 
   public func publishingPackage(for draft: ArticleDraft) -> PublishPackage {
     flushDraftBodyEditorBuffer(for: draft.id)
-    let currentDraft = drafts.first(where: { $0.id == draft.id }) ?? draft
+    let currentDraft = self.draft(for: draft.id) ?? draft
     return publishingStore.publishingPackage(for: currentDraft, store: self)
   }
 
   public func localPublishPreview(for draft: ArticleDraft) -> LocalPublishPreview {
     flushDraftBodyEditorBuffer(for: draft.id)
-    let currentDraft = drafts.first(where: { $0.id == draft.id }) ?? draft
+    let currentDraft = self.draft(for: draft.id) ?? draft
     return publishingStore.localPublishPreview(for: currentDraft, store: self)
   }
 
@@ -342,7 +342,7 @@ extension WorkbenchStore {
 
   public func remoteReviewDraft(for draft: ArticleDraft) -> RemoteReviewDraft {
     flushDraftBodyEditorBuffer(for: draft.id)
-    let currentDraft = drafts.first(where: { $0.id == draft.id }) ?? draft
+    let currentDraft = self.draft(for: draft.id) ?? draft
     return publishingStore.remoteReviewDraft(for: currentDraft, store: self)
   }
 
@@ -564,26 +564,21 @@ extension WorkbenchStore {
     return result
   }
 
-  /// Applies reviewed drafts in one transaction and keeps their pre-edit versions.
-  @discardableResult
-  func applyReviewedDraftBatch(_ updatedDraftsByID: [UUID: ArticleDraft]) -> Bool {
-    guard !updatedDraftsByID.isEmpty else { return false }
-    let updatedDraftIDs = Set(updatedDraftsByID.keys)
-    guard drafts.filter({ updatedDraftIDs.contains($0.id) }).count == updatedDraftIDs.count else {
-      return false
-    }
-
-    _ = recordVersionsBeforeBatchProcessing(
-      draftIDs: updatedDraftIDs,
-      persisting: false
-    )
+  /// Checkpoint once, then revalidate external inputs immediately before applying the edits.
+  func applyReviewedDraftBatch(
+    _ updatedDraftsByID: [UUID: ArticleDraft], revalidate: () throws -> Void
+  ) rethrows -> Bool {
+    guard updatedDraftsByID.allSatisfy({ $0.key == $0.value.id }),
+      checkpointBatchRecoveryVersions(for: Set(updatedDraftsByID.keys))
+    else { return false }
+    try revalidate()
     let updatedDrafts = drafts.map { currentDraft in
       guard var updatedDraft = updatedDraftsByID[currentDraft.id] else { return currentDraft }
       updatedDraft.markUpdated(replacing: currentDraft)
       return updatedDraft
     }
     publishingStore.drafts = updatedDrafts
-    for updatedDraft in updatedDrafts where updatedDraftIDs.contains(updatedDraft.id) {
+    for updatedDraft in updatedDrafts where updatedDraftsByID[updatedDraft.id] != nil {
       synchronizeDraftBodyEditorBuffer(with: updatedDraft)
       scheduleSiteDraftFileAutosave(for: updatedDraft)
     }

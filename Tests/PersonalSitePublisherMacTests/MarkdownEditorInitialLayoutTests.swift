@@ -6,6 +6,22 @@ import XCTest
 
 @MainActor
 final class MarkdownEditorInitialLayoutTests: MarkdownEditorAppKitInteractionTestCase {
+  func testDocumentRangesRejectInvalidDiagnosticsBeforeAddingFrontMatterOffset() {
+    func shifted(_ start: Int, _ count: Int, by offset: Int = 6) -> NSRange? {
+      MarkdownTextKit2RangeAdapter.documentRange(
+        NSRange(location: start, length: count), offset: offset, length: 12)
+    }
+    XCTAssertEqual(shifted(4, 2), NSRange(location: 10, length: 2))
+    XCTAssertEqual(shifted(6, 0), NSRange(location: 12, length: 0))
+    XCTAssertNil(shifted(NSNotFound, 1))
+    XCTAssertNil(shifted(Int.max - 1, 1))
+    XCTAssertNil(shifted(0, Int.max))
+    XCTAssertNil(shifted(2, 2, by: Int.max))
+    XCTAssertNil(shifted(-1, 2))
+    XCTAssertNil(shifted(0, -1))
+    XCTAssertNil(shifted(4, 3))
+  }
+
   func testInsertionAfterDeletionInvalidatesOnlyTheVisibleLineBeforeSyntaxRefresh() throws {
     let prefix = "第一段\n带有 🌲 的正文"
     let body = prefix + "\n" + String(repeating: "下一段\n", count: 8_000)

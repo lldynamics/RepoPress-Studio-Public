@@ -8,7 +8,7 @@ import XCTest
 
 @MainActor
 final class WorkspaceCommandPaletteArticleSearchTests: XCTestCase {
-  func testDebounceRunsOnlyAfterClockAdvancesToDeadline() async throws {
+  func testDebounceRunsOnlyAfterClockAdvancesToDeadline() async {
     let clock = ManualClock()
     let profileID = UUID()
     let draft = makeDraft(profileID: profileID, title: "时钟", body: "正文命中")
@@ -77,7 +77,7 @@ final class WorkspaceCommandPaletteArticleSearchTests: XCTestCase {
       drafts: { [draft] }, liveBody: { _ in liveBody },
       masksPrivateContent: false
     )
-    try await waitForCompletion(search)
+    await waitForCompletion(search)
 
     let hit = try XCTUnwrap(search.snapshot.displayedHits.first)
     XCTAssertEqual(hit.field, .body)
@@ -85,7 +85,7 @@ final class WorkspaceCommandPaletteArticleSearchTests: XCTestCase {
     XCTAssertEqual(hit.matchedText, "命中")
   }
 
-  func testStructuredQueryReachesServiceWithoutRewriting() async throws {
+  func testStructuredQueryReachesServiceWithoutRewriting() async {
     let profileID = UUID()
     let draft = ArticleDraft(
       siteProfileID: profileID,
@@ -103,13 +103,13 @@ final class WorkspaceCommandPaletteArticleSearchTests: XCTestCase {
       drafts: { [draft] },
       masksPrivateContent: false
     )
-    try await waitForCompletion(search)
+    await waitForCompletion(search)
 
     XCTAssertEqual(search.snapshot.groups.map(\.draftID), [draft.id])
     XCTAssertEqual(Set(search.snapshot.displayedHits.map(\.field)), [.title, .tags])
   }
 
-  func testPrivateLiveBodyIsMaskedOrSearchableAccordingToPreference() async throws {
+  func testPrivateLiveBodyIsMaskedOrSearchableAccordingToPreference() async {
     let profileID = UUID()
     let privateDraft = ArticleDraft(
       siteProfileID: profileID,
@@ -127,7 +127,7 @@ final class WorkspaceCommandPaletteArticleSearchTests: XCTestCase {
       drafts: { [privateDraft] }, liveBody: { _ in "实时机密正文" },
       masksPrivateContent: true
     )
-    try await waitForCompletion(search)
+    await waitForCompletion(search)
     XCTAssertTrue(search.snapshot.displayedHits.isEmpty)
     XCTAssertEqual(search.protectedPrivateDraftCount, 1)
 
@@ -139,36 +139,36 @@ final class WorkspaceCommandPaletteArticleSearchTests: XCTestCase {
       drafts: { [privateDraft] }, liveBody: { _ in "实时机密正文" },
       masksPrivateContent: false
     )
-    try await waitForCompletion(search)
+    await waitForCompletion(search)
     XCTAssertEqual(search.snapshot.displayedHits.map(\.draftID), [privateDraft.id])
     XCTAssertEqual(search.protectedPrivateDraftCount, 0)
   }
 
-  func testScopedFieldSearchAndExclusionUseLiveTextAndRespectPrivateMasking() async throws {
+  func testScopedFieldSearchAndExclusionUseLiveTextAndRespectPrivateMasking() async {
     let profileID = UUID()
     let draft = ArticleDraft(
       siteProfileID: profileID, title: "周记", tags: ["机密"], visibility: .private,
       bodyMarkdown: "草稿")
     let live = "🍎 公开 版本"
     let search = makeImmediateSearch()
-    func run(_ query: String, masked: Bool) async throws -> [DraftFullTextSearchHit] {
+    func run(_ query: String, masked: Bool) async -> [DraftFullTextSearchHit] {
       search.update(
         query: query, scope: .articles, articleScope: .allDrafts, activeProfileID: profileID,
         drafts: { [draft] }, liveBody: { _ in live }, masksPrivateContent: masked)
-      try await waitForCompletion(search)
+      await waitForCompletion(search)
       return search.snapshot.displayedHits
     }
-    let matches = try await run("body:\"公开 版本\" -草稿", masked: false)
+    let matches = await run("body:\"公开 版本\" -草稿", masked: false)
     XCTAssertEqual(matches.map(\.sourceRange), [(live as NSString).range(of: "公开 版本")])
-    let hidden = try await run("body:公开", masked: true)
+    let hidden = await run("body:公开", masked: true)
     XCTAssertTrue(hidden.isEmpty)
-    let titles = try await run("title:周记 -body:公开 -tag:机密", masked: true)
+    let titles = await run("title:周记 -body:公开 -tag:机密", masked: true)
     XCTAssertEqual(titles.map(\.field), [.title])
-    let excluded = try await run("title:周记 -body:公开", masked: false)
+    let excluded = await run("title:周记 -body:公开", masked: false)
     XCTAssertTrue(excluded.isEmpty)
   }
 
-  func testArticleScopesFilterTheCapturedInputs() async throws {
+  func testArticleScopesFilterTheCapturedInputs() async {
     let activeProfileID = UUID()
     let otherProfileID = UUID()
     let currentSite = makeDraft(profileID: activeProfileID, title: "当前站点", body: "范围命中")
@@ -197,12 +197,12 @@ final class WorkspaceCommandPaletteArticleSearchTests: XCTestCase {
         drafts: { drafts },
         masksPrivateContent: false
       )
-      try await waitForCompletion(search)
+      await waitForCompletion(search)
       XCTAssertEqual(Set(search.snapshot.displayedHits.map(\.draftID)), expected)
     }
   }
 
-  func testEmptyQueryAndNonArticleScopeDoNotExecuteSearch() async throws {
+  func testEmptyQueryAndNonArticleScopeDoNotExecuteSearch() async {
     let recorder = SearchRecorder()
     let profileID = UUID()
     let draft = makeDraft(profileID: profileID, title: "文章", body: "正文")
@@ -252,12 +252,12 @@ final class WorkspaceCommandPaletteArticleSearchTests: XCTestCase {
         query: "旧查询", scope: .articles, articleScope: .allDrafts, activeProfileID: profileID,
         drafts: { drafts }, masksPrivateContent: false
       ))
-    try await waitForGate(gate)
+    await gate.waitUntilHasWaiter()
     search.update(
       query: "新结果", scope: .articles, articleScope: .currentSite, activeProfileID: profileID,
       drafts: { drafts }, masksPrivateContent: false
     )
-    try await waitForCompletion(search)
+    await waitForCompletion(search)
     XCTAssertEqual(search.snapshot.displayedHits.map(\.draftID), [current.id])
 
     await gate.release()
@@ -283,7 +283,7 @@ final class WorkspaceCommandPaletteArticleSearchTests: XCTestCase {
         query: "正文", scope: .articles, articleScope: .allDrafts, activeProfileID: profileID,
         drafts: { [draft] }, masksPrivateContent: false
       ))
-    try await waitForGate(gate)
+    await gate.waitUntilHasWaiter()
     search.cancel()
     await gate.release()
     await oldTask.value
@@ -319,17 +319,9 @@ final class WorkspaceCommandPaletteArticleSearchTests: XCTestCase {
     _ search: WorkspaceCommandPaletteArticleSearch,
     file: StaticString = #filePath,
     line: UInt = #line
-  ) async throws {
+  ) async {
     await search.waitUntilIdle()
     XCTAssertFalse(search.isSearching, "search did not finish", file: file, line: line)
-  }
-
-  private func waitForGate(
-    _ gate: SearchGate,
-    file: StaticString = #filePath,
-    line: UInt = #line
-  ) async throws {
-    await gate.waitUntilHasWaiter()
   }
 }
 
@@ -345,8 +337,6 @@ private actor SearchGate {
   private var continuation: CheckedContinuation<Void, Never>?
   private var waiterObserver: CheckedContinuation<Void, Never>?
   private var isOpen = false
-
-  var hasWaiter: Bool { continuation != nil }
 
   func wait() async {
     guard !isOpen else { return }

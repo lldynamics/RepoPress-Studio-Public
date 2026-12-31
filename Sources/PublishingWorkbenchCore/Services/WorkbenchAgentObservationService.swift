@@ -505,7 +505,7 @@ public struct WorkbenchAgentStaticLinkInspectionService: Sendable {
     guard !Task.isCancelled else { return nil }
     let boundedResult = boundedInput(markdown)
     let characters = Array(boundedResult.value)
-    var parser = Parser(characters: characters)
+    guard var parser = Parser(characters: characters) else { return nil }
     let parsed = parser.parse()
     guard !Task.isCancelled else { return nil }
     return WorkbenchAgentStaticLinkInspection(
@@ -541,6 +541,28 @@ public struct WorkbenchAgentStaticLinkInspectionService: Sendable {
 
   private struct Parser {
     let characters: [Character]
+    let closingLabels: [Int?]
+    let angleEnd: [Int?]
+
+    init?(characters: [Character]) {
+      self.characters = characters
+      // Each suffix points to its first unmatched closing bracket. Jump over
+      // escaped characters and complete nested labels without scanning again.
+      var labels = [Int?](repeating: nil, count: characters.count + 2)
+      var angles = [Int?](repeating: nil, count: characters.count + 1)
+      for i in characters.indices.reversed() {
+        if i.isMultiple(of: 256), Task.isCancelled { return nil }
+        angles[i] = characters[i] == ">" ? i : angles[i + 1]
+        switch characters[i] {
+        case "]": labels[i] = i
+        case "\\": labels[i] = labels[i + 2]
+        case "[": labels[i] = labels[i + 1].flatMap { labels[$0 + 1] }
+        default: labels[i] = labels[i + 1]
+        }
+      }
+      closingLabels = labels
+      angleEnd = angles
+    }
 
     mutating func parse() -> ParsedInspection {
       var result = ParsedInspection()
@@ -549,13 +571,12 @@ public struct WorkbenchAgentStaticLinkInspectionService: Sendable {
       var isLineStart = true
 
       while index < characters.count {
-        if index.isMultiple(of: 256), Task.isCancelled {
-          return ParsedInspection()
-        }
+        if Task.isCancelled { return ParsedInspection() }
 
         if isLineStart, isFenceStart(at: index) {
           insideFence.toggle()
           while index < characters.count, characters[index] != "\n" {
+            if index.isMultiple(of: 256), Task.isCancelled { return ParsedInspection() }
             index += 1
           }
           isLineStart = true
@@ -569,7 +590,7 @@ public struct WorkbenchAgentStaticLinkInspectionService: Sendable {
         }
 
         if characters[index] == "<",
-          let end = closingAngleBracket(from: index + 1),
+          let end = angleEnd[index + 1],
           end > index + 1
         {
           let value = String(characters[(index + 1)..<end])
@@ -580,8 +601,8 @@ public struct WorkbenchAgentStaticLinkInspectionService: Sendable {
             result.references.append(
               WorkbenchAgentStaticLinkReference(
                 kind: .link,
-                label: value,
-                destination: value,
+                label: bounded(value),
+                destination: bounded(value),
                 sourceOffset: index
               )
             )
@@ -604,7 +625,7 @@ public struct WorkbenchAgentStaticLinkInspectionService: Sendable {
 
         let kind: WorkbenchAgentStaticLinkKind = isImage ? .image : .link
         let openingBracket = isImage ? index + 1 : index
-        guard let labelEnd = closingBracket(from: openingBracket + 1) else {
+        guard let labelEnd = closingLabels[openingBracket + 1] else {
           appendDiagnostic(
             .init(
               kind: .unclosedLabel,
@@ -672,7 +693,7 @@ public struct WorkbenchAgentStaticLinkInspectionService: Sendable {
             afterLabel = characters.count
           }
         } else if afterLabel < characters.count, characters[afterLabel] == "[",
-          let referenceEnd = closingBracket(from: afterLabel + 1)
+          let referenceEnd = closingLabels[afterLabel + 1]
         {
           // Reference-style links are discovered without pretending that the
           // reference definition has been resolved.
@@ -705,29 +726,6 @@ public struct WorkbenchAgentStaticLinkInspectionService: Sendable {
         && characters[index + 2] == "`"
     }
 
-    private func closingBracket(from start: Int) -> Int? {
-      var depth = 0
-      var index = start
-      while index < characters.count {
-        if characters[index] == "\\" {
-          index += min(2, characters.count - index)
-          continue
-        }
-        if characters[index] == "[" {
-          depth += 1
-        } else if characters[index] == "]" {
-          if depth == 0 { return index }
-          depth -= 1
-        }
-        index += 1
-      }
-      return nil
-    }
-
-    private func closingAngleBracket(from start: Int) -> Int? {
-      characters[start...].firstIndex(of: ">")
-    }
-
     private func isAutolink(_ value: String) -> Bool {
       let lowercased = value.lowercased()
       return lowercased.hasPrefix("http://")
@@ -737,12 +735,8 @@ public struct WorkbenchAgentStaticLinkInspectionService: Sendable {
     }
 
     private mutating func parseDestination(from start: Int) -> ParsedDestination {
-      guard start < characters.count else {
-        return ParsedDestination(destination: "", closingIndex: nil, hadContent: false)
-      }
-
       var cursor = start
-      while cursor < characters.count, characters[cursor].isWhitespace {
+      while cursor < characters.count, characters[cursor].isWhitespace, !Task.isCancelled {
         cursor += 1
       }
       guard cursor < characters.count else {
@@ -753,7 +747,7 @@ public struct WorkbenchAgentStaticLinkInspectionService: Sendable {
       var quote: Character?
       var closingIndex: Int?
       while cursor < characters.count {
-        if cursor.isMultiple(of: 256), Task.isCancelled {
+        if Task.isCancelled {
           return ParsedDestination(destination: "", closingIndex: nil, hadContent: false)
         }
         let character = characters[cursor]

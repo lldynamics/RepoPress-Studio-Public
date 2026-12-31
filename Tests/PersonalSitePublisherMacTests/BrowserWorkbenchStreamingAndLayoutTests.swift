@@ -238,8 +238,8 @@ final class BrowserWorkbenchStreamingAndLayoutTests: XCTestCase {
       coordinator, remote: true, address: origin, lanIdentityID: nil, directHTTP: true)
     let otherBearer = try await pairBrowser()
 
-    func observe(bearer: String, tab: String) async throws -> LoopbackSSEClient {
-      let stream = LoopbackSSEClient()
+    func observe(bearer: String, tab: String) async throws -> LoopbackTCPClient {
+      let stream = LoopbackTCPClient()
       try await stream.connect(port: port)
       let body = Data("{}".utf8)
       let headers =
@@ -290,6 +290,89 @@ final class BrowserWorkbenchStreamingAndLayoutTests: XCTestCase {
     }
   }
 
+  func testEmptyWritingHomeCreatesAnArticleWithoutPreloadingSecondaryPanels() async throws {
+    let suite = "EmptyWritingHome." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let server = BrowserWorkbenchServer(defaults: defaults)
+    var routes: [String] = []
+    try await server.start(remoteOrigin: nil) { path, payload in
+      routes.append(path)
+      switch path {
+      case "/api/list":
+        return ["siteID": "blank", "siteName": "Blank", "drafts": []]
+      case "/api/create":
+        XCTAssertEqual(payload["title"] as? String, "Fresh page")
+        return ["id": "first", "title": "Fresh page", "version": "1", "body": ""]
+      case "/api/calendar":
+        return ["days": []]
+      default:
+        return [:]
+      }
+    }
+    defer { server.stop() }
+    let config = WKWebViewConfiguration()
+    config.websiteDataStore = .nonPersistent()
+    config.userContentController.addUserScript(
+      WKUserScript(
+        source: "Object.defineProperty(navigator,'language',{value:'en-US'})",
+        injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    let page = WKWebView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800), configuration: config)
+    let window = NSWindow(
+      contentRect: page.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    window.contentView = page
+    window.setFrameOrigin(NSPoint(x: -1800, y: 0))
+    window.orderFront(nil)
+    defer { window.orderOut(nil) }
+    page.load(URLRequest(url: try server.localPairingURL()))
+    try await page.waitForWorkbench(
+      """
+      document.querySelector('#workspace')?.hidden === false && !document.querySelector('#empty-new').disabled &&
+      document.querySelector('#studio-title').textContent === 'Writing home' &&
+      document.querySelectorAll('.studio-grid section p').length === 4 &&
+      !document.querySelector('#studio-home select, #studio-home input, dialog[open]') &&
+      document.querySelector('#editor').hidden && document.querySelector('#inspector').hidden
+      """)
+    XCTAssertTrue(
+      Set(routes).isDisjoint(with: ["/api/calendar", "/api/reading/list", "/api/open"]))
+    let requestsBeforeRefresh = routes.filter { $0 == "/api/list" }.count
+    _ = try await page.evaluateJavaScript(
+      "document.querySelector('#studio-home details').open = true")
+    try await page.waitForWorkbench(
+      "document.querySelector('#studio-home input[type=number]') !== null")
+    _ = try await page.evaluateJavaScript(
+      """
+      document.querySelector('#studio-home input[type=number]').value = '37';
+      document.querySelector('#refresh').click();
+      true
+      """)
+    try await page.waitForWorkbench(
+      """
+      !document.querySelector('#refresh').disabled &&
+      document.querySelector('#studio-home details[open] input[type=number]')?.value === '37'
+      """)
+    XCTAssertGreaterThan(routes.filter { $0 == "/api/list" }.count, requestsBeforeRefresh)
+    _ = try await page.evaluateJavaScript(
+      "document.querySelector('#studio-home details').open = false")
+    _ = try await page.evaluateJavaScript("document.querySelector('#empty-new').click(); true")
+    try await page.waitForWorkbench("document.querySelector('#new-dialog').open")
+    _ = try await page.evaluateJavaScript(
+      """
+      document.querySelector('#new-title').value = 'Fresh page';
+      document.querySelector('#new-form').requestSubmit();
+      true
+      """)
+    try await page.waitForWorkbench(
+      """
+      document.querySelector('#empty-editor').hidden && !document.querySelector('#editor').hidden &&
+      document.querySelector('#body').placeholder.includes('Type /') &&
+      document.querySelector('#body').matches(':placeholder-shown') &&
+      document.querySelector('#body').value === '' && document.querySelector('#save').disabled
+      """)
+    XCTAssertEqual(routes.filter { $0 == "/api/create" }.count, 1)
+    XCTAssertFalse(routes.contains("/api/save"))
+  }
+
   func testDesktopSplitPreviewTableToolbarAndCommandPaletteSmoke() async throws {
     let initialBody = """
       Intro line
@@ -336,6 +419,14 @@ final class BrowserWorkbenchStreamingAndLayoutTests: XCTestCase {
         return draft
       case "/api/preview":
         return ["html": previewHTML, "figures": []]
+      case "/api/editor/completions":
+        guard payload["query"] as? String == "ta" else { return ["candidates": []] }
+        return [
+          "candidates": [
+            ["title": "表格", "id": "slash-table", "replacement": "Duplicate table"],
+            ["title": "Test snippet", "id": "snippet-test", "replacement": "A tabular snippet"],
+          ]
+        ]
       case "/api/editor/table-edit":
         XCTAssertEqual(payload["command"] as? String, "insertRowBelow")
         let body = try XCTUnwrap(payload["bodyMarkdown"] as? String)
@@ -379,6 +470,7 @@ final class BrowserWorkbenchStreamingAndLayoutTests: XCTestCase {
     try await page.waitForWorkbench(
       "document.getElementById('body').value.includes('| Alice | 10 |') && !document.getElementById('split-preview').disabled"
     )
+    try await assertInlineWritingCompletions(in: page)
 
     _ = try await page.evaluateJavaScript(
       """
@@ -454,7 +546,7 @@ final class BrowserWorkbenchStreamingAndLayoutTests: XCTestCase {
       """
       (() => {
         document.dispatchEvent(new KeyboardEvent('keydown', {
-          key: 'k', metaKey: true, bubbles: true, cancelable: true
+          key: 'K', metaKey: true, shiftKey: true, bubbles: true, cancelable: true
         }));
         return true;
       })()
@@ -466,6 +558,70 @@ final class BrowserWorkbenchStreamingAndLayoutTests: XCTestCase {
       document.querySelector('#global-results h3')?.textContent === '快捷命令' &&
       document.querySelectorAll('#global-results button').length > 0
       """)
+  }
+
+  private func assertInlineWritingCompletions(in page: WKWebView) async throws {
+    let original = try await page.callAsyncJavaScript(
+      #"""
+      const body = document.getElementById('body');
+      const pop = document.getElementById('completionPopover');
+      const original = body.value;
+      const emit = (key, extra = {}) =>
+        body.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles:true, cancelable:true, ...extra}));
+      const type = text => {
+        body.dispatchEvent(new InputEvent('beforeinput', {inputType:'insertText', bubbles:true}));
+        body.setRangeText(text, body.selectionStart, body.selectionEnd, 'end');
+        body.dispatchEvent(new InputEvent('input', {inputType:'insertText', data:text, bubbles:true}));
+      };
+      const check = (ok, label) => { if (!ok) throw Error(label); };
+      const active = () => pop.querySelector('[aria-selected=true] .completion-title')?.textContent;
+      body.focus();
+      body.setSelectionRange(0, body.value.length);
+      body.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}));
+      type('示例🙂\n/ta');
+      check(!active() && emit('Enter', {isComposing:true}), 'composition intercepted');
+      body.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true}));
+      check(active() === '/table', 'local matches missing');
+      check(!emit('ArrowDown') && active() === '/task', 'arrow navigation');
+      check(body.getAttribute('aria-activedescendant') === pop.querySelector('.is-active').id, 'active option');
+      return original;
+      """#, arguments: [:], in: nil, contentWorld: .page)
+    try await page.waitForWorkbench(
+      "document.querySelector('#completionPopover')?.textContent.includes('Test snippet') == true")
+    let initialBody = try XCTUnwrap(original as? String)
+    _ = try await page.callAsyncJavaScript(
+      #"""
+      const body = document.getElementById('body');
+      const pop = document.getElementById('completionPopover');
+      const key = (key, extra = {}) =>
+        body.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles:true, cancelable:true, ...extra}));
+      const check = (ok, label) => { if (!ok) throw Error(label); };
+      const selected = () => body.value.slice(body.selectionStart, body.selectionEnd);
+      check(pop.querySelector('.is-active .completion-title')?.textContent === '/task', 'selection lost');
+      check([...pop.querySelectorAll('.completion-title')].filter(b => b.textContent === '/table').length === 1,
+        'duplicate table');
+      check(!key('ArrowUp'), 'up');
+      body.setRangeText('ble', body.selectionStart, body.selectionEnd, 'end');
+      body.dispatchEvent(new InputEvent('input', {inputType:'insertText', data:'ble', bubbles:true}));
+      check(pop.querySelectorAll('[role=option]').length === 1, 'filtered results');
+      check(key('Enter', {shiftKey:true}) && !key('Enter', {repeat:true}) && body.value.endsWith('/table'),
+        'modified or repeated return');
+      check(!key('Enter') && body.value.startsWith('示例🙂\n| 列 1 |') && selected() === '列 1', 'insert table');
+      check(pop.hidden && document.activeElement === body, 'focus after completion');
+      check(!key('z', {metaKey:true}) && body.value === '示例🙂\n/table', 'one undo restores literal');
+      check(!key('z', {metaKey:true, shiftKey:true}) && selected() === '列 1', 'redo restores selection');
+      body.setSelectionRange(0, body.value.length);
+      body.setRangeText('/h2', 0, body.value.length, 'end');
+      body.dispatchEvent(new InputEvent('input', {inputType:'insertText', bubbles:true}));
+      check(!key('Tab') && body.value === '## ' && body.selectionStart === 3, 'tab inserts heading');
+      body.setRangeText('/h2', 0, body.value.length, 'end');
+      body.dispatchEvent(new InputEvent('input', {inputType:'insertText', bubbles:true}));
+      body.setSelectionRange(0, 0);
+      check(key('Enter') && pop.hidden && body.value === '/h2', 'stale cursor edited');
+      body.setRangeText(original, 0, body.value.length, 'start');
+      body.dispatchEvent(new InputEvent('input', {inputType:'insertReplacementText', bubbles:true}));
+      return true;
+      """#, arguments: ["original": initialBody], in: nil, contentWorld: .page)
   }
 
   private func postJSON(
@@ -484,149 +640,5 @@ final class BrowserWorkbenchStreamingAndLayoutTests: XCTestCase {
       try XCTUnwrap((resp as? HTTPURLResponse)?.statusCode),
       try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
     )
-  }
-}
-
-@MainActor
-private final class LoopbackSSEClient {
-  private var connection: NWConnection?
-  private var buffer = Data()
-  private var seenText = ""
-  private var closed = false
-  private var waiters: [UUID: (CheckedContinuation<Bool, Never>, Task<Void, Never>)] = [:]
-  private var connectContinuation: CheckedContinuation<Void, Error>?
-
-  var accumulatedText: String { seenText }
-
-  func connect(port: UInt16) async throws {
-    let conn = NWConnection(
-      host: .ipv4(.loopback), port: NWEndpoint.Port(integerLiteral: port), using: .tcp)
-    connection = conn
-    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-      connectContinuation = continuation
-      conn.stateUpdateHandler = { [weak self] state in
-        Task { @MainActor in
-          switch state {
-          case .ready:
-            self?.finishConnect(.success(()))
-            self?.receiveLoop()
-          case .failed(let error):
-            self?.markClosed()
-            self?.finishConnect(.failure(error))
-          case .cancelled:
-            self?.markClosed()
-            self?.finishConnect(.failure(CancellationError()))
-          default: break
-          }
-        }
-      }
-      conn.start(queue: .main)
-    }
-  }
-
-  func send(_ data: Data) async throws {
-    guard let connection else { throw CancellationError() }
-    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-      connection.send(
-        content: data,
-        completion: .contentProcessed { error in
-          if let error { continuation.resume(throwing: error) } else { continuation.resume() }
-        })
-    }
-  }
-
-  func readSSEHeaders() async throws -> (status: Int, headers: [String: String]) {
-    let separator = Data([13, 10, 13, 10])
-    try await waitUntil("Timed out waiting for SSE headers") { buffer.range(of: separator) != nil }
-    guard let split = buffer.range(of: separator) else { throw CancellationError() }
-    let headText = String(decoding: buffer[..<split.lowerBound], as: UTF8.self)
-    buffer = Data(buffer[split.upperBound...])
-    seenText = String(decoding: buffer, as: UTF8.self)
-    let lines = headText.components(separatedBy: "\r\n")
-    let status = lines.first?.split(separator: " ").dropFirst().first.flatMap { Int($0) } ?? 0
-    var headers: [String: String] = [:]
-    for line in lines.dropFirst() {
-      guard let idx = line.firstIndex(of: ":") else { continue }
-      headers[line[..<idx].lowercased()] = line[line.index(after: idx)...].trimmingCharacters(
-        in: .whitespaces)
-    }
-    return (status, headers)
-  }
-
-  func waitForText(_ substring: String) async throws {
-    try await waitUntil("Timed out waiting for SSE text: \(substring)") {
-      seenText.contains(substring)
-    }
-  }
-
-  func close() {
-    markClosed()
-    connection?.cancel()
-    connection = nil
-  }
-
-  private func finishConnect(_ result: Result<Void, Error>) {
-    guard let pending = connectContinuation else { return }
-    connectContinuation = nil
-    pending.resume(with: result)
-  }
-
-  private func receiveLoop() {
-    guard let connection, !closed else { return }
-    connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) {
-      [weak self] data, _, complete, error in
-      Task { @MainActor in
-        guard let self else { return }
-        if let data, !data.isEmpty {
-          self.buffer.append(data)
-          self.seenText += String(decoding: data, as: UTF8.self)
-        }
-        if complete || error != nil {
-          self.markClosed()
-        } else {
-          self.wakeWaiters(true)
-          self.receiveLoop()
-        }
-      }
-    }
-  }
-
-  private func waitUntil(_ failure: String, _ predicate: () -> Bool) async throws {
-    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-    while !predicate() {
-      if !(await waitForData(until: deadline)) && !predicate() {
-        throw NSError(
-          domain: "LoopbackSSEClient", code: 1, userInfo: [NSLocalizedDescriptionKey: failure])
-      }
-    }
-  }
-
-  private func waitForData(until deadline: ContinuousClock.Instant) async -> Bool {
-    if closed { return false }
-    let remaining = ContinuousClock.now.duration(to: deadline)
-    guard remaining > .zero else { return false }
-    return await withCheckedContinuation { continuation in
-      let id = UUID()
-      let timer = Task { @MainActor [weak self] in
-        do { try await Task.sleep(for: remaining) } catch { return }
-        guard let self, let pending = self.waiters.removeValue(forKey: id) else { return }
-        pending.0.resume(returning: false)
-      }
-      waiters[id] = (continuation, timer)
-    }
-  }
-
-  private func wakeWaiters(_ result: Bool) {
-    let pending = waiters
-    waiters.removeAll()
-    for (_, entry) in pending {
-      entry.1.cancel()
-      entry.0.resume(returning: result)
-    }
-  }
-
-  private func markClosed() {
-    closed = true
-    wakeWaiters(false)
   }
 }

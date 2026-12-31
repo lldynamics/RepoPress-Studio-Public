@@ -66,8 +66,9 @@ struct RSSSidebarFeedRow: View {
       VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
         HStack(alignment: .firstTextBaseline, spacing: WorkbenchSpacing.tight) {
           RSSFeedIconView(
-            cachedFileURL: store.cachedFaviconURL(for: feed.id),
-            remoteURL: feed.iconURL,
+            source: .init(
+              cachedFileURL: store.faviconURLByFeedID[feed.id], feedID: feed.id,
+              cacheDirectory: store.mediaCacheDirectoryURL, updatedAt: feed.lastUpdatedAt),
             fallbackSystemImage: health.sidebarSystemImage,
             fallbackTint: health.sidebarTint
           )

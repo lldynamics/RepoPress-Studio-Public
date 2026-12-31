@@ -105,7 +105,10 @@ enum RSSArticleHTMLRenderer {
       initialReadingProgress: initialReadingProgress,
       locale: locale
     )
-    if let cached = RSSArticleRenderCache.shared.html(forKey: cacheKey) {
+    // Archived files can be replaced or removed independently of the article revision.
+    let cache =
+      mediaAssets.isEmpty || mediaCacheDirectoryURL == nil ? RSSArticleRenderCache.shared : nil
+    if let cached = cache?.html(forKey: cacheKey) {
       return cached
     }
 
@@ -136,7 +139,7 @@ enum RSSArticleHTMLRenderer {
       initialReadingProgress: initialReadingProgress,
       locale: locale
     )
-    RSSArticleRenderCache.shared.setHTML(rendered, forKey: cacheKey)
+    cache?.setHTML(rendered, forKey: cacheKey)
     return rendered
   }
 
@@ -347,7 +350,7 @@ enum RSSArticleHTMLRenderer {
         let closing = source.range(
           of: "-->", options: .literal, range: opening.upperBound..<source.endIndex
         )
-      else { return result }
+      else { return result + "&lt;!--" + source[opening.upperBound...] }
       cursor = closing.upperBound
     }
     result += source[cursor...]
@@ -528,19 +531,14 @@ enum RSSArticleHTMLRenderer {
         hasRenderableContent: false
       )
     }
-    return SanitizedTag(
-      html: "<\(outputTagName(for: name))>",
-      hasRenderableContent: false
-    )
+    return SanitizedTag(html: "<\(outputTagName(for: name))>", hasRenderableContent: false)
   }
 
   private static func outputTagName(for sourceName: String) -> String {
     (sourceName == "main" || sourceName == "article") ? "div" : sourceName
   }
 
-  private static func normalizedCodeLanguage(
-    from attributes: [String: String]
-  ) -> String? {
+  private static func normalizedCodeLanguage(from attributes: [String: String]) -> String? {
     for directValue in [attributes["data-language"], attributes["lang"]].compactMap({ $0 }) {
       if let language = normalizedCodeLanguageIdentifier(directValue) {
         return language
@@ -725,10 +723,10 @@ enum RSSArticleHTMLRenderer {
     guard let mediaCacheDirectoryURL,
       let asset = mediaAssets.first(where: { $0.remoteURL == remoteURL })
     else { return nil }
-    let root = mediaCacheDirectoryURL.standardizedFileURL
-    let localURL = asset.localURL(in: root).standardizedFileURL
-    guard localURL.path == root.path || localURL.path.hasPrefix(root.path + "/"),
-      FileManager.default.fileExists(atPath: localURL.path)
+    let root = mediaCacheDirectoryURL.standardizedFileURL.resolvingSymlinksInPath()
+    let localURL = asset.localURL(in: root).standardizedFileURL.resolvingSymlinksInPath()
+    guard localURL.path.hasPrefix(root.path + "/"),
+      (try? localURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
     else { return nil }
     if localURL.pathExtension.lowercased() == "svg" {
       do {

@@ -250,6 +250,10 @@ struct StorageManagementView: View {
           createWorkspaceBackup()
         }
         .accessibilityIdentifier("workspace-backup-now")
+        Button(String(localized: "仅校验备份…"), systemImage: "checkmark.shield") {
+          chooseBackupForRestore(verifyOnly: true)
+        }
+        .accessibilityIdentifier("workspace-backup-verify")
         Button(String(localized: "从备份文件恢复…"), systemImage: "arrow.counterclockwise") {
           chooseBackupForRestore()
         }
@@ -380,7 +384,8 @@ struct StorageManagementView: View {
         limit: WorkspaceBackupScheduler.selectedDiskRecentInventoryLimit,
         isRefreshing: backupScheduler.isRefreshingBackups,
         invalidCount: backupScheduler.invalidRecentBackupCount,
-        lastError: backupScheduler.statusLevel == .error ? nil : backupScheduler.settings.lastError,
+        lastError: backupScheduler.statusLevel == .error
+          ? nil : backupScheduler.lastBackupFailureDetail ?? backupScheduler.settings.lastError,
         refresh: { Task { await backupScheduler.refreshRecentBackups() } },
         preview: { snapshot in
           Task {
@@ -393,17 +398,6 @@ struct StorageManagementView: View {
       .disabled(backupControlsDisabled)
 
     }
-  }
-
-  private var legacyAutomaticBackupDescription: String {
-    let frequency =
-      backupScheduler.settings.frequency == .weekly
-      ? String(localized: "每周") : String(localized: "每天")
-    let categories = WorkspaceBackupCategory.allCases
-      .filter { backupScheduler.selectedCategories.contains($0) }
-      .map(\.restoreDisplayName)
-      .joined(separator: "、")
-    return String(localized: "现有计划保持不变：\(frequency)，\(categories)。关闭后重新开启将改为每天完整备份。")
   }
 
   private func restorePreviewDidDismiss() {
@@ -527,7 +521,7 @@ struct StorageManagementView: View {
     }
   }
 
-  private func chooseBackupForRestore() {
+  private func chooseBackupForRestore(verifyOnly: Bool = false) {
     guard !backupControlsDisabled else { return }
     isPerformingBackupOperation = true
     Task { @MainActor in
@@ -537,7 +531,19 @@ struct StorageManagementView: View {
           directoryURL: backupScheduler.destinationFolderURL, includesLibraryBackups: true
         )
       else { return }
-      await inspectBackupForRestore(backupURL)
+      if verifyOnly {
+        scopedFeedback.clear(.backup)
+        do {
+          let message = try await Self.verifyBackup(
+            backupURL, target: dataManagement.workspaceRestoreDirectory)
+          scopedFeedback.setSuccess(message, for: .backup)
+        } catch {
+          scopedFeedback.setError(
+            String(localized: "备份校验失败：\(error.localizedDescription)"), for: .backup)
+        }
+      } else {
+        await inspectBackupForRestore(backupURL)
+      }
     }
   }
 
@@ -575,15 +581,6 @@ struct StorageManagementView: View {
           for: .backup
         )
       }
-    }
-  }
-
-  private var backupSchedulerStatusSeverity: AccessibleStatusSeverity {
-    switch backupScheduler.statusLevel {
-    case .success: .success
-    case .warning: .warning
-    case .error: .error
-    case .info, .none: .info
     }
   }
 

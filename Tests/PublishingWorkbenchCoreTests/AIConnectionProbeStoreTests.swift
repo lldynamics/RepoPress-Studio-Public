@@ -400,6 +400,47 @@ final class AIConnectionManagementTests: XCTestCase {
     XCTAssertNotEqual(store.activeProfile.id, owner.id)
   }
 
+  func testLegacyConnectionDoesNotLearnOrReplaceAnEndpointWhenReadingCredentials() throws {
+    let (store, tokens, cleanup) = try makeStore()
+    defer { cleanup() }
+    let connection = AIConnectionProfile(
+      name: "Unbound",
+      config: configuredProvider(
+        baseURL: "https://unbound.example/v1", model: "legacy", requiresAPIKey: true),
+      allowsLegacyCredentialFallback: true
+    )
+    store.aiConnectionProfiles.append(connection)
+    var owner = store.activeProfile
+    owner.id = UUID()
+    owner.aiProviderConfig = connection.config
+    owner.aiConnectionProfileID = nil
+    try tokens.saveAIToken("legacy-fixture", for: owner)
+    owner.aiConnectionProfileID = connection.id
+    store.setProfiles([store.activeProfile, owner])
+    XCTAssertTrue(store.aiStore.aiDataSharingConsentStore.grant(for: connection.config))
+
+    func assertMissingKey() {
+      XCTAssertThrowsError(try store.aiStore.settingsAPIKey(for: connection)) { error in
+        guard let failure = error as? AIPublishingAssistantError,
+          case .missingAPIKey = failure
+        else { return XCTFail("Unexpected credential error: \(error)") }
+      }
+    }
+    assertMissingKey()
+    XCTAssertNil(store.aiCredentialStore.boundEndpoint(forConnectionProfileID: connection.id))
+
+    let previousEndpoint = configuredProvider(
+      baseURL: "https://original.example/v1", model: "legacy", requiresAPIKey: true
+    ).dataSharingConsentIdentifier
+    store.aiCredentialStore.bindEndpoint(previousEndpoint, forConnectionProfileID: connection.id)
+    try tokens.saveAIToken("shared-fixture", forConnectionProfileID: connection.id)
+    store.aiCredentialStore.initializeStorageModesAndBindEndpoints(for: [connection])
+    assertMissingKey()
+    XCTAssertEqual(
+      store.aiCredentialStore.boundEndpoint(forConnectionProfileID: connection.id), previousEndpoint
+    )
+  }
+
   func testInactiveLegacyConnectionWithAmbiguousSiteOwnersUsesProfileCredential() throws {
     let (store, tokens, cleanup) = try makeStore()
     defer { cleanup() }
@@ -648,6 +689,7 @@ final class AIConnectionManagementTests: XCTestCase {
       allowsLegacyCredentialFallback: true
     )
     store.aiConnectionProfiles.append(connection)
+    store.aiCredentialStore.initializeStorageModesAndBindEndpoints(for: [connection])
     return connection
   }
 

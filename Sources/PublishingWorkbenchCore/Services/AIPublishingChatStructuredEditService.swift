@@ -213,15 +213,24 @@ public enum AIPublishingChatStructuredEditService {
   ) throws -> AIStructuredEditDocument {
     let rehydratedChanges: [AIStructuredEditProposal] = try document.changes.map { proposal in
       guard
-        let originalRange = redactionState.mapRedactedBodyRangeToOriginal(proposal.range.nsRange)
+        let originalRange = redactionState.mapRedactedBodyRangeToOriginal(proposal.range.nsRange),
+        let range = Range(originalRange, in: originalBody)
       else {
         throw StructuredEditRedactionError.invalidMappedRange
       }
+      let original = String(originalBody[range])
+      let replacement = redactionState.map.rehydrate(
+        proposal.replacementText, from: proposal.originalText, original: original)
+      guard
+        !AIPublishingChatDirectEditService.containsIntroducedPrivacyPlaceholder(
+          replacement, relativeTo: original)
+      else { throw StructuredEditRedactionError.invalidMappedRange }
       return AIStructuredEditProposal(
         id: proposal.id,
         range: AIStructuredEditSourceRange(originalRange),
-        originalText: redactionState.map.rehydrate(proposal.originalText),
-        replacementText: redactionState.map.rehydrate(proposal.replacementText),
+        originalText: redactionState.map.rehydrate(
+          proposal.originalText, from: proposal.originalText, original: original),
+        replacementText: replacement,
         reason: proposal.reason,
         category: proposal.category,
         confidence: proposal.confidence

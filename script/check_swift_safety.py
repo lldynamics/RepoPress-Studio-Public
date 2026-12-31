@@ -164,7 +164,12 @@ def swift_files(root: Path) -> list[Path]:
     return sorted(path for path in paths if ".build" not in path.relative_to(root).parts)
 
 
-def mask_comments_and_strings(source: str) -> str:
+RAW_REGEX_OPEN = re.compile(r"(#+)/")
+RAW_STRING_OPEN = re.compile(r'(#+)("""|")')
+MULTILINE_REGEX = re.compile(r"[ \t]*\r?\n")
+
+
+def mask_comments_and_strings(source: str, *, strict: bool = False) -> str:
     """Mask comments and string text, but keep executable interpolation expressions."""
     masked = list(source)
     index = 0
@@ -247,13 +252,13 @@ def mask_comments_and_strings(source: str) -> str:
                 index += 1
                 continue
 
-        raw_regex_match = re.match(r"(#+)/", source[index:])
+        raw_regex_match = RAW_REGEX_OPEN.match(source, index)
         if raw_regex_match:
             hashes = len(raw_regex_match.group(1))
             opening_length = hashes + 1
             terminator = "/" + ("#" * hashes)
             cursor = index + opening_length
-            is_multiline = re.match(r"[ \t]*\r?\n", source[cursor:]) is not None
+            is_multiline = MULTILINE_REGEX.match(source, cursor) is not None
             found_end = -1
             while cursor < len(source):
                 if not is_multiline and source[cursor] == "\n":
@@ -308,7 +313,7 @@ def mask_comments_and_strings(source: str) -> str:
                         index = found_end
                         continue
 
-        raw_match = re.match(r'(#+)(""")', source[index:]) or re.match(r'(#+)(")', source[index:])
+        raw_match = RAW_STRING_OPEN.match(source, index)
         if raw_match:
             raw_hashes = len(raw_match.group(1))
             string_delimiter = raw_match.group(2)
@@ -328,6 +333,10 @@ def mask_comments_and_strings(source: str) -> str:
             index += 1
             continue
         index += 1
+    if strict and block_depth:
+        raise ValueError("Swift source contains an unterminated block comment")
+    if strict and (string_delimiter or interpolation_stack):
+        raise ValueError("Swift source contains an unterminated string or interpolation")
     return "".join(masked)
 
 
@@ -335,33 +344,32 @@ def line_number(source: str, offset: int) -> int:
     return source.count("\n", 0, offset) + 1
 
 
-def extract_optional_statement(
-    source_lines: list[str],
-    masked_lines: list[str],
-    start_line_index: int,
-    max_lines: int = 6,
-) -> str:
-    """Capture a multi-line try? call window so line wraps cannot hide risky markers."""
-    collected: list[str] = []
-    paren_depth = 0
-    end_index = min(len(source_lines), start_line_index + max_lines)
-    for idx in range(start_line_index, end_index):
-        raw_line = source_lines[idx].strip()
-        masked_line = masked_lines[idx]
-        if idx == start_line_index:
-            try_pos = masked_line.find("try?")
-            if try_pos != -1:
-                masked_line = masked_line[try_pos:]
-        collected.append(raw_line)
-        for ch in masked_line:
-            if ch in "([":
-                paren_depth += 1
-            elif ch in ")]":
-                paren_depth = max(0, paren_depth - 1)
-        stripped_masked = masked_line.strip()
-        if paren_depth == 0 and not stripped_masked.endswith(("try?", ".", ",", "(", "=", "??")):
+def extract_optional_statement(masked_lines: list[str], start: int, column: int) -> str:
+    """Follow balanced calls and chained members without a fixed line window."""
+    chunks: list[str] = []
+    depth = 0
+    continues = True
+    for idx in range(start, len(masked_lines)):
+        line = masked_lines[idx]
+        if idx == start:
+            line = line[column:]
+        line = line.strip()
+        if not line:
+            continue
+        if not continues and not line.startswith("."):
             break
-    return " ".join(collected)
+        for offset, ch in enumerate(line):
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                if not depth:
+                    return " ".join(chunks + [line[:offset]])
+                depth -= 1
+            elif not depth and ch == ";":
+                return " ".join(chunks + [line[:offset]])
+        chunks.append(line)
+        continues = depth > 0 or line.endswith(("try?", "await", ".", ",", "=", "??"))
+    return " ".join(chunks)
 
 
 def scan(root: Path) -> list[Finding]:
@@ -378,7 +386,7 @@ def scan(root: Path) -> list[Finding]:
         for offset, kind in conversions:
             finding_line = line_number(source, offset)
             line_source = source_lines[finding_line - 1].strip()
-            findings.append(Finding(relative, finding_line, kind, line_source, line_source))
+            findings.append(Finding(relative, finding_line, kind, masked_lines[finding_line - 1].strip(), line_source))
         for declaration in DECLARATION_RE.finditer(masked):
             unchecked_offset = masked.find("@unchecked", declaration.start(), declaration.end())
             finding_line = line_number(source, unchecked_offset)
@@ -396,24 +404,23 @@ def scan(root: Path) -> list[Finding]:
             finding_line = line_number(source, unsafe_decl.start())
             line_source = source_lines[finding_line - 1].strip()
             findings.append(
-                Finding(relative, finding_line, "nonisolated(unsafe)", line_source, line_source)
+                Finding(relative, finding_line, "nonisolated(unsafe)", masked_lines[finding_line - 1].strip(), line_source)
             )
         for operation in FORCED_OPERATION_RE.finditer(masked):
             finding_line = line_number(source, operation.start())
             line_source = source_lines[finding_line - 1].strip()
             findings.append(
-                Finding(relative, finding_line, operation.group(0), line_source, line_source)
+                Finding(relative, finding_line, operation.group(0), masked_lines[finding_line - 1].strip(), line_source)
             )
         for operation in OPTIONAL_OPERATION_RE.finditer(masked):
             finding_line = line_number(source, operation.start())
             line_source = source_lines[finding_line - 1].strip()
             statement_source = extract_optional_statement(
-                source_lines,
-                masked_lines,
-                finding_line - 1,
+                masked_lines, finding_line - 1,
+                operation.start() - masked.rfind("\n", 0, operation.start()) - 1,
             )
             findings.append(
-                Finding(relative, finding_line, "try?", line_source, line_source, statement_source)
+                Finding(relative, finding_line, "try?", masked_lines[finding_line - 1].strip(), line_source, statement_source)
             )
     return findings
 
@@ -461,6 +468,11 @@ RISKY_OPTIONAL_MARKERS = (
     "archive",
     "displaced",
     "delete",
+    "removeitem",
+    "moveitem",
+    "replaceitem",
+    "persist",
+    "migrate",
     "save(",
     "write(",
     "importBrowserCapture",
@@ -540,13 +552,13 @@ def validated_exception_keys(
 
 def optional_rule_matches(rule: dict[str, str], finding: Finding) -> bool:
     file = rule["file"]
-    return fnmatchcase(finding.file, file) and rule["contains"] in finding.source
+    return fnmatchcase(finding.file, file) and rule["contains"] in finding.identity
 
 
 def is_risky_optional_finding(finding: Finding) -> bool:
     if not is_production_swift(finding.file) or "/DebugSupport/" in finding.file:
         return False
-    source = (finding.statement or finding.source).lower()
+    source = (finding.statement or finding.identity).lower()
     return any(marker.lower() in source for marker in RISKY_OPTIONAL_MARKERS)
 
 
@@ -557,13 +569,23 @@ def main() -> int:
     args = parser.parse_args()
     root = args.root.resolve()
     findings = scan(root)
+    manifest = load_exceptions(args.exceptions)
     unchecked_exceptions, forced_exceptions, optional_exceptions, optional_rules = validated_exception_keys(
-        load_exceptions(args.exceptions)
+        manifest
     )
+    expected_counts = {}
+    for entry in manifest["optionalOperations"]:
+        if "occurrences" in entry:
+            count = entry["occurrences"]
+            if type(count) is not int or count < 1:
+                fail("reviewed try? occurrence count must be a positive integer")
+            expected_counts[(entry["file"], entry["category"], entry["contains"])] = count
+    actual_counts: dict[tuple[str, str, str], int] = {}
 
     used_unchecked: set[tuple[str, str]] = set()
     used_forced: set[tuple[str, str, str]] = set()
     used_optional: set[tuple[str, str, str]] = set()
+    used_rules: set[tuple[str, str]] = set()
     optional_categories: dict[str, int] = {}
     violations: list[Finding] = []
     for finding in findings:
@@ -578,15 +600,17 @@ def main() -> int:
             exact_matches = [
                 key
                 for key in optional_exceptions
-                if key[0] == finding.file and key[2] in finding.source
+                if key[0] == finding.file and key[2] in finding.identity
             ]
             if len(exact_matches) == 1:
                 key = exact_matches[0]
                 used_optional.add(key)
+                actual_counts[key] = actual_counts.get(key, 0) + 1
                 optional_categories[key[1]] = optional_categories.get(key[1], 0) + 1
                 continue
             matching_rules = [rule for rule in optional_rules if optional_rule_matches(rule, finding)]
             if len(matching_rules) == 1 and not is_risky_optional_finding(finding):
+                used_rules.add((matching_rules[0]["file"], matching_rules[0]["contains"]))
                 category = matching_rules[0]["category"]
                 optional_categories[category] = optional_categories.get(category, 0) + 1
                 continue
@@ -596,7 +620,7 @@ def main() -> int:
         matching = [
             key
             for key in forced_exceptions
-            if key[0] == finding.file and key[1] == finding.kind and key[2] in finding.source
+            if key[0] == finding.file and key[1] == finding.kind and key[2] in finding.identity
         ]
         if len(matching) == 1:
             used_forced.add(matching[0])
@@ -618,7 +642,13 @@ def main() -> int:
             "new force operations or @unchecked Sendable declarations require a narrow, reviewed rationale "
             "in script/swift_safety_exceptions.json"
         )
-    if stale_unchecked or stale_forced or stale_optional:
+    for key, expected_count in expected_counts.items():
+        if key in used_optional and actual_counts[key] != expected_count:
+            fail(f"reviewed try? occurrence count changed: {key[0]}:{key[2]}")
+    stale_rules = sorted({(rule["file"], rule["contains"]) for rule in optional_rules} - used_rules)
+    if stale_unchecked or stale_forced or stale_optional or stale_rules:
+        for file, contains in stale_rules:
+            print(f"stale try? rule: {file}:{contains}", file=sys.stderr)
         for file, declaration in stale_unchecked:
             print(f"stale @unchecked Sendable exception: {file}:{declaration}", file=sys.stderr)
         for file, kind, contains in stale_forced:

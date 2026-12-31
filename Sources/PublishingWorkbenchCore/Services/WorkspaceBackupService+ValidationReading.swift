@@ -85,7 +85,11 @@ extension WorkspaceBackupService {
 
   static func manifestContentFingerprint(at packageURL: URL) -> String? {
     let manifestURL = packageURL.appendingPathComponent(WorkspaceBackupService.manifestFileName)
-    guard let data = try? Data(contentsOf: manifestURL) else { return nil }
+    let data: Data
+    do {
+      data = try BoundedFileReader.data(
+        at: manifestURL, maximumByteCount: WorkspaceBackupService.Limits().maximumManifestByteCount)
+    } catch { return nil }
     let decoder = JSONDecoder()
     decoder.dateDecodingStrategy = .iso8601
     guard let manifest = try? decoder.decode(WorkspaceBackupManifest.self, from: data) else {
@@ -132,8 +136,12 @@ extension WorkspaceBackupService {
   }
 
   private static func normalizedOperationHistoryData(at fileURL: URL) -> Data? {
-    guard let data = try? Data(contentsOf: fileURL),
-      var document = try? WorkbenchOperationLedgerPersistence.decodedDocument(from: data)
+    let data: Data
+    do {
+      data = try BoundedFileReader.data(
+        at: fileURL, maximumByteCount: WorkbenchOperationLedgerPersistence.maximumLedgerByteCount)
+    } catch { return nil }
+    guard var document = try? WorkbenchOperationLedgerPersistence.decodedDocument(from: data)
     else { return nil }
     document.records.removeAll {
       $0.kind == .workspaceBackupCreated && $0.actor == .background
@@ -145,7 +153,11 @@ extension WorkspaceBackupService {
   }
 
   private static func normalizedKnowledgeManifestData(at fileURL: URL) -> Data? {
-    guard let data = try? Data(contentsOf: fileURL) else { return nil }
+    let data: Data
+    do {
+      data = try BoundedFileReader.data(
+        at: fileURL, maximumByteCount: WorkspaceBackupService.Limits().maximumManifestByteCount)
+    } catch { return nil }
     let decoder = JSONDecoder()
     decoder.dateDecodingStrategy = .iso8601
     guard var manifest = try? decoder.decode(KnowledgeLibraryBackupManifest.self, from: data)

@@ -13,10 +13,29 @@ enum WorkspaceSidebarMetrics {
 
 struct WorkspaceContextListHeader<Subtitle: View, Actions: View>: View {
   let title: LocalizedStringKey
+  var allowsStackedSubtitle = false
   @ViewBuilder let subtitle: () -> Subtitle
   @ViewBuilder let actions: () -> Actions
 
-  var body: some View {
+  @ViewBuilder var body: some View {
+    if allowsStackedSubtitle {
+      ViewThatFits(in: .horizontal) {
+        headerLine.fixedSize(horizontal: true, vertical: false)
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
+          HStack(spacing: 4) {
+            Text(title).font(.workbenchSectionTitle).layoutPriority(1)
+            Spacer(minLength: 0)
+            HStack(spacing: 4) { actions() }.controlSize(.small)
+          }
+          subtitle().font(.workbenchMetadata).foregroundStyle(.workbenchSecondary)
+        }
+      }
+    } else {
+      headerLine
+    }
+  }
+
+  private var headerLine: some View {
     HStack(alignment: .center, spacing: 8) {
       VStack(alignment: .leading, spacing: 2) {
         // Keep the section name whole; longer localized actions yield first.

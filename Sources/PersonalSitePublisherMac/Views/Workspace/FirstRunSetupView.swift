@@ -2,64 +2,14 @@ import AppKit
 import PublishingWorkbenchCore
 import SwiftUI
 
-private struct FirstRunSetupPathCard: View {
-  @Environment(\.workbenchAccentColor) private var workbenchAccentColor
-  let path: FirstRunSetupPath
-  let isSelected: Bool
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      HStack(alignment: .top, spacing: 8) {
-        Image(systemName: path.systemImage)
-          .font(.workbenchTitle3)
-          .foregroundStyle(isSelected ? workbenchAccentColor : WorkbenchTheme.secondaryText)
-
-        Spacer(minLength: 0)
-
-        if isSelected {
-          Image(systemName: "checkmark.circle.fill")
-            .foregroundStyle(workbenchAccentColor)
-            .accessibilityHidden(true)
-        }
-      }
-
-      Text(path.title)
-        .font(.workbenchBody.weight(.semibold))
-        .foregroundStyle(.primary)
-        .multilineTextAlignment(.leading)
-
-      Text(path.detail)
-        .font(.workbenchMetadata)
-        .foregroundStyle(.workbenchSecondary)
-        .multilineTextAlignment(.leading)
-        .fixedSize(horizontal: false, vertical: true)
-    }
-    .frame(maxWidth: .infinity, minHeight: 148, alignment: .topLeading)
-    .padding(WorkbenchSpacing.content)
-    .background {
-      RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
-        .fill(
-          isSelected ? workbenchAccentColor.opacity(0.10) : WorkbenchTheme.neutral.opacity(0.08)
-        )
-    }
-    .overlay {
-      RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
-        .stroke(
-          isSelected
-            ? workbenchAccentColor.opacity(0.60)
-            : WorkbenchTheme.neutral.opacity(0.18),
-          lineWidth: isSelected ? 1.5 : 1
-        )
-    }
-  }
-}
-
 struct FirstRunSetupView: View {
   @Environment(\.workbenchAccentColor) private var workbenchAccentColor
   let store: WorkbenchStore
+  var initialStart: FirstRunWritingStart? = nil
   let finish: (FirstRunSetupCompletion) -> FirstRunSetupCommitResult
   let skip: () -> Void
 
+  @State private var consumedInitialStart = false
   @State private var selectedPath: FirstRunSetupPath?
   @State private var isRepositorySetupActive = false
   @State private var step: Step = .repository
@@ -90,18 +40,26 @@ struct FirstRunSetupView: View {
       }
     }
     .frame(width: 720, height: 600)
+    .onAppear {
+      guard !consumedInitialStart, let initialStart else { return }
+      consumedInitialStart = true
+      start(initialStart)
+    }
+    .interactiveDismissDisabled(requiresSamePathRetry)
   }
 
   private var setup: some View {
     VStack(spacing: 0) {
-      header
-
-      Divider()
+      if isRepositorySetupActive {
+        header
+        Divider()
+      }
 
       ScrollView {
         Group {
           if !isRepositorySetupActive {
-            pathSelectionStep
+            FirstRunWelcomeView(start: start) { isShowingRehearsal = true }
+              .disabled(requiresSamePathRetry)
           } else {
             switch step {
             case .repository:
@@ -151,101 +109,47 @@ struct FirstRunSetupView: View {
           .foregroundStyle(.workbenchSecondary)
 
         VStack(alignment: .leading, spacing: 2) {
-          Text(
-            !isRepositorySetupActive
-              ? String(localized: "开始使用")
-              : String(localized: "设置个人网站发布流程")
-          )
-          .font(.workbenchTitle3.weight(.semibold))
-          Text(
-            !isRepositorySetupActive
-              ? String(localized: "选择初始使用方式，后续可随时调整。")
-              : String(localized: "配置基本信息，后续可随时在设置中修改。")
-          )
-          .font(.workbenchBody)
-          .foregroundStyle(.workbenchSecondary)
+          Text("设置个人网站发布流程")
+            .font(.workbenchTitle3.weight(.semibold))
+          Text("配置基本信息，后续可随时在设置中修改。")
+            .font(.workbenchBody)
+            .foregroundStyle(.workbenchSecondary)
         }
       }
 
-      if isRepositorySetupActive {
-        HStack(spacing: 8) {
-          ForEach(Step.allCases) { candidate in
-            HStack(spacing: 6) {
-              Image(
-                systemName: candidate.rawValue < step.rawValue
-                  ? "checkmark.circle.fill" : "\(candidate.rawValue + 1).circle.fill")
-              Text(candidate.titleKey)
-                .workbenchTruncatedTitle(candidate.accessibilityTitle)
-            }
-            .font(.workbenchMetadata.weight(candidate == step ? .semibold : .regular))
-            .foregroundStyle(
-              candidate.rawValue <= step.rawValue
-                ? WorkbenchTheme.progress : WorkbenchTheme.secondaryText)
+      HStack(spacing: 8) {
+        ForEach(Step.allCases) { candidate in
+          HStack(spacing: 6) {
+            Image(
+              systemName: candidate.rawValue < step.rawValue
+                ? "checkmark.circle.fill" : "\(candidate.rawValue + 1).circle.fill")
+            Text(candidate.titleKey)
+              .workbenchTruncatedTitle(candidate.accessibilityTitle)
+          }
+          .font(.workbenchMetadata.weight(candidate == step ? .semibold : .regular))
+          .foregroundStyle(
+            candidate.rawValue <= step.rawValue
+              ? WorkbenchTheme.progress : WorkbenchTheme.secondaryText)
 
-            if candidate != Step.allCases.last {
-              Rectangle()
-                .fill(
-                  candidate.rawValue < step.rawValue
-                    ? WorkbenchTheme.progress : WorkbenchTheme.neutral.opacity(0.25)
-                )
-                .frame(height: 1)
-            }
+          if candidate != Step.allCases.last {
+            Rectangle()
+              .fill(
+                candidate.rawValue < step.rawValue
+                  ? WorkbenchTheme.progress : WorkbenchTheme.neutral.opacity(0.25)
+              )
+              .frame(height: 1)
           }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("设置进度")
-        .accessibilityValue(
-          String(
-            localized:
-              "第 \(step.rawValue + 1) 步，共 \(Step.allCases.count) 步：\(step.accessibilityTitle)")
-        )
       }
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel("设置进度")
+      .accessibilityValue(
+        String(
+          localized:
+            "第 \(step.rawValue + 1) 步，共 \(Step.allCases.count) 步：\(step.accessibilityTitle)")
+      )
     }
     .padding(WorkbenchSpacing.spacious)
-  }
-
-  private var pathSelectionStep: some View {
-    VStack(alignment: .leading, spacing: 18) {
-      stepTitle(
-        String(localized: "选择开始方式"),
-        detail: String(localized: "不需要先理解仓库结构；选择后只会看到这条路径需要的下一步。")
-      )
-
-      // One column per path, so removing or adding a path never leaves an
-      // empty slot in the grid.
-      LazyVGrid(
-        columns: Array(
-          repeating: GridItem(.flexible(), spacing: 12),
-          count: FirstRunSetupPath.allCases.count
-        ),
-        spacing: 12
-      ) {
-        ForEach(FirstRunSetupPath.allCases) { path in
-          Button {
-            selectedPath = path
-          } label: {
-            FirstRunSetupPathCard(path: path, isSelected: selectedPath == path)
-          }
-          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.card))
-          .disabled(requiresSamePathRetry)
-          .accessibilityLabel(path.accessibilityTitle)
-          .accessibilityValue(
-            selectedPath == path
-              ? String(localized: "已选择")
-              : String(localized: "未选择")
-          )
-          .accessibilityHint(String(localized: "按空格或 Return 选择，再按 Return 继续"))
-        }
-      }
-
-      Button {
-        isShowingRehearsal = true
-      } label: {
-        Label("练习首次发布", systemImage: "play.rectangle")
-      }
-      .disabled(requiresSamePathRetry)
-      .accessibilityIdentifier("first-run-open-publishing-rehearsal")
-    }
   }
 
   private var repositoryStep: some View {
@@ -576,14 +480,11 @@ struct FirstRunSetupView: View {
 
       Spacer()
 
-      if !isRepositorySetupActive {
-        Button("继续") {
-          continueFromPathSelection()
-        }
-        .workbenchProminentActionStyle()
-        .disabled(selectedPath == nil)
-        .keyboardShortcut(.defaultAction)
-      } else {
+      if requiresSamePathRetry {
+        Button("重试保存") { start(.localDraft) }
+          .workbenchProminentActionStyle()
+          .keyboardShortcut(.defaultAction)
+      } else if isRepositorySetupActive {
         if step == .repository {
           Button("返回") {
             cloneTask?.cancel()
@@ -608,7 +509,11 @@ struct FirstRunSetupView: View {
             : String(localized: "下一步")
         ) {
           if step == .rules {
-            isCommitConfirmationPresented = true
+            if store.activeProfile.localRepositoryRootPath.trimmedForPublishing.isEmpty {
+              finishRepositorySetup()
+            } else {
+              isCommitConfirmationPresented = true
+            }
           } else {
             step = Step(rawValue: step.rawValue + 1) ?? .rules
           }
@@ -624,19 +529,27 @@ struct FirstRunSetupView: View {
     .padding(WorkbenchSpacing.content)
   }
 
-  private func continueFromPathSelection() {
-    guard let selectedPath else { return }
-    switch selectedPath.destination {
-    case .repositoryWizard:
+  private func start(_ action: FirstRunWritingStart) {
+    completionMessage = nil
+    switch action {
+    case .localDraft:
+      complete(FirstRunSetupCompletion(path: .localDrafts, stagedProfile: nil))
+    case .retryLocalDraft(let message):
+      completionMessage = message
+      requiresSamePathRetry = true
+    case .folder, .clone:
       stagedProfile = FirstRunSetupProfileStaging(profile: store.activeProfile)
       autoConfigurationProposal = nil
       repositoryDetectionID = nil
       repositoryMessage = nil
-      isCloningRepository = false
       isRepositorySetupActive = true
       step = .repository
-    case .localDrafts:
-      complete(FirstRunSetupCompletion(path: selectedPath, stagedProfile: nil))
+      if case .folder(let url) = action {
+        selectedPath = .connectExistingRepository
+        stageRepository(url)
+      } else {
+        selectedPath = .cloneRemoteRepository
+      }
     }
   }
 
@@ -855,6 +768,10 @@ struct FirstRunSetupView: View {
 
   private func finishRepositorySetup() {
     guard let stagedProfile else { return }
+    guard store.activeProfile == stagedProfile.original else {
+      completionMessage = String(localized: "站点配置已变化，请返回并重新选择博客文件夹。")
+      return
+    }
     complete(
       FirstRunSetupCompletion(
         path: selectedPath == .cloneRemoteRepository

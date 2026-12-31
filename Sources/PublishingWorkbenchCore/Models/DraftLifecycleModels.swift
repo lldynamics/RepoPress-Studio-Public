@@ -260,6 +260,15 @@ public struct DraftLifecycleService: Sendable {
     in versions: [DraftVersionSnapshot],
     at capturedAt: Date = Date()
   ) -> [DraftVersionSnapshot] {
+    recordingAttempt(of: draft, reason: reason, in: versions, at: capturedAt).versions
+  }
+
+  /// A new snapshot may replace an older one at either limit. Its identity,
+  /// rather than a change in collection size, tells callers what was retained.
+  func recordingAttempt(
+    of draft: ArticleDraft, reason: DraftVersionReason, in versions: [DraftVersionSnapshot],
+    at capturedAt: Date = Date()
+  ) -> (versions: [DraftVersionSnapshot], attemptedID: UUID?) {
     let newestForDraft =
       versions
       .filter { $0.draftID == draft.id }
@@ -274,18 +283,38 @@ public struct DraftLifecycleService: Sendable {
         elapsed >= Self.automaticSnapshotInterval
           || bodySizeDelta >= Self.automaticSnapshotMinimumBodySizeDelta
       else {
-        return versions
+        return (versions, nil)
       }
     }
 
-    if let newestForDraft, draftsHaveEquivalentContent(newestForDraft.draft, draft) {
-      return versions
+    if let newestForDraft, Self.draftsHaveEquivalentContent(newestForDraft.draft, draft) {
+      return (versions, nil)
     }
 
-    var updated = versions
-    updated.append(DraftVersionSnapshot(draft: draft, capturedAt: capturedAt, reason: reason))
-    updated = trimVersions(updated)
-    return updated
+    let snapshot = DraftVersionSnapshot(draft: draft, capturedAt: capturedAt, reason: reason)
+    let updated = trimVersions([snapshot] + versions)
+    return (updated, snapshot.id)
+  }
+
+  /// Freeze one batch before applying either retention limit. Report only
+  /// inserted IDs which are still present after the entire batch is trimmed.
+  func recordingBatch(
+    of drafts: [ArticleDraft], in versions: [DraftVersionSnapshot], at capturedAt: Date = Date()
+  ) -> (versions: [DraftVersionSnapshot], insertedCount: Int) {
+    let latest = Dictionary(grouping: versions, by: \.draftID).compactMapValues { entries in
+      entries.max { $0.capturedAt < $1.capturedAt }
+    }
+    let additions = drafts.compactMap { draft -> DraftVersionSnapshot? in
+      if let existing = latest[draft.id], Self.draftsHaveEquivalentContent(existing.draft, draft) {
+        return nil
+      }
+      return DraftVersionSnapshot(
+        draft: draft, capturedAt: capturedAt, reason: .beforeBatchProcessing)
+    }
+    guard !additions.isEmpty else { return (versions, 0) }
+    let inserted = Set(additions.map(\.id))
+    let retained = trimVersions(additions + versions)
+    return (retained, retained.count { inserted.contains($0.id) })
   }
 
   public func recycling(
@@ -432,15 +461,16 @@ public struct DraftLifecycleService: Sendable {
   }
 
   private func trimVersions(_ versions: [DraftVersionSnapshot]) -> [DraftVersionSnapshot] {
-    let grouped = Dictionary(grouping: versions, by: \.draftID)
-    let perDraftLimited = grouped.values.flatMap { entries in
-      entries.sorted { $0.capturedAt > $1.capturedAt }.prefix(Self.maximumVersionsPerDraft)
+    // Stable ordering retains the newest insertion even if timestamps tie.
+    var counts: [UUID: Int] = [:]
+    var retained: [DraftVersionSnapshot] = []
+    for version in versions.sorted(by: { $0.capturedAt > $1.capturedAt }) {
+      guard counts[version.draftID, default: 0] < Self.maximumVersionsPerDraft else { continue }
+      counts[version.draftID, default: 0] += 1
+      retained.append(version)
+      if retained.count == Self.maximumTotalVersions { break }
     }
-    return Array(
-      perDraftLimited
-        .sorted { $0.capturedAt > $1.capturedAt }
-        .prefix(Self.maximumTotalVersions)
-    )
+    return retained
   }
 
   private func cleanupBaselineEvidenceIsCompatible(
@@ -478,7 +508,7 @@ public struct DraftLifecycleService: Sendable {
     return merged
   }
 
-  private func draftsHaveEquivalentContent(_ lhs: ArticleDraft, _ rhs: ArticleDraft) -> Bool {
+  static func draftsHaveEquivalentContent(_ lhs: ArticleDraft, _ rhs: ArticleDraft) -> Bool {
     var normalizedLHS = lhs
     var normalizedRHS = rhs
     normalizedLHS.updatedAt = .distantPast

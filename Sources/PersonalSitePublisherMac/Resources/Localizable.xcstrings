@@ -2527,6 +2527,34 @@
         }
       }
     },
+    "%d 个附件引用仅含元数据，包内没有对应文件。": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%d attachment reference contains only metadata. The corresponding file is not in the package."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%d attachment references contain only metadata. The corresponding files are not in the package."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d 个附件引用仅含元数据，包内没有对应文件。"
+          }
+        }
+      }
+    },
     "%d 分钟": {
       "localizations": {
         "en": {
@@ -2579,6 +2607,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "%d 张图片"
+          }
+        }
+      }
+    },
+    "%d 张图片保留了隐私元数据或未能完整检查，发布前请复核。": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Review %d image before publishing. It retained private metadata or could not be fully checked."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Review %d images before publishing. They retained private metadata or could not be fully checked."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d 张图片保留了隐私元数据或未能完整检查，发布前请复核。"
           }
         }
       }
@@ -4739,6 +4795,22 @@
         }
       }
     },
+    "/ 插入块 · [[ 关联文章 · @ 引用资料库": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/ Insert block · [[ Link article · @ Cite library"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/ 插入块 · [[ 关联文章 · @ 引用资料库"
+          }
+        }
+      }
+    },
     "/%@": {
       "localizations": {
         "en": {
@@ -4851,6 +4923,22 @@
         }
       }
     },
+    "1 / 3　选择服务": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 of 3　Choose a service"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 / 3　选择服务"
+          }
+        }
+      }
+    },
     "1 年": {
       "localizations": {
         "en": {
@@ -4915,6 +5003,22 @@
         }
       }
     },
+    "2 / 3　确认连接信息": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2 of 3　Review connection details"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2 / 3　确认连接信息"
+          }
+        }
+      }
+    },
     "2. 导入概览": {
       "localizations": {
         "en": {
@@ -4959,6 +5063,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "2.0 创意发散"
+          }
+        }
+      }
+    },
+    "3 / 3　正在检查连接…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3 of 3　Checking the connection…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3 / 3　正在检查连接…"
           }
         }
       }
@@ -5343,6 +5463,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "AI 修改审阅 %lld/%lld"
+          }
+        }
+      }
+    },
+    "AI 修改审阅（聚焦“键盘审阅”时）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI Changes (when Keyboard Review has focus)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 修改审阅（聚焦“键盘审阅”时）"
           }
         }
       }
@@ -6335,6 +6471,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "AI 连接未更改，请检查凭据和地址后重试。"
+          }
+        }
+      }
+    },
+    "AI 连接正常，可以发送消息。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI is connected. You can send a message now."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 连接正常，可以发送消息。"
           }
         }
       }
@@ -7431,6 +7583,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "JPEG 质量"
+          }
+        }
+      }
+    },
+    "K 上一项 · J 下一项 · Y 选择 · N 跳过 · ⌘↩ 应用所选 · Esc 退出": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "K Previous · J Next · Y Select · N Skip · ⌘↩ Apply Selected · Esc Exit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "K 上一项 · J 下一项 · Y 选择 · N 跳过 · ⌘↩ 应用所选 · Esc 退出"
           }
         }
       }
@@ -9133,22 +9301,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "TOML"
-          }
-        }
-      }
-    },
-    "Tailscale / HTTPS 代理": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tailscale / HTTPS Proxy"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tailscale / HTTPS 代理"
           }
         }
       }
@@ -13533,6 +13685,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "全部文章"
+          }
+        }
+      }
+    },
+    "display.draft-list-filter.article": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non-Draft Articles"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正式文章"
           }
         }
       }
@@ -18551,6 +18719,22 @@
         }
       }
     },
+    "上次批量替换已安全回滚，并已重新生成预览。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The last batch replacement was rolled back and the preview was refreshed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次批量替换已安全回滚，并已重新生成预览。"
+          }
+        }
+      }
+    },
     "上次检查：%@": {
       "localizations": {
         "en": {
@@ -19107,6 +19291,22 @@
         }
       }
     },
+    "不修改原图。清理时可能重新编码，无法完整检查的图片将跳过。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Originals stay unchanged. Copies may be re-encoded. Images that cannot be fully checked are skipped."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不修改原图。清理时可能重新编码，无法完整检查的图片将跳过。"
+          }
+        }
+      }
+    },
     "不再生成站点永久链接": {
       "localizations": {
         "en": {
@@ -19283,22 +19483,6 @@
         }
       }
     },
-    "不阻止发布，可在高优先级问题清空后处理。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "These do not block publishing and can wait until higher-priority issues are cleared."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "不阻止发布，可在高优先级问题清空后处理。"
-          }
-        }
-      }
-    },
     "不限日期": {
       "localizations": {
         "en": {
@@ -19327,22 +19511,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "不限时间"
-          }
-        }
-      }
-    },
-    "不需要先理解仓库结构；选择后只会看到这条路径需要的下一步。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "You do not need to understand the repository structure first. After choosing, you will see only the next step for this path."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "不需要先理解仓库结构；选择后只会看到这条路径需要的下一步。"
           }
         }
       }
@@ -19459,6 +19627,22 @@
         }
       }
     },
+    "专业工作台": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Professional workspace"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "专业工作台"
+          }
+        }
+      }
+    },
     "专注": {
       "localizations": {
         "en": {
@@ -19487,6 +19671,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "专注模式"
+          }
+        }
+      }
+    },
+    "专注模式、历史版本、导出、打印、分享与快捷键说明": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Focus mode, version history, export, print, sharing, and keyboard shortcuts"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "专注模式、历史版本、导出、打印、分享与快捷键说明"
           }
         }
       }
@@ -19619,6 +19819,22 @@
         }
       }
     },
+    "两台设备登录同一 Tailscale 网络后，在 Mac 终端运行以下命令，再填入返回的 HTTPS 地址。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect both devices to the same Tailscale network. Run this command in Terminal on the Mac, then enter the HTTPS address it returns."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "两台设备登录同一 Tailscale 网络后，在 Mac 终端运行以下命令，再填入返回的 HTTPS 地址。"
+          }
+        }
+      }
+    },
     "两端对齐": {
       "localizations": {
         "en": {
@@ -19647,6 +19863,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "两端对齐，并优化中文标点避头尾；RSS 正文同时启用悬挂标点"
+          }
+        }
+      }
+    },
+    "两篇文章会按标题顺序对齐，无法对齐时按比例滚动。点按可独立滚动。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Headings line up in order when possible. Otherwise the articles scroll proportionally. Click to scroll independently."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "两篇文章会按标题顺序对齐，无法对齐时按比例滚动。点按可独立滚动。"
           }
         }
       }
@@ -19743,22 +19975,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "为“%@”创建可复用的片段"
-          }
-        }
-      }
-    },
-    "为图片补充替代文本，改善无障碍与内容完整性。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Add alternative text to images to improve accessibility and content completeness."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "为图片补充替代文本，改善无障碍与内容完整性。"
           }
         }
       }
@@ -20079,6 +20295,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "二级标题"
+          }
+        }
+      }
+    },
+    "云服务商": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cloud Provider"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "云服务商"
           }
         }
       }
@@ -20451,6 +20683,22 @@
         }
       }
     },
+    "仅可在浏览器中应用": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Available in the browser only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅可在浏览器中应用"
+          }
+        }
+      }
+    },
     "仅可撤销": {
       "localizations": {
         "en": {
@@ -20483,6 +20731,22 @@
         }
       }
     },
+    "仅向本机服务发送简短测试消息，无需 API Key。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only the local service receives the short test message. No API key is needed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅向本机服务发送简短测试消息，无需 API Key。"
+          }
+        }
+      }
+    },
     "仅固定资料": {
       "localizations": {
         "en": {
@@ -20511,6 +20775,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "仅在临时目录生成公开版本，结束后清理。"
+          }
+        }
+      }
+    },
+    "仅在本机查找 Ollama、LM Studio、vLLM 和 MLX。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checks only this Mac for Ollama, LM Studio, vLLM, and MLX."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅在本机查找 Ollama、LM Studio、vLLM 和 MLX。"
           }
         }
       }
@@ -20643,6 +20923,22 @@
         }
       }
     },
+    "仅应用筛选结果中的勾选项": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only checked results matching the filter will be changed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅应用筛选结果中的勾选项"
+          }
+        }
+      }
+    },
     "仅当前文章": {
       "localizations": {
         "en": {
@@ -20703,6 +20999,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "仅按路径初筛；导入时仍会校验内容和 slug"
+          }
+        }
+      }
+    },
+    "仅提交并推送上面的文件。可在工具栏查看推送和上线核验进度。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only the file above will be committed and pushed. Follow the push and live verification in the toolbar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅提交并推送上面的文件。可在工具栏查看推送和上线核验进度。"
           }
         }
       }
@@ -21131,6 +21443,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "仅查找当前列表中文件内容完全相同的图片。副本大小按每组保留一份计算，实际可释放空间可能不同。"
+          }
+        }
+      }
+    },
+    "仅校验备份…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verify Backup Only…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅校验备份…"
           }
         }
       }
@@ -21663,6 +21991,22 @@
         }
       }
     },
+    "从一篇草稿开始，最近编辑的文章会显示在这里。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start a draft to see your recent work here."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从一篇草稿开始，最近编辑的文章会显示在这里。"
+          }
+        }
+      }
+    },
     "从侧边栏“未读”总数中静音": {
       "localizations": {
         "en": {
@@ -21695,6 +22039,22 @@
         }
       }
     },
+    "从哪里开始写作？": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "How would you like to start writing?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从哪里开始写作？"
+          }
+        }
+      }
+    },
     "从备份文件恢复…": {
       "localizations": {
         "en": {
@@ -21711,6 +22071,22 @@
         }
       }
     },
+    "从工具栏移除": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove from toolbar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从工具栏移除"
+          }
+        }
+      }
+    },
     "从左侧列表选择资料阅读与标注，或直接打开最近更新的资料。": {
       "localizations": {
         "en": {
@@ -21723,22 +22099,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "从左侧列表选择资料阅读与标注，或直接打开最近更新的资料。"
-          }
-        }
-      }
-    },
-    "从左侧文章列表选择一篇，或直接继续最近编辑的文章。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Select an article from the sidebar list, or resume your most recently edited article."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "从左侧文章列表选择一篇，或直接继续最近编辑的文章。"
           }
         }
       }
@@ -21979,22 +22339,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "从这条消息处分支对话"
-          }
-        }
-      }
-    },
-    "从这里开始写作。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Start writing here."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "从这里开始写作。"
           }
         }
       }
@@ -23181,6 +23525,22 @@
         }
       }
     },
+    "优先显示发布检查、文章摘要与封面。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show publishing checks, article summaries and cover images."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "优先显示发布检查、文章摘要与封面。"
+          }
+        }
+      }
+    },
     "优先级：%@": {
       "localizations": {
         "en": {
@@ -23565,6 +23925,22 @@
         }
       }
     },
+    "使用三栏布局、完整格式工具和文章信息。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use three columns, the full formatting toolbar and article information."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用三栏布局、完整格式工具和文章信息。"
+          }
+        }
+      }
+    },
     "使用左右方向键调整宽度": {
       "localizations": {
         "en": {
@@ -23721,6 +24097,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "使用指南已经全部存在。"
+          }
+        }
+      }
+    },
+    "使用推荐位置": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Recommended Location"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用推荐位置"
+          }
+        }
+      }
+    },
+    "使用本机 HTTPS 证书": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use a local HTTPS certificate"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用本机 HTTPS 证书"
           }
         }
       }
@@ -24617,6 +25025,38 @@
         }
       }
     },
+    "保存当前的搜索词、筛选范围、排序和分组，本站其他设备也能使用。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save the current search, filter, sort order and grouping for use on other devices on this site."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存当前的搜索词、筛选范围、排序和分组，本站其他设备也能使用。"
+          }
+        }
+      }
+    },
+    "保存当前筛选": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save current filter"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存当前筛选"
+          }
+        }
+      }
+    },
     "保存当前输入": {
       "localizations": {
         "en": {
@@ -24969,6 +25409,22 @@
         }
       }
     },
+    "保存预设": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save preset"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存预设"
+          }
+        }
+      }
+    },
     "保存高亮与批注": {
       "localizations": {
         "en": {
@@ -25157,6 +25613,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "保留我的删除"
+          }
+        }
+      }
+    },
+    "保留文章列表和常用格式，AI 与发布可从更多工具打开。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep the article list and essential formatting visible. Find AI and publishing under More Writing Tools."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留文章列表和常用格式，AI 与发布可从更多工具打开。"
           }
         }
       }
@@ -25893,6 +26365,22 @@
         }
       }
     },
+    "允许向此服务发送测试消息和后续 AI 请求": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow this service to receive the test message and future AI requests"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许向此服务发送测试消息和后续 AI 请求"
+          }
+        }
+      }
+    },
     "允许当前仓库执行 hooks？": {
       "localizations": {
         "en": {
@@ -26299,6 +26787,22 @@
         }
       }
     },
+    "先写一篇本地草稿": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Write a Local Draft"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先写一篇本地草稿"
+          }
+        }
+      }
+    },
     "先写本地 Markdown 草稿，不要求仓库、站点类型或发布配置。": {
       "localizations": {
         "en": {
@@ -26311,6 +26815,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "先写本地 Markdown 草稿，不要求仓库、站点类型或发布配置。"
+          }
+        }
+      }
+    },
+    "先写本地草稿，或连接已有站点。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start with a local draft or connect an existing site."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先写本地草稿，或连接已有站点。"
           }
         }
       }
@@ -26427,6 +26947,22 @@
         }
       }
     },
+    "先在本机写作，稍后再选择站点": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start writing on this Mac and choose a site later."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先在本机写作，稍后再选择站点"
+          }
+        }
+      }
+    },
     "先在正文中选择文字，再打开选区工具。": {
       "localizations": {
         "en": {
@@ -26471,22 +27007,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "先处理网站更新，再审阅这台 Mac 上的变化，确认后进入统一发布流程。"
-          }
-        }
-      }
-    },
-    "先处理错误；这些文章当前不能安全发布。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Resolve errors first; these articles cannot be published safely yet."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "先处理错误；这些文章当前不能安全发布。"
           }
         }
       }
@@ -27697,22 +28217,6 @@
         }
       }
     },
-    "公开内容风险": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Public content risk"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "公开内容风险"
-          }
-        }
-      }
-    },
     "公开图片路径": {
       "localizations": {
         "en": {
@@ -28247,6 +28751,22 @@
         }
       }
     },
+    "共节省 %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved %@ in total"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共节省 %@"
+          }
+        }
+      }
+    },
     "关于 RepoPress Studio": {
       "localizations": {
         "en": {
@@ -28611,6 +29131,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "关闭图片工具"
+          }
+        }
+      }
+    },
+    "关闭导入结果": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dismiss Import Results"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭导入结果"
           }
         }
       }
@@ -29691,6 +30227,22 @@
         }
       }
     },
+    "写作与关联": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Writing and Links"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写作与关联"
+          }
+        }
+      }
+    },
     "写作与列表": {
       "localizations": {
         "en": {
@@ -29751,6 +30303,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "写作布局"
+          }
+        }
+      }
+    },
+    "写作方式": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Writing mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写作方式"
           }
         }
       }
@@ -29835,6 +30403,38 @@
         }
       }
     },
+    "写作要求": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Writing instructions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写作要求"
+          }
+        }
+      }
+    },
+    "写作预设与范例": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Writing presets and examples"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写作预设与范例"
+          }
+        }
+      }
+    },
     "写作风格": {
       "localizations": {
         "en": {
@@ -29867,6 +30467,22 @@
         }
       }
     },
+    "写作首页": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Writing home"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写作首页"
+          }
+        }
+      }
+    },
     "写入": {
       "localizations": {
         "en": {
@@ -29895,6 +30511,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "写入 aliases 保留旧地址"
+          }
+        }
+      }
+    },
+    "写入后发生变化，请核对版本历史": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edited after the write. Check version history."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写入后发生变化，请核对版本历史"
           }
         }
       }
@@ -31079,22 +31711,6 @@
         }
       }
     },
-    "创作你的首篇文章": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Create your first article"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "创作你的首篇文章"
-          }
-        }
-      }
-    },
     "创作信息": {
       "localizations": {
         "en": {
@@ -31415,22 +32031,6 @@
         }
       }
     },
-    "创建本地空白文章，开始文字与图文排版": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Create a local blank article to start writing and layout"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "创建本地空白文章，开始文字与图文排版"
-          }
-        }
-      }
-    },
     "创建私有仓库": {
       "localizations": {
         "en": {
@@ -31459,22 +32059,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "创建移除敏感元数据的分享副本"
-          }
-        }
-      }
-    },
-    "创建空白文章，立即开始写作": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Create a blank article and start writing right away"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "创建空白文章，立即开始写作"
           }
         }
       }
@@ -31603,22 +32187,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "创建译文草稿并在右侧并排对照"
-          }
-        }
-      }
-    },
-    "创建跨站点本地文章草稿": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Create a cross-site local-only article draft"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "创建跨站点本地文章草稿"
           }
         }
       }
@@ -32435,6 +33003,22 @@
         }
       }
     },
+    "制作分享封面": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create share cover"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "制作分享封面"
+          }
+        }
+      }
+    },
     "刷新": {
       "localizations": {
         "en": {
@@ -32931,22 +33515,6 @@
         }
       }
     },
-    "前往站点页选择本地文件夹，再导入已有文章": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open the site workspace to choose a local folder, then import existing articles"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "前往站点页选择本地文件夹，再导入已有文章"
-          }
-        }
-      }
-    },
     "前移": {
       "localizations": {
         "en": {
@@ -32991,6 +33559,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "剪藏网页"
+          }
+        }
+      }
+    },
+    "副本共增加 %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copies grew by %@ in total"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "副本共增加 %@"
           }
         }
       }
@@ -33827,6 +34411,22 @@
         }
       }
     },
+    "博客发布": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blog publishing"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "博客发布"
+          }
+        }
+      }
+    },
     "博客首页或 RSS 地址": {
       "localizations": {
         "en": {
@@ -34595,6 +35195,22 @@
         }
       }
     },
+    "参考范例": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Style example"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "参考范例"
+          }
+        }
+      }
+    },
     "参考费用区间：$%.4f – $%.4f USD（本地估算，实际以服务商账单为准）": {
       "localizations": {
         "en": {
@@ -34843,6 +35459,22 @@
         }
       }
     },
+    "发布与高级设置": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Publishing and Advanced Settings"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发布与高级设置"
+          }
+        }
+      }
+    },
     "发布会提交并推送本地 Git 仓库。请先在项目配置中选择本地仓库，并确认 origin 指向站点仓库。": {
       "localizations": {
         "en": {
@@ -34983,22 +35615,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "发布前确认"
-          }
-        }
-      }
-    },
-    "发布前确认敏感信息、内网地址或本机路径不会公开。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Before publishing, confirm that sensitive information, intranet addresses, and local paths will not be exposed."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "发布前确认敏感信息、内网地址或本机路径不会公开。"
           }
         }
       }
@@ -35963,6 +36579,38 @@
         }
       }
     },
+    "发现本机旧版数据。要继续使用原来的内容，请先迁移。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Data from an earlier version was found on this Mac. Migrate it first to keep working with it."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发现本机旧版数据。要继续使用原来的内容，请先迁移。"
+          }
+        }
+      }
+    },
+    "发现本机模型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Find Local Models"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发现本机模型"
+          }
+        }
+      }
+    },
     "发现来源变化": {
       "localizations": {
         "en": {
@@ -36247,6 +36895,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "取消勾选后不会保存这条资料"
+          }
+        }
+      }
+    },
+    "取消命令收藏": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove command from favorites"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消命令收藏"
           }
         }
       }
@@ -36551,6 +37215,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "受信任局域网设备自动允许构建检查"
+          }
+        }
+      }
+    },
+    "受信任设备权限": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trusted Device Permissions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "受信任设备权限"
           }
         }
       }
@@ -37939,22 +38619,6 @@
         }
       }
     },
-    "可批量自动修复项": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Batch-Fixable Items"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "可批量自动修复项"
-          }
-        }
-      }
-    },
     "可用": {
       "localizations": {
         "en": {
@@ -38019,22 +38683,6 @@
         }
       }
     },
-    "可由 AI 协助补全摘要、标签与 Front Matter，结果仍需逐项预览。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "AI can help complete summaries, tags, and Front Matter; review every result before applying it."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "可由 AI 协助补全摘要、标签与 Front Matter，结果仍需逐项预览。"
-          }
-        }
-      }
-    },
     "可瘦身": {
       "localizations": {
         "en": {
@@ -38079,6 +38727,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "可直接拖入文件或文件夹"
+          }
+        }
+      }
+    },
+    "可稍后从“写作布局”切换，已自定义的显示选项会保留。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch later in Writing Layout. Your custom display settings will be preserved."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可稍后从“写作布局”切换，已自定义的显示选项会保留。"
           }
         }
       }
@@ -38611,18 +39275,34 @@
         }
       }
     },
-    "同一字段的问题已合并，可逐篇处理。": {
+    "同一 Wi-Fi": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Issues for the same field are grouped; address them article by article."
+            "value": "Same Wi-Fi"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "同一字段的问题已合并，可逐篇处理。"
+            "value": "同一 Wi-Fi"
+          }
+        }
+      }
+    },
+    "同一 Wi-Fi 快捷连接": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick Wi-Fi Pairing"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同一 Wi-Fi 快捷连接"
           }
         }
       }
@@ -38799,6 +39479,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "同来源·%@"
+          }
+        }
+      }
+    },
+    "同步仅对当前工作区开启。同一 iCloud 账号下启用同步的工作区和设备会共享笔记与附件。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sync is enabled per workspace. Workspaces and devices syncing with the same iCloud account share notes and attachments."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同步仅对当前工作区开启。同一 iCloud 账号下启用同步的工作区和设备会共享笔记与附件。"
           }
         }
       }
@@ -39155,6 +39851,38 @@
         }
       }
     },
+    "名称、写作要求和范例会同步到本站其他设备。填入对话后仍需手动发送。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The name, instructions and example are shared across devices for this site. You choose when to send the message."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名称、写作要求和范例会同步到本站其他设备。填入对话后仍需手动发送。"
+          }
+        }
+      }
+    },
+    "名称最多 40 字，写作要求最多 4,000 字，范例最多 2,800 字。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use up to 40 characters for the name, 4,000 for instructions and 2,800 for the example."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名称最多 40 字，写作要求最多 4,000 字，范例最多 2,800 字。"
+          }
+        }
+      }
+    },
     "后台": {
       "localizations": {
         "en": {
@@ -39375,6 +40103,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "启动命令"
+          }
+        }
+      }
+    },
+    "启动布局": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Startup Layout"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启动布局"
           }
         }
       }
@@ -40303,22 +41047,6 @@
         }
       }
     },
-    "图片与附件信息": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Image and attachment information"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "图片与附件信息"
-          }
-        }
-      }
-    },
     "图片体积偏大": {
       "localizations": {
         "en": {
@@ -40427,22 +41155,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "图片发布助手"
-          }
-        }
-      }
-    },
-    "图片发布路径问题": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Image publishing path issues"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "图片发布路径问题"
           }
         }
       }
@@ -40779,22 +41491,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "图片显示方式"
-          }
-        }
-      }
-    },
-    "图片替代文本缺失": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Missing image alternative text"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "图片替代文本缺失"
           }
         }
       }
@@ -41399,6 +42095,22 @@
         }
       }
     },
+    "在个人设备上可点“记住此设备”。手机或平板可从浏览器的分享菜单选择“添加到主屏幕”。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On a personal device, choose “Remember device”. On a phone or tablet, choose “Add to Home Screen” from the browser’s Share menu."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在个人设备上可点“记住此设备”。手机或平板可从浏览器的分享菜单选择“添加到主屏幕”。"
+          }
+        }
+      }
+    },
     "在主区域选择本地或远端文件后，这里会显示完整状态和可选差异。": {
       "localizations": {
         "en": {
@@ -41619,22 +42331,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "在右侧继续当前文章的对话"
-          }
-        }
-      }
-    },
-    "在各设备上登录同一 iCloud 账号，并开启笔记同步。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sign in to the same iCloud account and enable note sync on each device."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在各设备上登录同一 iCloud 账号，并开启笔记同步。"
           }
         }
       }
@@ -42647,6 +43343,22 @@
         }
       }
     },
+    "地址与证书设置": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Address and Certificate"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地址与证书设置"
+          }
+        }
+      }
+    },
     "地址与连接选项": {
       "localizations": {
         "en": {
@@ -42691,22 +43403,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "地址修改尚未应用"
-          }
-        }
-      }
-    },
-    "地址变更需要承接": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Address changes need redirect handling"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "地址变更需要承接"
           }
         }
       }
@@ -42803,6 +43499,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "基线 (Base)"
+          }
+        }
+      }
+    },
+    "填入对话": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add to message"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "填入对话"
           }
         }
       }
@@ -43383,6 +44095,22 @@
         }
       }
     },
+    "备份校验通过，未更改工作区：%@。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verified %@. The workspace was unchanged."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备份校验通过，未更改工作区：%@。"
+          }
+        }
+      }
+    },
     "备份清单损坏；请重新创建备份": {
       "localizations": {
         "en": {
@@ -43587,6 +44315,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "复制 PR/MR"
+          }
+        }
+      }
+    },
+    "复制 Tailscale 命令": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Tailscale Command"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制 Tailscale 命令"
           }
         }
       }
@@ -44883,22 +45627,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "复检并看下一项"
-          }
-        }
-      }
-    },
-    "复验通过，正在分批写入所选文章…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Revalidation passed; writing the selected articles in batches…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "复验通过，正在分批写入所选文章…"
           }
         }
       }
@@ -46559,6 +47287,22 @@
         }
       }
     },
+    "密钥仅用于本次会话。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The key is kept for this session only."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "密钥仅用于本次会话。"
+          }
+        }
+      }
+    },
     "密钥保存与管理": {
       "localizations": {
         "en": {
@@ -46991,6 +47735,22 @@
         }
       }
     },
+    "导入失败，%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import failed. %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入失败，%@"
+          }
+        }
+      }
+    },
     "导入完成：新增 %@ 篇，更新 %@ 篇。": {
       "localizations": {
         "en": {
@@ -47039,6 +47799,22 @@
         }
       }
     },
+    "导入成功 %d，跳过 %d，失败 %d。%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imported %d, skipped %d, failed %d. %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入成功 %d，跳过 %d，失败 %d。%@"
+          }
+        }
+      }
+    },
     "导入文章": {
       "localizations": {
         "en": {
@@ -47067,6 +47843,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "导入文章变更"
+          }
+        }
+      }
+    },
+    "导入时清理图片副本的隐私元数据": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove private metadata from imported image copies"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入时清理图片副本的隐私元数据"
           }
         }
       }
@@ -47979,6 +48771,22 @@
         }
       }
     },
+    "封面样式": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cover style"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "封面样式"
+          }
+        }
+      }
+    },
     "将 %lld 条资料移到回收站…": {
       "localizations": {
         "en": {
@@ -48435,22 +49243,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "将发送站点名称、写作风格、文章标题、Slug、摘要、标签、分类和正文摘录。"
-          }
-        }
-      }
-    },
-    "将受信任的 HTTPS 入口转发到本机 127.0.0.1:18461。使用 Tailscale 时，可在这台 Mac 上运行 tailscale serve 18461。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Forward a trusted HTTPS endpoint to 127.0.0.1:18461. With Tailscale, run tailscale serve 18461 on this Mac."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "将受信任的 HTTPS 入口转发到本机 127.0.0.1:18461。使用 Tailscale 时，可在这台 Mac 上运行 tailscale serve 18461。"
           }
         }
       }
@@ -49105,6 +49897,22 @@
         }
       }
     },
+    "将此连接用于以下所有站点": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use this connection for all the sites below"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将此连接用于以下所有站点"
+          }
+        }
+      }
+    },
     "将永久删除回收站中的全部 %@ 篇文章及其版本历史。仓库待清理记录仍会保留。": {
       "localizations": {
         "en": {
@@ -49405,22 +50213,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "尚未修改任何文章。需要时可以重新生成检查快照。"
-          }
-        }
-      }
-    },
-    "尚未写入项目": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Not Yet Saved to Project"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "尚未写入项目"
           }
         }
       }
@@ -49905,38 +50697,6 @@
         }
       }
     },
-    "局域网 HTTP": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "LAN HTTP"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "局域网 HTTP"
-          }
-        }
-      }
-    },
-    "局域网 HTTPS": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "LAN HTTPS"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "局域网 HTTPS"
-          }
-        }
-      }
-    },
     "局部恢复": {
       "localizations": {
         "en": {
@@ -50301,6 +51061,38 @@
         }
       }
     },
+    "工作区保存失败": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t save the workspace"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作区保存失败"
+          }
+        }
+      }
+    },
+    "工作区处于只读恢复状态": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Workspace is in read-only recovery mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作区处于只读恢复状态"
+          }
+        }
+      }
+    },
     "工作区备份": {
       "localizations": {
         "en": {
@@ -50409,6 +51201,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "工作区详情栏"
+          }
+        }
+      }
+    },
+    "工作区默认保存在这台 Mac 上，可随时更改位置。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your workspace is stored on this Mac by default. You can move it later."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作区默认保存在这台 Mac 上，可随时更改位置。"
           }
         }
       }
@@ -51155,6 +51963,22 @@
         }
       }
     },
+    "已写入": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Written"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已写入"
+          }
+        }
+      }
+    },
     "已准备无 Git 标记的合并草稿；请审阅后再应用。": {
       "localizations": {
         "en": {
@@ -51563,6 +52387,22 @@
         }
       }
     },
+    "已固定六项。先取消一项，再添加新工具。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Six tools are pinned. Unpin one to add another."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已固定六项。先取消一项，再添加新工具。"
+          }
+        }
+      }
+    },
     "已在 AI 助手中准备翻译：%@": {
       "localizations": {
         "en": {
@@ -51699,6 +52539,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "已在光标位置插入 %@ 张图片。"
+          }
+        }
+      }
+    },
+    "已在本机找到 Tailscale": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailscale found on this Mac"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在本机找到 Tailscale"
           }
         }
       }
@@ -53527,6 +54383,86 @@
         }
       }
     },
+    "已导入，保留了 GPS 定位信息": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imported with GPS location data"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导入，保留了 GPS 定位信息"
+          }
+        }
+      }
+    },
+    "已导入，保留了可能含设备或作者信息的元数据": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imported with metadata that may identify the device or author"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导入，保留了可能含设备或作者信息的元数据"
+          }
+        }
+      }
+    },
+    "已导入，副本已清理并复检": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imported. Private metadata removed from the copy and the result rechecked"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导入，副本已清理并复检"
+          }
+        }
+      }
+    },
+    "已导入，无法完整检查元数据": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imported. Metadata could not be fully checked"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导入，无法完整检查元数据"
+          }
+        }
+      }
+    },
+    "已导入，未检出常见隐私元数据": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imported. No common private metadata detected"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导入，未检出常见隐私元数据"
+          }
+        }
+      }
+    },
     "已导出 %@ 个订阅到 %@%@。": {
       "localizations": {
         "en": {
@@ -54255,6 +55191,22 @@
         }
       }
     },
+    "已恢复": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restored"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已恢复"
+          }
+        }
+      }
+    },
     "已恢复 %@ 篇文章为新建仅本地草稿。": {
       "localizations": {
         "en": {
@@ -54641,6 +55593,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "已推送"
+          }
+        }
+      }
+    },
+    "已推送，尚未确认上线": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pushed; publication not yet confirmed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已推送，尚未确认上线"
           }
         }
       }
@@ -55305,6 +56273,22 @@
         }
       }
     },
+    "已有 HTTPS 代理时，将入口转发到本机 127.0.0.1:18461。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "If you already have an HTTPS proxy, forward it to 127.0.0.1:18461 on this Mac."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已有 HTTPS 代理时，将入口转发到本机 127.0.0.1:18461。"
+          }
+        }
+      }
+    },
     "已有值": {
       "localizations": {
         "en": {
@@ -55333,6 +56317,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "已有分组"
+          }
+        }
+      }
+    },
+    "已有同名预设，请从列表中选择后再编辑。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A preset with this name already exists. Select it in the list to edit it."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已有同名预设，请从列表中选择后再编辑。"
           }
         }
       }
@@ -56251,6 +57251,70 @@
         }
       }
     },
+    "已跳过，仅支持本地非隐藏图片": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped. Only visible local image files are supported"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过，仅支持本地非隐藏图片"
+          }
+        }
+      }
+    },
+    "已跳过，原图已在目标目录中": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped. The original is already in the destination folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过，原图已在目标目录中"
+          }
+        }
+      }
+    },
+    "已跳过，无法安全清理或完整复检此图片": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped. Metadata could not be safely removed or fully rechecked"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过，无法安全清理或完整复检此图片"
+          }
+        }
+      }
+    },
+    "已跳过，本次已选择同一文件": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped. The same file was selected twice"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过，本次已选择同一文件"
+          }
+        }
+      }
+    },
     "已输入 /；继续输入表格、代码、图片或脚注，然后从工具栏选择补全。": {
       "localizations": {
         "en": {
@@ -57133,6 +58197,22 @@
         }
       }
     },
+    "常用筛选": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved filters"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "常用筛选"
+          }
+        }
+      }
+    },
     "常用语气预设：": {
       "localizations": {
         "en": {
@@ -57241,6 +58321,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "并排对照"
+          }
+        }
+      }
+    },
+    "并排对照 → 同步滚动": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compare Side by Side → Sync Scroll"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "并排对照 → 同步滚动"
           }
         }
       }
@@ -58149,6 +59245,22 @@
         }
       }
     },
+    "开启后，滚动任一篇文章，另一篇会跟随滚动。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn on Sync Scroll to scroll both articles from either pane."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启后，滚动任一篇文章，另一篇会跟随滚动。"
+          }
+        }
+      }
+    },
     "开启或暂停 AI 自动共同编辑": {
       "localizations": {
         "en": {
@@ -58181,6 +59293,22 @@
         }
       }
     },
+    "开启远程 AI，恢复此前已授权的服务": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable remote AI and restore previously granted permissions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启远程 AI，恢复此前已授权的服务"
+          }
+        }
+      }
+    },
     "开始": {
       "localizations": {
         "en": {
@@ -58209,22 +59337,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "开始一段新的 AI 对话"
-          }
-        }
-      }
-    },
-    "开始使用": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Get Started"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "开始使用"
           }
         }
       }
@@ -58273,6 +59385,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "开始对话"
+          }
+        }
+      }
+    },
+    "开始探测即保存授权，可在设置中撤销。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permission is saved when the check starts. You can revoke it in Settings."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开始探测即保存授权，可在设置中撤销。"
           }
         }
       }
@@ -60383,22 +61511,6 @@
         }
       }
     },
-    "当前未打开文章": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No Article Open"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "当前未打开文章"
-          }
-        }
-      }
-    },
     "当前未读文章": {
       "localizations": {
         "en": {
@@ -61419,6 +62531,22 @@
         }
       }
     },
+    "当前设置会将密钥以明文存入本地配置文件。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your current settings save the key as plain text in a local configuration file."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前设置会将密钥以明文存入本地配置文件。"
+          }
+        }
+      }
+    },
     "当前语言未安装端侧离线语音识别模型，已停止以避免上传音频。": {
       "localizations": {
         "en": {
@@ -62103,6 +63231,22 @@
         }
       }
     },
+    "待核对": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Needs Review"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待核对"
+          }
+        }
+      }
+    },
     "待检查": {
       "localizations": {
         "en": {
@@ -62163,18 +63307,18 @@
         }
       }
     },
-    "待确认的问题": {
+    "待确认的请求已满。处理当前请求后，请重新运行这条快捷指令。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Issues needing confirmation"
+            "value": "The confirmation queue is full. Respond to the current request, then run this shortcut again."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "待确认的问题"
+            "value": "待确认的请求已满。处理当前请求后，请重新运行这条快捷指令。"
           }
         }
       }
@@ -62367,6 +63511,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "快捷套用框架规范："
+          }
+        }
+      }
+    },
+    "快捷指令等待确认": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shortcuts awaiting confirmation"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快捷指令等待确认"
           }
         }
       }
@@ -62623,6 +63783,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "快速修复"
+          }
+        }
+      }
+    },
+    "快速连接 AI": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick AI Setup"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速连接 AI"
           }
         }
       }
@@ -64559,6 +65735,22 @@
         }
       }
     },
+    "所选文章超过版本保留上限。请分批操作，本次未修改正文。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Too many articles are selected to keep a recovery version for each one. Work in smaller batches. No text was changed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选文章超过版本保留上限。请分批操作，本次未修改正文。"
+          }
+        }
+      }
+    },
     "所选版本已不存在。": {
       "localizations": {
         "en": {
@@ -64747,6 +65939,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "手动重试"
+          }
+        }
+      }
+    },
+    "手记": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Journal"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手记"
           }
         }
       }
@@ -65871,22 +67079,6 @@
         }
       }
     },
-    "打开编辑器设置，调整字体、行距、正文宽度与编辑辅助。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open editor settings to adjust fonts, line spacing, body width, and editing aids."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开编辑器设置，调整字体、行距、正文宽度与编辑辅助。"
-          }
-        }
-      }
-    },
     "打开草稿": {
       "localizations": {
         "en": {
@@ -66539,6 +67731,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "扫描达到安全数量或累计读取字节预算"
+          }
+        }
+      }
+    },
+    "扫码后无法打开时，改用这台 Mac 的局域网 IP 和端口，例如 http://192.168.1.20:18463。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "If the code won’t open, enter this Mac’s LAN IP address and port, for example http://192.168.1.20:18463."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扫码后无法打开时，改用这台 Mac 的局域网 IP 和端口，例如 http://192.168.1.20:18463。"
           }
         }
       }
@@ -67207,6 +68415,22 @@
         }
       }
     },
+    "折页": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Folded paper"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "折页"
+          }
+        }
+      }
+    },
     "拉取模型列表失败：%@": {
       "localizations": {
         "en": {
@@ -67235,6 +68459,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "拖入图片到当前文章"
+          }
+        }
+      }
+    },
+    "拖入或选择博客文件夹": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drop or Choose a Blog Folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拖入或选择博客文件夹"
           }
         }
       }
@@ -67511,6 +68751,22 @@
         }
       }
     },
+    "按 ⌥→ 采纳一个词，按 ⌥↓ 采纳一句，按 Tab 采纳全部，按 Esc 忽略余下建议。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Press Option–Right Arrow for one word, Option–Down Arrow for one sentence, Tab for the rest, or Escape to dismiss."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按 ⌥→ 采纳一个词，按 ⌥↓ 采纳一句，按 Tab 采纳全部，按 Esc 忽略余下建议。"
+          }
+        }
+      }
+    },
     "按主题标签分组": {
       "localizations": {
         "en": {
@@ -67591,22 +68847,6 @@
         }
       }
     },
-    "按公开风险、路径冲突和问题数量排序。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ranked by public exposure risk, path conflicts, and issue count."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "按公开风险、路径冲突和问题数量排序。"
-          }
-        }
-      }
-    },
     "按原格式生成缩小尺寸的图片副本。": {
       "localizations": {
         "en": {
@@ -67651,6 +68891,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "按发布日期归档；文章字数显示当前保存总数，编辑增删另计。"
+          }
+        }
+      }
+    },
+    "按句采纳 AI 续写": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accept Next AI Sentence"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按句采纳 AI 续写"
           }
         }
       }
@@ -67959,22 +69215,6 @@
         }
       }
     },
-    "按空格或 Return 选择，再按 Return 继续": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Press Space or Return to select, then Return again to continue"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "按空格或 Return 选择，再按 Return 继续"
-          }
-        }
-      }
-    },
     "按站点": {
       "localizations": {
         "en": {
@@ -68023,6 +69263,22 @@
         }
       }
     },
+    "按词采纳 AI 续写": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accept Next AI Word"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按词采纳 AI 续写"
+          }
+        }
+      }
+    },
     "按资料类型筛选": {
       "localizations": {
         "en": {
@@ -68035,6 +69291,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "按资料类型筛选"
+          }
+        }
+      }
+    },
+    "按选择顺序固定，最多六项。其余工具仍可从菜单使用。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pin up to six tools in the order you select them. Other tools remain available in the menus."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按选择顺序固定，最多六项。其余工具仍可从菜单使用。"
           }
         }
       }
@@ -68067,6 +69339,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "按需触发"
+          }
+        }
+      }
+    },
+    "换用其他地址或证书生成配对码会断开现有连接。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Generating a code with a different address or certificate disconnects current sessions."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "换用其他地址或证书生成配对码会断开现有连接。"
           }
         }
       }
@@ -68151,6 +69439,22 @@
         }
       }
     },
+    "排除": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exclude"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "排除"
+          }
+        }
+      }
+    },
     "排除关键词": {
       "localizations": {
         "en": {
@@ -68183,6 +69487,22 @@
         }
       }
     },
+    "排除标签": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exclude Tag"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "排除标签"
+          }
+        }
+      }
+    },
     "排除风险订阅": {
       "localizations": {
         "en": {
@@ -68195,6 +69515,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "排除风险订阅"
+          }
+        }
+      }
+    },
+    "探测只发送简短测试消息，可能产生费用。使用 AI 时可能发送提示词、正文和资料片段。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The check sends a short test message and may incur charges. Using AI may send prompts, article text, and excerpts from your library."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "探测只发送简短测试消息，可能产生费用。使用 AI 时可能发送提示词、正文和资料片段。"
+          }
+        }
+      }
+    },
+    "探测成功，但未能保存连接或密钥。请在 AI 设置中检查。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The check succeeded, but the connection or key couldn’t be saved. Review AI settings."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "探测成功，但未能保存连接或密钥。请在 AI 设置中检查。"
           }
         }
       }
@@ -68323,6 +69675,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "推送包含这些提交中的历史内容，包括后来删除或改名的文件。请展开逐项审阅。"
+          }
+        }
+      }
+    },
+    "推送待核对": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check push status"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "推送待核对"
           }
         }
       }
@@ -69975,6 +71343,22 @@
         }
       }
     },
+    "搜索语法": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search Syntax"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索语法"
+          }
+        }
+      }
+    },
     "搜索资料全文": {
       "localizations": {
         "en": {
@@ -70867,6 +72251,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "收藏/取消收藏 RSS 文章"
+          }
+        }
+      }
+    },
+    "收藏命令": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Favorite command"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收藏命令"
           }
         }
       }
@@ -72387,22 +73787,6 @@
         }
       }
     },
-    "文章与发布路径": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Article and publishing paths"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "文章与发布路径"
-          }
-        }
-      }
-    },
     "文章与图片路径规则": {
       "localizations": {
         "en": {
@@ -72559,22 +73943,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "文章元数据"
-          }
-        }
-      }
-    },
-    "文章元数据不完整": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Incomplete article metadata"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "文章元数据不完整"
           }
         }
       }
@@ -72799,6 +74167,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "文章图片与附件"
+          }
+        }
+      }
+    },
+    "文章在替换后又被编辑，未执行回滚，请检查版本历史。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The articles changed after replacement. Rollback stopped. Check version history."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文章在替换后又被编辑，未执行回滚，请检查版本历史。"
           }
         }
       }
@@ -73155,6 +74539,22 @@
         }
       }
     },
+    "文章总数": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Total articles"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文章总数"
+          }
+        }
+      }
+    },
     "文章或历史版本已变化，请重新选择。": {
       "localizations": {
         "en": {
@@ -73215,6 +74615,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "文章或引用内容已变化，预览已更新；请重新确认。"
+          }
+        }
+      }
+    },
+    "文章或站点已切换，请重新发布。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The article or site changed. Start publishing again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文章或站点已切换，请重新发布。"
           }
         }
       }
@@ -73343,6 +74759,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "文章显示选项"
+          }
+        }
+      }
+    },
+    "文章更新进度": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Article updates"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文章更新进度"
           }
         }
       }
@@ -73567,6 +74999,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "文章范围"
+          }
+        }
+      }
+    },
+    "文章范围或隐私设置已变化，请重新生成预览。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The article scope or privacy settings have changed. Generate a new preview."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文章范围或隐私设置已变化，请重新生成预览。"
           }
         }
       }
@@ -74109,6 +75557,22 @@
         }
       }
     },
+    "新封面会作为 1200 × 630 图片加入文章，原图仍保留在附件中。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The new 1200 × 630 cover will be added to the article. The original image stays in the attachments."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新封面会作为 1200 × 630 图片加入文章，原图仍保留在附件中。"
+          }
+        }
+      }
+    },
     "新建": {
       "localizations": {
         "en": {
@@ -74169,22 +75633,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "新建 Markdown 草稿"
-          }
-        }
-      }
-    },
-    "新建 Markdown 草稿，或前往发布与站点页扫描导入已有文章。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Create a new Markdown draft, or go to the Site & Publish page to scan and import existing articles."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "新建 Markdown 草稿，或前往发布与站点页扫描导入已有文章。"
           }
         }
       }
@@ -74637,22 +76085,6 @@
         }
       }
     },
-    "新建草稿，或从本地站点文件夹导入已有文章。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Create a draft, or import existing articles from a local site folder."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "新建草稿，或从本地站点文件夹导入已有文章。"
-          }
-        }
-      }
-    },
     "新建规则": {
       "localizations": {
         "en": {
@@ -74697,6 +76129,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "新建顶层文件夹"
+          }
+        }
+      }
+    },
+    "新建预设": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New preset"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建预设"
           }
         }
       }
@@ -75037,6 +76485,22 @@
         }
       }
     },
+    "无法为全部文章保存恢复版本。请检查保存状态或减少选择，本次未修改正文。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recovery versions could not be saved for all articles. Check the save status or select fewer articles. No text was changed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法为全部文章保存恢复版本。请检查保存状态或减少选择，本次未修改正文。"
+          }
+        }
+      }
+    },
     "无法使用此项目目录": {
       "localizations": {
         "en": {
@@ -75257,6 +76721,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法打开官方下载页面。"
+          }
+        }
+      }
+    },
+    "无法打开当前站点的资源目录。请重新扫描并检查目录权限。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not open the current site’s asset folder. Scan again and check folder permissions."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打开当前站点的资源目录。请重新扫描并检查目录权限。"
           }
         }
       }
@@ -76077,6 +77557,22 @@
         }
       }
     },
+    "旧版的 iCloud 开关不会自动沿用。请分别确认当前工作区的同步与自动快照设置。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous iCloud settings do not carry over automatically. Review sync and automatic snapshots separately for this workspace."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旧版的 iCloud 开关不会自动沿用。请分别确认当前工作区的同步与自动快照设置。"
+          }
+        }
+      }
+    },
     "旧版第 %@ 行：%@": {
       "localizations": {
         "en": {
@@ -76201,6 +77697,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "时间范围"
+          }
+        }
+      }
+    },
+    "星夜": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Starry night"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "星夜"
           }
         }
       }
@@ -76793,6 +78305,22 @@
         }
       }
     },
+    "显示选项": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Display Options"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示选项"
+          }
+        }
+      }
+    },
     "显示部署访问令牌明文": {
       "localizations": {
         "en": {
@@ -76809,6 +78337,22 @@
         }
       }
     },
+    "晨雾": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Morning mist"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "晨雾"
+          }
+        }
+      }
+    },
     "普通信息使用列表行和分隔线；只突出异常、选中项和主要动作。": {
       "localizations": {
         "en": {
@@ -76821,22 +78365,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "普通信息使用列表行和分隔线；只突出异常、选中项和主要动作。"
-          }
-        }
-      }
-    },
-    "普通内容建议": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Routine Content Suggestions"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "普通内容建议"
           }
         }
       }
@@ -76985,22 +78513,6 @@
         }
       }
     },
-    "暂不配置站点": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Skip Site Setup"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "暂不配置站点"
-          }
-        }
-      }
-    },
     "暂停": {
       "localizations": {
         "en": {
@@ -77097,6 +78609,22 @@
         }
       }
     },
+    "暂无": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "None yet"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无"
+          }
+        }
+      }
+    },
     "暂无任务": {
       "localizations": {
         "en": {
@@ -77141,6 +78669,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "暂无内容"
+          }
+        }
+      }
+    },
+    "暂无可展示的文章": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No articles to show"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无可展示的文章"
           }
         }
       }
@@ -77513,6 +79057,22 @@
         }
       }
     },
+    "更多 AI 设置…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "More AI Settings…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更多 AI 设置…"
+          }
+        }
+      }
+    },
     "更多…": {
       "localizations": {
         "en": {
@@ -77541,6 +79101,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "更多信息与工具"
+          }
+        }
+      }
+    },
+    "更多写作工具": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "More Writing Tools"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更多写作工具"
           }
         }
       }
@@ -77609,22 +79185,6 @@
         }
       }
     },
-    "更多操作：专注模式、编辑器设置、历史版本、导出、打印、分享与快捷键说明": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "More actions: Focus mode, editor settings, version history, export, print, sharing, and keyboard shortcuts"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "更多操作：专注模式、编辑器设置、历史版本、导出、打印、分享与快捷键说明"
-          }
-        }
-      }
-    },
     "更多章节操作": {
       "localizations": {
         "en": {
@@ -77653,6 +79213,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "更多筛选"
+          }
+        }
+      }
+    },
+    "更多编辑器偏好…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "More Editor Preferences…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更多编辑器偏好…"
           }
         }
       }
@@ -77897,6 +79473,22 @@
         }
       }
     },
+    "更新同名筛选": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update existing filter"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新同名筛选"
+          }
+        }
+      }
+    },
     "更新文章": {
       "localizations": {
         "en": {
@@ -77925,6 +79517,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "更新规则"
+          }
+        }
+      }
+    },
+    "更新预设": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update preset"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新预设"
           }
         }
       }
@@ -78217,6 +79825,22 @@
         }
       }
     },
+    "最多保存 16 项，请先移除一项。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can save up to 16 items. Remove one to make room."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最多保存 16 项，请先移除一项。"
+          }
+        }
+      }
+    },
     "最多保留 30 个去重版本；连续编辑每 5 分钟最多记录一次。": {
       "localizations": {
         "en": {
@@ -78287,6 +79911,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "最多收录文章数：%lld 篇（当前匹配 %lld 篇）"
+          }
+        }
+      }
+    },
+    "最多收藏 24 条命令，请先取消一条收藏。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can favorite up to 24 commands. Remove a favorite to make room."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最多收藏 24 条命令，请先取消一条收藏。"
           }
         }
       }
@@ -78959,6 +80599,22 @@
         }
       }
     },
+    "最近搜索": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recent searches"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近搜索"
+          }
+        }
+      }
+    },
     "最近文章": {
       "localizations": {
         "en": {
@@ -79099,6 +80755,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "最近结果"
+          }
+        }
+      }
+    },
+    "最近编辑": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recently edited"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近编辑"
           }
         }
       }
@@ -80131,6 +81803,22 @@
         }
       }
     },
+    "未在常用位置找到 Tailscale。可安装并登录，或使用已有的 HTTPS 代理。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailscale was not found in the usual locations. Install it and sign in, or use an existing HTTPS proxy."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未在常用位置找到 Tailscale。可安装并登录，或使用已有的 HTTPS 代理。"
+          }
+        }
+      }
+    },
     "未在所选文件夹中发现 Git 仓库；可以先确认规则，但发布前需要初始化 Git。": {
       "localizations": {
         "en": {
@@ -80223,6 +81911,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "未建立本地语义索引"
+          }
+        }
+      }
+    },
+    "未执行": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not run"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未执行"
           }
         }
       }
@@ -80639,6 +82343,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "未绑定站点"
+          }
+        }
+      }
+    },
+    "未能保存写作偏好，请检查工作区状态。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t save writing preferences. Check the workspace status."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能保存写作偏好，请检查工作区状态。"
           }
         }
       }
@@ -82549,6 +84269,22 @@
         }
       }
     },
+    "本机模型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local Model"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本机模型"
+          }
+        }
+      }
+    },
     "本机正文净化预览": {
       "localizations": {
         "en": {
@@ -83745,6 +85481,22 @@
         }
       }
     },
+    "查看全部": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View all"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看全部"
+          }
+        }
+      }
+    },
     "查看全部 %lld 篇文章": {
       "localizations": {
         "en": {
@@ -84037,6 +85789,22 @@
         }
       }
     },
+    "查看发布结果": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View publish result"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看发布结果"
+          }
+        }
+      }
+    },
     "查看发布进度": {
       "localizations": {
         "en": {
@@ -84081,6 +85849,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "查看图片"
+          }
+        }
+      }
+    },
+    "查看备份与恢复": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View backup and recovery"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看备份与恢复"
+          }
+        }
+      }
+    },
+    "查看完整审阅": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show full review"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看完整审阅"
           }
         }
       }
@@ -84273,6 +86073,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "查看更新文章与恢复版本"
+          }
+        }
+      }
+    },
+    "查看最近编辑、待发布、待核对和长期未更新的文章": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "See recent articles, drafts ready to publish, items to review and older articles."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看最近编辑、待发布、待核对和长期未更新的文章"
           }
         }
       }
@@ -85473,6 +87289,22 @@
         }
       }
     },
+    "核对未保存草稿": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review unsaved drafts"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核对未保存草稿"
+          }
+        }
+      }
+    },
     "核对站点设置中的仓库目录、远端地址和仓库名称，确认它们指向同一项目。": {
       "localizations": {
         "en": {
@@ -85889,22 +87721,6 @@
         }
       }
     },
-    "检查图片引用、资源路径与发布包收录情况。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Check image references, asset paths, and whether files are included in the publishing package."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "检查图片引用、资源路径与发布包收录情况。"
-          }
-        }
-      }
-    },
     "检查失败的 Git hook 及其检查结果，修复后重新审阅文件和提交说明。": {
       "localizations": {
         "en": {
@@ -85985,6 +87801,22 @@
         }
       }
     },
+    "检查并连接": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check and Connect"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查并连接"
+          }
+        }
+      }
+    },
     "检查当前文章的元数据、正文和发布风险": {
       "localizations": {
         "en": {
@@ -86061,22 +87893,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "检查来源更新"
-          }
-        }
-      }
-    },
-    "检查站内链接目标或外部链接可达性。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Check internal link targets and external link reachability."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "检查站内链接目标或外部链接可达性。"
           }
         }
       }
@@ -86551,6 +88367,22 @@
         }
       }
     },
+    "模型 ID": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model ID"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型 ID"
+          }
+        }
+      }
+    },
     "模型与连接": {
       "localizations": {
         "en": {
@@ -86991,60 +88823,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在克隆仓库…"
-          }
-        }
-      }
-    },
-    "正在写入 %@ / %@ 篇": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Writing %@ of %@ articles"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在写入 %1$@ / %2$@ 篇"
-          }
-        }
-      }
-    },
-    "正在写入 %lld / %lld 篇": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Writing %lld of %#@article@"
-          },
-          "substitutions": {
-            "article": {
-              "argNum": 2,
-              "formatSpecifier": "lld",
-              "variations": {
-                "plural": {
-                  "one": {
-                    "stringUnit": {
-                      "state": "translated",
-                      "value": "%arg article"
-                    }
-                  },
-                  "other": {
-                    "stringUnit": {
-                      "state": "translated",
-                      "value": "%arg articles"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在写入 %lld / %lld 篇"
           }
         }
       }
@@ -88539,6 +90317,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在查找关联文章…"
+          }
+        }
+      }
+    },
+    "正在查找本机模型…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Looking for local models…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在查找本机模型…"
           }
         }
       }
@@ -90103,22 +91897,6 @@
         }
       }
     },
-    "正文内容需要检查": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Body content needs review"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正文内容需要检查"
-          }
-        }
-      }
-    },
     "正文冲突 · 基线第 %d–%d 行": {
       "localizations": {
         "en": {
@@ -91337,6 +93115,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "此页面的操作已集中在主内容区。"
+          }
+        }
+      }
+    },
+    "此预设已更改，请重新选择或另存为新名称。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This preset changed. Select it again or save it under a new name."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此预设已更改，请重新选择或另存为新名称。"
           }
         }
       }
@@ -92641,6 +94435,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "没有找到可替换的正文内容。"
+          }
+        }
+      }
+    },
+    "没有找到可用模型。请启动本机服务并加载模型后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No models found. Start the local service, load a model, and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有找到可用模型。请启动本机服务并加载模型后重试。"
           }
         }
       }
@@ -94537,6 +96347,22 @@
         }
       }
     },
+    "清除后无法恢复。已保存的对话及其用量记录会保留。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This action cannot be undone. Saved conversations and their usage records will be kept."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除后无法恢复。已保存的对话及其用量记录会保留。"
+          }
+        }
+      }
+    },
     "清除后需要重新填写令牌才能从外部服务拉取订阅与状态。": {
       "localizations": {
         "en": {
@@ -94725,6 +96551,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "清除草稿搜索"
+          }
+        }
+      }
+    },
+    "清除记录": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear history"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除记录"
           }
         }
       }
@@ -95437,6 +97279,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "版本兼容性提示"
+          }
+        }
+      }
+    },
+    "版本冲突，保留现有内容": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revision conflict. Current changes kept."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "版本冲突，保留现有内容"
           }
         }
       }
@@ -96337,6 +98195,22 @@
         }
       }
     },
+    "用另一台设备扫码，或在浏览器中打开一次性链接。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scan with the other device or open the single-use link in its browser."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用另一台设备扫码，或在浏览器中打开一次性链接。"
+          }
+        }
+      }
+    },
     "用户": {
       "localizations": {
         "en": {
@@ -96941,22 +98815,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "相同"
-          }
-        }
-      }
-    },
-    "相同检查原因已合并，可逐篇处理。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Articles with the same check cause are grouped; address them one by one."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "相同检查原因已合并，可逐篇处理。"
           }
         }
       }
@@ -97969,22 +99827,6 @@
         }
       }
     },
-    "确认旧地址引用、aliases 或重定向策略。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Confirm old address references, aliases, or the redirect strategy."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "确认旧地址引用、aliases 或重定向策略。"
-          }
-        }
-      }
-    },
     "确认时会再次核对文件和远端分支；如有变化会停止，不会强制推送。": {
       "localizations": {
         "en": {
@@ -98013,6 +99855,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "确认时会重新验证工作区为空、远端仍是已审阅基线，且远端是本地 HEAD 的祖先。远端分叉时会停止，绝不强制推送。"
+          }
+        }
+      }
+    },
+    "确认更新": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirm update"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认更新"
           }
         }
       }
@@ -99161,6 +101019,22 @@
         }
       }
     },
+    "移除筛选 %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove filter %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除筛选 %@"
+          }
+        }
+      }
+    },
     "移除筛选条件 %@": {
       "localizations": {
         "en": {
@@ -99193,6 +101067,22 @@
         }
       }
     },
+    "移除这条搜索": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove This Search"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除这条搜索"
+          }
+        }
+      }
+    },
     "移除重复段落": {
       "localizations": {
         "en": {
@@ -99205,6 +101095,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "移除重复段落"
+          }
+        }
+      }
+    },
+    "移除预设 %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove preset %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除预设 %@"
           }
         }
       }
@@ -99833,22 +101739,6 @@
         }
       }
     },
-    "站点发布配置": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Site publishing configuration"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "站点发布配置"
-          }
-        }
-      }
-    },
     "站点名": {
       "localizations": {
         "en": {
@@ -100261,6 +102151,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "站点配置已变化，或文章准备已中断。请核对当前站点后重试。"
+          }
+        }
+      }
+    },
+    "站点配置已变化，请返回并重新选择博客文件夹。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The site configuration has changed. Go back and choose the blog folder again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "站点配置已变化，请返回并重新选择博客文件夹。"
           }
         }
       }
@@ -101097,6 +103003,22 @@
         }
       }
     },
+    "筛选名称": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filter name"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "筛选名称"
+          }
+        }
+      }
+    },
     "筛选回收站文章": {
       "localizations": {
         "en": {
@@ -101509,6 +103431,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "简洁"
+          }
+        }
+      }
+    },
+    "简洁写作": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Simple writing"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "简洁写作"
           }
         }
       }
@@ -101977,6 +103915,22 @@
         }
       }
     },
+    "粘贴 CSV/TSV 转表格": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste CSV/TSV as a Table"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "粘贴 CSV/TSV 转表格"
+          }
+        }
+      }
+    },
     "粘贴 URL 为链接": {
       "localizations": {
         "en": {
@@ -102021,6 +103975,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "粘贴截图"
+          }
+        }
+      }
+    },
+    "粘贴至少两行两列的 CSV/TSV 数据，自动生成表格。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste CSV/TSV data with at least 2 rows and 2 columns to make a table."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "粘贴至少两行两列的 CSV/TSV 数据，自动生成表格。"
           }
         }
       }
@@ -102537,22 +104507,6 @@
         }
       }
     },
-    "结构化数据需要检查": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Structured data needs review"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "结构化数据需要检查"
-          }
-        }
-      }
-    },
     "结构化读书笔记（按语义色彩分类）": {
       "localizations": {
         "en": {
@@ -103051,22 +105005,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "继续编辑副本"
-          }
-        }
-      }
-    },
-    "继续编辑：%@": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Resume Editing: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "继续编辑：%@"
           }
         }
       }
@@ -103903,22 +105841,6 @@
         }
       }
     },
-    "缺少可归类的检查原因。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No classifiable check cause is available."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "缺少可归类的检查原因。"
-          }
-        }
-      }
-    },
     "缺少可核对的发布原文或上线记录。可从版本历史比较本地修改。": {
       "localizations": {
         "en": {
@@ -104395,6 +106317,22 @@
         }
       }
     },
+    "聚焦后使用审阅快捷键，返回正文即可继续输入。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Focus this button to use review shortcuts. Return to the editor to continue typing."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚焦后使用审阅快捷键，返回正文即可继续输入。"
+          }
+        }
+      }
+    },
     "聚焦设置搜索": {
       "localizations": {
         "en": {
@@ -104727,6 +106665,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "自动备份"
+          }
+        }
+      }
+    },
+    "自动备份与笔记同步使用目标工作区的设置。首次使用请重新确认备份位置和 iCloud 开关。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic backups and note sync use the destination workspace’s settings. When using it for the first time, confirm the backup location and iCloud settings."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动备份与笔记同步使用目标工作区的设置。首次使用请重新确认备份位置和 iCloud 开关。"
           }
         }
       }
@@ -105147,6 +107101,22 @@
         }
       }
     },
+    "自动识别站点和文章目录，确认后再连接。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review the detected site and article folder before connecting."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动识别站点和文章目录，确认后再连接。"
+          }
+        }
+      }
+    },
     "自动选择缺少目标摘要或标签的文章": {
       "localizations": {
         "en": {
@@ -105303,6 +107273,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "自定义 RSS 翻译目标语言"
+          }
+        }
+      }
+    },
+    "自定义位置…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Another Location…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义位置…"
+          }
+        }
+      }
+    },
+    "自定义写作工具": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Customize writing tools"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义写作工具"
           }
         }
       }
@@ -105527,6 +107529,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "自适应"
+          }
+        }
+      }
+    },
+    "至少两行两列，按 ⌘V": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "At least 2 rows and 2 columns, then ⌘V"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "至少两行两列，按 ⌘V"
           }
         }
       }
@@ -106899,6 +108917,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "让光标居中并高亮当前段落"
+          }
+        }
+      }
+    },
+    "让手机或平板与 Mac 连接同一可信网络，然后扫码。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect your phone or tablet to the same trusted network as the Mac, then scan the code."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "让手机或平板与 Mac 连接同一可信网络，然后扫码。"
           }
         }
       }
@@ -108319,6 +110353,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "说明（可选）"
+          }
+        }
+      }
+    },
+    "请一次拖入一个本地博客文件夹。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drop one local blog folder at a time."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请一次拖入一个本地博客文件夹。"
           }
         }
       }
@@ -110495,6 +112545,22 @@
         }
       }
     },
+    "调整编辑器排版和写作辅助": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adjust editor typography and writing aids"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调整编辑器排版和写作辅助"
+          }
+        }
+      }
+    },
     "调整重复的发布路径": {
       "localizations": {
         "en": {
@@ -111423,6 +113489,22 @@
         }
       }
     },
+    "超过 90 天未更新": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not updated in 90 days"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "超过 90 天未更新"
+          }
+        }
+      }
+    },
     "超长文档阅读保护": {
       "localizations": {
         "en": {
@@ -111563,6 +113645,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "跨端交换文件预览"
+          }
+        }
+      }
+    },
+    "跨网络远程写作": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Write Remotely"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跨网络远程写作"
           }
         }
       }
@@ -112059,6 +114157,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "软件草稿和项目版本都会保留，不会写入项目文件。"
+          }
+        }
+      }
+    },
+    "输入 / 插入块": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Type / to insert a block"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入 / 插入块"
+          }
+        }
+      }
+    },
+    "输入 / 插入块，[[ 关联文章，@ 引用资料库，拖入或粘贴图片": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Type / to insert a block, [[ to link an article, or @ to cite the library. Drop or paste an image."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入 / 插入块，[[ 关联文章，@ 引用资料库，拖入或粘贴图片"
           }
         }
       }
@@ -113651,18 +115781,18 @@
         }
       }
     },
-    "这篇文章原是草稿，已为本次发布取消草稿标记；取消发布会恢复为草稿。": {
+    "这篇文章仍是草稿。确认发布后才会取消草稿标记。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This article was a draft; its draft flag was cleared for this publish. Cancelling restores it as a draft."
+            "value": "This article is still a draft. Its draft flag will be cleared when you confirm publication."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这篇文章原是草稿，已为本次发布取消草稿标记；取消发布会恢复为草稿。"
+            "value": "这篇文章仍是草稿。确认发布后才会取消草稿标记。"
           }
         }
       }
@@ -113935,6 +116065,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "远程版本 (Theirs)"
+          }
+        }
+      }
+    },
+    "远程连接仅限本次会话。可将工作台添加到主屏幕，下次打开时如有提示请重新扫码。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote access lasts for this session. You can add the workspace to your Home Screen. Scan a new code if prompted next time."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程连接仅限本次会话。可将工作台添加到主屏幕，下次打开时如有提示请重新扫码。"
           }
         }
       }
@@ -114267,6 +116413,22 @@
         }
       }
     },
+    "连接、凭据或授权状态已变化，请重新确认。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The connection, credentials, or permissions have changed. Review them and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接、凭据或授权状态已变化，请重新确认。"
+          }
+        }
+      }
+    },
     "连接代码仓库和部署平台。": {
       "localizations": {
         "en": {
@@ -114347,18 +116509,50 @@
         }
       }
     },
-    "连接已有仓库": {
+    "连接场景": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Connect Existing Repository"
+            "value": "Connection Type"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "连接已有仓库"
+            "value": "连接场景"
+          }
+        }
+      }
+    },
+    "连接失败，请核对 API Key、模型 ID 和网络后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t connect. Check your API key, model ID, and network, then try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接失败，请核对 API Key、模型 ID 和网络后重试。"
+          }
+        }
+      }
+    },
+    "连接失败，请确认本机服务已启动并加载所选模型。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t connect. Make sure the local service is running with the selected model loaded."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接失败，请确认本机服务已启动并加载所选模型。"
           }
         }
       }
@@ -114375,6 +116569,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "连接必填"
+          }
+        }
+      }
+    },
+    "连接成功后，密钥存入系统钥匙串。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "After connecting, the key is saved in Keychain."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接成功后，密钥存入系统钥匙串。"
           }
         }
       }
@@ -114903,6 +117113,22 @@
         }
       }
     },
+    "选中文字后粘贴网址，自动生成链接。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select text and paste a URL to turn it into a link."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选中文字后粘贴网址，自动生成链接。"
+          }
+        }
+      }
+    },
     "选中的仓库图片": {
       "localizations": {
         "en": {
@@ -115383,22 +117609,6 @@
         }
       }
     },
-    "选择初始使用方式，后续可随时调整。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose how to get started; you can change this anytime."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "选择初始使用方式，后续可随时调整。"
-          }
-        }
-      }
-    },
     "选择包含站点配置和内容目录的仓库根目录。": {
       "localizations": {
         "en": {
@@ -115747,22 +117957,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "选择应用的主题模式。"
-          }
-        }
-      }
-    },
-    "选择开始方式": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose How to Start"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "选择开始方式"
           }
         }
       }
@@ -118359,22 +120553,6 @@
         }
       }
     },
-    "重新打开最近修改的文章": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reopen the most recently modified article"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "重新打开最近修改的文章"
-          }
-        }
-      }
-    },
     "重新扫描": {
       "localizations": {
         "en": {
@@ -118467,22 +120645,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "重新扫描文章图片和仓库图片"
-          }
-        }
-      }
-    },
-    "重新扫描本地仓库或导入已有 Markdown 文章": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Rescan the local repository or import existing Markdown articles"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "重新扫描本地仓库或导入已有 Markdown 文章"
           }
         }
       }
@@ -119411,22 +121573,6 @@
         }
       }
     },
-    "链接需要修复": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Links need repair"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "链接需要修复"
-          }
-        }
-      }
-    },
     "错误": {
       "localizations": {
         "en": {
@@ -119439,6 +121585,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "错误"
+          }
+        }
+      }
+    },
+    "键盘审阅": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keyboard Review"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "键盘审阅"
           }
         }
       }
@@ -119899,22 +122061,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "阻止发布 · %d"
-          }
-        }
-      }
-    },
-    "阻止发布的问题": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Publishing Blockers"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "阻止发布的问题"
           }
         }
       }
@@ -120603,6 +122749,22 @@
         }
       }
     },
+    "非私密": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not private"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非私密"
+          }
+        }
+      }
+    },
     "韩语": {
       "localizations": {
         "en": {
@@ -120823,6 +122985,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "项目保存失败"
+          }
+        }
+      }
+    },
+    "项目写入失败": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t write to project"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目写入失败"
           }
         }
       }
@@ -121547,6 +123725,22 @@
         }
       }
     },
+    "预设名称": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preset name"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预设名称"
+          }
+        }
+      }
+    },
     "风格": {
       "localizations": {
         "en": {
@@ -121575,22 +123769,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "风格改写"
-          }
-        }
-      }
-    },
-    "风险最高的 10 项": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Top 10 Risks"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "风险最高的 10 项"
           }
         }
       }
@@ -121943,22 +124121,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "高亮标签"
-          }
-        }
-      }
-    },
-    "高级": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Advanced"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "高级"
           }
         }
       }

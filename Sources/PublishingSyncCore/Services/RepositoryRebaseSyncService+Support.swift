@@ -3,11 +3,6 @@ import PublishingCoreSupport
 import PublishingGitCore
 
 extension RepositoryRebaseSyncService {
-  struct IndexEntry: Sendable {
-    let mode: String
-    let blobOID: String
-  }
-
   func limitedFetch(branch: String, root: URL) throws {
     _ = try output(
       [
@@ -38,7 +33,7 @@ extension RepositoryRebaseSyncService {
   }
 
   func isSHA(_ value: String) -> Bool {
-    [40, 64].contains(value.count) && value.allSatisfy { $0.isASCII && $0.isHexDigit }
+    RepositorySyncFileQueries.isObjectID(value)
   }
 
   func diagnostic(for result: GitCommandResult, arguments: [String]) -> String {

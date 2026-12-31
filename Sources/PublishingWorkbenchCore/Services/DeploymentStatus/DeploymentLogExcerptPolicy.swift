@@ -1,4 +1,5 @@
 import Foundation
+import PublishingCoreSupport
 
 enum DeploymentLogExcerptPolicy {
   static let maximumEntryCount = 32
@@ -42,7 +43,8 @@ enum DeploymentLogExcerptPolicy {
     column: Int? = nil,
     stepName: String? = nil
   ) -> DeploymentLogEntry? {
-    let trimmedMessage = message
+    let trimmedMessage =
+      message
       .replacingOccurrences(of: "\0", with: "")
       .trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmedMessage.isEmpty else {
@@ -64,21 +66,25 @@ enum DeploymentLogExcerptPolicy {
   static func inferredLocation(in message: String) -> (filePath: String, line: Int, column: Int?)? {
     // Covers common SSG/compiler diagnostics such as
     // `content/posts/article.md:42:7` without assuming a particular SSG.
-    guard let regex = try? NSRegularExpression(
-      pattern: #"(?:^|[\s(])((?:\.{0,2}/)?[A-Za-z0-9_./-]+\.[A-Za-z0-9_-]+):(\d+)(?::(\d+))?"#
-    ) else {
+    guard
+      let regex = try? NSRegularExpression(
+        pattern: #"(?:^|[\s(])((?:\.{0,2}/)?[A-Za-z0-9_./-]+\.[A-Za-z0-9_-]+):(\d+)(?::(\d+))?"#
+      )
+    else {
       return nil
     }
     let range = NSRange(message.startIndex..<message.endIndex, in: message)
     guard let match = regex.firstMatch(in: message, range: range), match.numberOfRanges >= 3,
-          let fileRange = Range(match.range(at: 1), in: message),
-          let lineRange = Range(match.range(at: 2), in: message),
-          let line = Int(message[lineRange]) else {
+      let fileRange = Range(match.range(at: 1), in: message),
+      let lineRange = Range(match.range(at: 2), in: message),
+      let line = Int(message[lineRange])
+    else {
       return nil
     }
     var column: Int?
     if match.numberOfRanges > 3,
-       let columnRange = Range(match.range(at: 3), in: message) {
+      let columnRange = Range(match.range(at: 3), in: message)
+    {
       column = Int(message[columnRange])
     }
     return (String(message[fileRange]), line, column)
@@ -94,7 +100,8 @@ enum DeploymentLogExcerptPolicy {
   }
 
   private static func redacted(_ value: String) -> String {
-    var result = value
+    var result = HTTPErrorResponseSanitizer.redactingCredentials(
+      in: String(decoding: value.utf8.prefix(16_384), as: UTF8.self))
     let patterns = [
       #"(?i)\bbearer\s+(?!token\b)[A-Za-z0-9._~+/=-]+"#,
       #"(?i)\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|vercel_[A-Za-z0-9_]+)\b"#,
@@ -118,7 +125,8 @@ enum DeploymentLogExcerptPolicy {
 enum VercelDeploymentLogParser {
   static func parse(data: Data) -> [DeploymentLogEntry] {
     if let object = try? JSONSerialization.jsonObject(with: data),
-       let events = eventObjects(from: object) {
+      let events = eventObjects(from: object)
+    {
       return DeploymentLogExcerptPolicy.boundedEntries(events.compactMap(parseEvent))
     }
 
@@ -127,7 +135,8 @@ enum VercelDeploymentLogParser {
     let lines = String(data: data, encoding: .utf8)?.split(whereSeparator: \.isNewline) ?? []
     let parsed = lines.compactMap { line -> DeploymentLogEntry? in
       guard let lineData = String(line).data(using: .utf8),
-            let object = try? JSONSerialization.jsonObject(with: lineData) else {
+        let object = try? JSONSerialization.jsonObject(with: lineData)
+      else {
         return nil
       }
       return (object as? [String: Any]).flatMap(parseEvent)
@@ -151,11 +160,13 @@ enum VercelDeploymentLogParser {
   }
 
   private static func parseEvent(_ event: [String: Any]) -> DeploymentLogEntry? {
-    let type = stringValue(in: event, keys: ["type", "level", "kind", "event"])
+    let type =
+      stringValue(in: event, keys: ["type", "level", "kind", "event"])
       .flatMap { $0.trimmedForPublishing.nilIfEmpty }
       ?? "stdout"
     let payload = event["payload"] ?? event["data"]
-    let message = stringValue(in: event, keys: ["text", "message", "output", "line", "reason"])
+    let message =
+      stringValue(in: event, keys: ["text", "message", "output", "line", "reason"])
       ?? stringValue(in: payload, keys: ["text", "message", "output", "line", "reason", "value"])
       ?? (payload as? String)
       ?? exitMessage(type: type, payload: payload, event: event)

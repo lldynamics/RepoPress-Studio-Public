@@ -242,29 +242,9 @@ extension KnowledgeStore {
     selectDocument(visibleDocuments.first?.id)
   }
 
-  func isIncludedInCurrentScope(_ document: KnowledgeDocument) -> Bool {
-    switch folderScope {
-    case .all:
-      true
-    case .unfiled:
-      document.folderID == nil
-    case .corpusRole(let role):
-      corpusRole(for: document) == role
-    case .folder(let folderID):
-      if let docFolderID = document.folderID {
-        KnowledgeFolder.descendantFolderIDs(of: folderID, in: folders).contains(docFolderID)
-      } else {
-        false
-      }
-    case .smartCollection(let rule):
-      smartCollectionService.matches(document, rule: rule)
-    case .savedCollection(let collection):
-      smartCollectionService.matches(
-        document,
-        rules: collection.rules,
-        matchMode: collection.matchMode
-      )
-    }
+  func currentScopeMatcher() -> (KnowledgeDocument) -> Bool {
+    let includes = folderScope.matcher(folders: folders, pinnedIDs: pinnedDocumentIDs)
+    return { [kindFilter] in includes($0) && kindFilter.matches($0.kind) }
   }
 
   public func context(

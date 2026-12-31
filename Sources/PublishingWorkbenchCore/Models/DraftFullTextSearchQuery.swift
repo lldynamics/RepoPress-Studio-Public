@@ -1,8 +1,17 @@
 import Foundation
 import PublishingDomainContracts
 
-extension DraftFullTextSearchField {
-  /// Shared by the article search parser and the palette's insertion menu.
+public enum DraftFullTextSearchField: String, CaseIterable, Hashable, Sendable {
+  case title
+  case summary
+  case body
+  case slug
+  case tags
+  case categories
+  case authors
+  case repositoryPath
+
+  /// Shared by the query parser, the article list and the command palette.
   public var queryPrefix: String {
     switch self {
     case .title: "title:"
@@ -89,6 +98,16 @@ public struct DraftFullTextSearchQuery: Equatable, Sendable {
   }
 
   public var hasCriteria: Bool { !required.isEmpty || !excluded.isEmpty }
+
+  /// The sidebar keeps its literal metadata search until a field is requested.
+  /// A prefix with no value is still a field query while the author is typing.
+  public var usesFieldSyntax: Bool {
+    !required.fields.isEmpty || !excluded.fields.isEmpty
+      || invalidFilters.contains { token in
+        let prefix = (token.hasPrefix("-") ? String(token.dropFirst()) : token).lowercased()
+        return DraftFullTextSearchField.allCases.contains { $0.queryPrefix == prefix }
+      }
+  }
 
   var textPhrase: String { textTerms.joined(separator: " ") }
 

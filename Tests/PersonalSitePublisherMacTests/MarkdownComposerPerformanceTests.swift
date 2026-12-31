@@ -10,6 +10,29 @@ import XCTest
 
 final class MarkdownComposerPerformanceTests: XCTestCase {
   @MainActor
+  func testWritingHomeBoundedGroupsMatchFullSortIncludingTiesAndLocalArticles() {
+    let cutoff = Date(timeIntervalSince1970: 500)
+    let items = (0..<90).map { index in
+      WritingHomeView.Article(
+        id: UUID(), title: String(index), updated: cutoff.addingTimeInterval(Double(index % 7 - 3)),
+        isLocal: index.isMultiple(of: 3), isReady: index.isMultiple(of: 2),
+        needsReview: index.isMultiple(of: 4), due: nil)
+    }
+    let sorted = items.sorted {
+      $0.updated == $1.updated ? $0.id.uuidString < $1.id.uuidString : $0.updated > $1.updated
+    }
+    let summary = WritingHomeView.Summary(items, cutoff: cutoff)
+    func check(_ group: WritingHomeView.Group, _ expected: [WritingHomeView.Article]) {
+      XCTAssertEqual(group.count, expected.count)
+      XCTAssertEqual(group.rows.map(\.id), expected.prefix(5).map(\.id))
+    }
+    check(summary.recent, sorted)
+    check(summary.ready, sorted.filter { !$0.isLocal && $0.isReady })
+    check(summary.review, sorted.filter(\.needsReview))
+    check(summary.overdue, sorted.filter { !$0.isLocal && $0.updated < cutoff })
+  }
+
+  @MainActor
   func testBacklinkRequestsSeparatePrivacyAndDocumentRevisions() async throws {
     let profile = SiteProfile.defaultProfile
     let draft = ArticleDraft.empty(profile: profile)

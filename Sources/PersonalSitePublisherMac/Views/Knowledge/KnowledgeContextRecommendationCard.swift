@@ -202,11 +202,9 @@ struct KnowledgeContextRecommendationCard: View {
     snapshot: KnowledgeContextRecommendationPresentationSnapshot
   ) -> some View {
     VStack(alignment: .leading, spacing: 7) {
-      recommendationRow(
-        card.primaryResult,
-        hit: snapshot.hitsByResultID[card.primaryResult.id]!,
-        reason: card.reason
-      )
+      if let hit = snapshot.hitsByResultID[card.primaryResult.id] {
+        recommendationRow(card.primaryResult, hit: hit, reason: card.reason)
+      }
 
       if !card.additionalResults.isEmpty {
         DisclosureGroup(
@@ -224,11 +222,9 @@ struct KnowledgeContextRecommendationCard: View {
         ) {
           VStack(alignment: .leading, spacing: 7) {
             ForEach(card.additionalResults) { result in
-              recommendationRow(
-                result,
-                hit: snapshot.hitsByResultID[result.id]!,
-                reason: nil
-              )
+              if let hit = snapshot.hitsByResultID[result.id] {
+                recommendationRow(result, hit: hit, reason: nil)
+              }
             }
           }
           .padding(.top, WorkbenchSpacing.tight)

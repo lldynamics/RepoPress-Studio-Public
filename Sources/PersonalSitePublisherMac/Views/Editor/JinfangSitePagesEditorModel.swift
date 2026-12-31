@@ -33,6 +33,7 @@ final class JinfangSitePagesEditorModel: ObservableObject {
   @Published private(set) var notice: String?
   private let service: JinfangSitePageService
   private var watcher: LocalSitePreviewFileWatcher?
+  private var watcherSession: UUID?
 
   init(
     repositoryRoot: URL,
@@ -65,20 +66,28 @@ final class JinfangSitePagesEditorModel: ObservableObject {
       saveAllIfPossible: { [weak self] in self?.saveAll() ?? true }
     )
     guard watcher == nil else { return }
+    let session = UUID()
+    let reconcile: @Sendable () -> Void = { [weak self] in
+      Task { @MainActor [weak self] in
+        guard let self, self.watcherSession == session else { return }
+        self.refresh()
+      }
+    }
     let watcher = LocalSitePreviewFileWatcher(
       rootPath: repositoryRoot.appendingPathComponent(
         configuration.contentRoot, isDirectory: true
-      ).path
-    ) { [weak self] in
-      Task { @MainActor [weak self] in self?.refresh() }
-    }
+      ).path,
+      onChange: reconcile
+    )
+    watcherSession = session
     self.watcher = watcher
-    watcher.start()
+    watcher.start(onReady: reconcile)
     refresh()
   }
 
   func stop() {
     WorkspaceTerminationCoordinator.shared.unregisterSecondaryEditor(id: terminationRegistrationID)
+    watcherSession = nil
     watcher?.stop()
     watcher = nil
   }

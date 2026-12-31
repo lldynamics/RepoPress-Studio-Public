@@ -3,6 +3,59 @@ import XCTest
 @testable import PublishingWorkbenchCore
 
 final class AssetReferenceRepairServiceTests: XCTestCase {
+  @MainActor
+  func testReviewedRepairRequiresRecoveryAndKeepsTheOriginalOnDiskUntilAccepted() throws {
+    let root = try temporaryDirectory()
+    for path in [".git", "static/images"] {
+      try FileManager.default.createDirectory(
+        at: root.appendingPathComponent(path), withIntermediateDirectories: true)
+    }
+    try Data([1]).write(to: root.appendingPathComponent("static/images/new.png"))
+    var profile = SiteProfile.defaultProfile
+    profile.localRepositoryRootPath = root.path
+    profile.markdownPathPattern = "content/{slug}.md"
+    var draft = ArticleDraft(
+      siteProfileID: profile.id, title: "Post", slug: "post",
+      bodyMarkdown: "![one](/images/missing.png)")
+    let written = try SiteDraftFileStore().write(draft: draft, profile: profile)
+    let file = root.appendingPathComponent(written.repositoryPath)
+    let source = try String(contentsOf: file, encoding: .utf8)
+    draft.recordProjectFile(
+      profile: profile, repositoryPath: written.repositoryPath,
+      renderedContentDigest: ArticleDraft.repositoryDocumentDigest(source))
+    let report = try AssetResourceManagerService().scan(
+      repositoryRootURL: root, assetRoot: "static", profileID: profile.id)
+    let snapshot = WorkbenchSnapshot(
+      profiles: [profile], activeProfileID: profile.id, drafts: [draft], releaseRecords: [])
+    let persistence = try TestWorkbenchFactory.persistence(prefix: "RepairRecovery")
+    let store = WorkbenchStore(
+      persistence: persistence, initialSnapshotSource: .preloaded(.init(snapshot: snapshot)),
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
+    let preview = try AssetReferenceRepairService().makePreview(
+      reference: XCTUnwrap(report.brokenReferences.first),
+      replacement: XCTUnwrap(report.assets.first), report: report, drafts: store.drafts)
+    let later = (0..<DraftLifecycleService.maximumVersionsPerDraft).map { index in
+      var previous = draft
+      previous.bodyMarkdown = "Old \(index)"
+      return DraftVersionSnapshot(draft: previous, capturedAt: .distantFuture, reason: .manual)
+    }
+    store.publishingStore.draftVersions = later
+    XCTAssertThrowsError(try store.applyAssetReferenceRepairs([preview], report: report)) {
+      XCTAssertEqual($0 as? AssetReferenceRepairError, .recoveryUnavailable)
+    }
+    XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), source)
+    XCTAssertEqual(store.draftVersions.map(\.id), later.map(\.id))
+    store.publishingStore.draftVersions = []
+    let applied = try store.applyAssetReferenceRepairs([preview], report: report)
+    XCTAssertTrue(applied.persistenceSucceeded)
+    XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("/images/new.png"))
+    let saved = try XCTUnwrap(persistence.load())
+    XCTAssertEqual(saved.draftVersions.first?.draft.bodyMarkdown, draft.bodyMarkdown)
+    XCTAssertEqual(saved.drafts.first?.bodyMarkdown, "![one](/images/new.png)")
+  }
+
   func testRepairsSpecialFilenamesInMarkdownAndHTMLAndRescansAsReferenced() throws {
     let contexts = [
       ("![image](", "/images/missing.png", ")"),

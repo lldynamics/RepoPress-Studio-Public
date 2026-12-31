@@ -8,7 +8,7 @@ import PublishingSyncCore
 @MainActor
 public final class RepositoryStore: ObservableObject {
   let repositoryService: LocalRepositoryService
-  private let repositoryTokenStore: KeychainTokenStore
+  let repositoryTokenStore: KeychainTokenStore
   @Published var remotePublicationEvidence: RepositoryRemotePublicationEvidence?
   let remoteRepositoryPublishService: RemoteRepositoryPublishService
   private let repositorySyncCommandBuilder: RepositorySyncCommandBuilder
@@ -240,6 +240,7 @@ public final class RepositoryStore: ObservableObject {
     let profile = store.activeProfile
     let profileID = profile.id
     let autoSyncScope = RepositoryAutoSyncTaskScope.foreground(profileID)
+    let verifyRemote = autoSyncRunID == nil || repositoryAutoSyncSettings.fetchBeforeScan
     if let autoSyncRunID {
       guard repositoryAutoSyncTasks.isCurrent(autoSyncRunID, for: autoSyncScope) else { return nil }
     } else {
@@ -306,7 +307,9 @@ public final class RepositoryStore: ObservableObject {
         if let hook = repositoryScanBeforeReconcileTestHook { await hook() }
       #endif
       guard isCurrent() else { return nil }
-      await reconcileExternalPublications(store: store, profile: profile)
+      if verifyRemote {
+        await reconcileExternalPublications(store: store, profile: profile)
+      }
       guard isCurrent() else { return nil }
       return RepositoryScanCompletion(id: runID, target: target, report: snapshot.report)
     }

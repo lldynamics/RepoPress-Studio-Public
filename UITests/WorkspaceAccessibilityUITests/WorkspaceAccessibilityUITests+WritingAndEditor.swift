@@ -44,7 +44,8 @@ extension WorkspaceAccessibilityUITests {
 
     let previousSource = try XCTUnwrap(editor.value as? String)
     let inserted = "\n" + String(repeating: "alpha ", count: 1_000)
-    let viewport = window.scrollViews.containing(.textView, identifier: editor.identifier).firstMatch
+    let viewport = window.scrollViews.containing(.textView, identifier: editor.identifier)
+      .firstMatch
     XCTAssertTrue(viewport.waitForExistence(timeout: 5))
     try focusEditorForPaste(editor, viewport: viewport, window: window)
     application.typeKey(.downArrow, modifierFlags: [.command])
@@ -105,20 +106,29 @@ extension WorkspaceAccessibilityUITests {
     XCTAssertGreaterThanOrEqual(window.frame.width, 960)
     XCTAssertLessThan(window.frame.width, 1180, "Expected compact Inspector band: \(window.frame)")
 
-    // Compact workspaces start rail-only. Reveal the context sidebar explicitly
-    // before checking destinations that live in that on-demand column.
+    // At 1080pt the context sidebar normally fits. The sync fixture replaces
+    // it with the publish inspector on the next run loop, after the toolbar
+    // can already be queried. Toggle only from that settled starting state.
+    let checks = window.descendants(matching: .any)
+      .matching(identifier: "workspace-publish-inspector").firstMatch
+    let sidebar = window.descendants(matching: .any)
+      .matching(identifier: "workspace-sidebar").firstMatch
     let sidebarToggle = window.descendants(matching: .any)
       .matching(identifier: "workspace-sidebar-toggle")
       .firstMatch
-    XCTAssertTrue(sidebarToggle.waitForExistence(timeout: 10))
-    XCTAssertTrue(sidebarToggle.isEnabled)
+    guard bringWorkbenchForward() else { return }
+    let ready = waitForUIState(timeout: 10) {
+      checks.exists && !sidebar.exists && sidebarToggle.exists && sidebarToggle.isEnabled
+        && sidebarToggle.isHittable
+    }
+    guard ready else {
+      XCTFail("Expected the compact publish inspector to yield to the sidebar toggle.")
+      return
+    }
     sidebarToggle.click()
     XCTAssertTrue(
-      window.descendants(matching: .any)
-        .matching(identifier: "workspace-sidebar")
-        .firstMatch
-        .waitForExistence(timeout: 10)
-    )
+      waitForUIState(timeout: 10) { sidebar.exists && !checks.exists },
+      "The sidebar must replace the compact publish inspector.")
 
     let routes = [
       (
@@ -293,6 +303,37 @@ extension WorkspaceAccessibilityUITests {
       application.windows.firstMatch.debugDescription)
     application.buttons["完成"].firstMatch.click()
     XCTAssertTrue(openRehearsal.waitForExistence(timeout: 5))
+  }
+
+  func testWritingShortcutsMatchBrowserCommands() throws {
+    launchApplication(surface: "writing")
+    let editor = element(identifier: "markdown-document-editor")
+    XCTAssertTrue(editor.waitForExistence(timeout: 10))
+    editor.click()
+    application.typeKey(.downArrow, modifierFlags: [.command])
+    application.typeKey(.return, modifierFlags: [])
+    application.typeKey("k", modifierFlags: [.command])
+    let linked = try XCTUnwrap(editor.value as? String)
+    XCTAssertTrue(linked.hasSuffix("\n[](https://)"))
+    application.typeKey("/", modifierFlags: [.command])
+    XCTAssertTrue((editor.value as? String)?.hasSuffix("\n<!-- [](https://) -->") == true)
+    application.typeKey("/", modifierFlags: [.command])
+    XCTAssertEqual(editor.value as? String, linked)
+
+    application.typeKey("k", modifierFlags: [.command, .shift])
+    let palette = element(identifier: "workspace-command-palette")
+    XCTAssertTrue(palette.waitForExistence(timeout: 5))
+    application.typeKey(.escape, modifierFlags: [])
+    assertDisappears(palette)
+    application.typeKey("/", modifierFlags: [.command, .option])
+    let search = element(identifier: "markdown-shortcut-search")
+    XCTAssertTrue(search.waitForExistence(timeout: 5))
+    search.click()
+    pasteLiteral("键盘审阅")
+    XCTAssertTrue(application.staticTexts["⌘↩"].waitForExistence(timeout: 5))
+    application.typeKey(.escape, modifierFlags: [])
+    assertDisappears(search)
+    XCTAssertEqual(editor.value as? String, linked)
   }
 
   func testMarkdownSlashCommandMenuSupportsKeyboardAndAccessibleCommands() throws {
@@ -527,6 +568,7 @@ extension WorkspaceAccessibilityUITests {
       "markdown-editor-toolbar",
       "markdown-formatting-toolbar",
       "markdown-editor-floating-toolbar",
+      "markdown-editor-settings",
       "markdown-article-title",
       "markdown-article-status",
       "markdown-editor-status-bar",
@@ -948,7 +990,7 @@ extension WorkspaceAccessibilityUITests {
     add(screenshot)
   }
 
-  func testWritingCreateButtonPreservesLocalAndSiteScopes() {
+  func testWritingCreateButtonPreservesLocalAndSiteScopes() throws {
     launchApplication(surface: "writing", screenshotContentSize: CGSize(width: 1440, height: 900))
     let picker = element(identifier: "writing-content-scope")
     XCTAssertTrue(picker.waitForExistence(timeout: 10))
@@ -963,13 +1005,129 @@ extension WorkspaceAccessibilityUITests {
       XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
       create.click()
       let title = element(identifier: "markdown-article-title")
+      let expectedTitle = scope == "仅本地草稿" ? "未命名草稿" : "未命名文章"
       let created = XCTNSPredicateExpectation(
-        predicate: NSPredicate(
-          format: "value == %@", scope == "仅本地草稿" ? "未命名草稿" : "未命名文章"), object: title)
+        predicate: NSPredicate(format: "value == %@", expectedTitle), object: title)
       XCTAssertEqual(XCTWaiter.wait(for: [created], timeout: 10), .completed)
       XCTAssertEqual(create.label, label)
       XCTAssertEqual(picker.value as? String, scope)
+      // The text view exposes the complete source, including the folded Front Matter.
+      let editor = element(identifier: "markdown-document-editor")
+      let loaded = XCTNSPredicateExpectation(
+        predicate: NSPredicate(format: "value CONTAINS %@", expectedTitle), object: editor)
+      XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 5), .completed)
+      let source = try XCTUnwrap(editor.value as? String)
+      let fence = String(source.prefix(while: { !$0.isNewline }))
+      XCTAssertTrue(["---", "+++"].contains(fence))
+      let closing = try XCTUnwrap(source.range(of: "\n\(fence)\n\n"))
+      XCTAssertTrue(source[..<closing.lowerBound].contains(expectedTitle))
+      XCTAssertEqual(String(source[closing.upperBound...]), "")
+      let capture = XCTAttachment(screenshot: application.windows.firstMatch.screenshot())
+      capture.name = "Empty editor hint – \(scope)"
+      capture.lifetime = .keepAlways
+      add(capture)
     }
+  }
+
+  func testWritingSearchChipsKeepTheCaretAndHideOnBlur() throws {
+    launchApplication(surface: "writing", screenshotContentSize: CGSize(width: 1440, height: 900))
+    let editor = element(identifier: "markdown-document-editor")
+    XCTAssertTrue(editor.waitForExistence(timeout: 10))
+    editor.click()
+    let search = element(identifier: "writing-draft-search")
+    let category = element(identifier: "writing-search-category")
+    XCTAssertFalse(category.exists)
+    search.click()
+    for token in ["category", "tag", "exclude", "body"] {
+      assertUniqueIdentifier("writing-search-" + token)
+    }
+    let capture = XCTAttachment(screenshot: application.windows.firstMatch.screenshot())
+    capture.name = "Article list search shortcuts"
+    capture.lifetime = .keepAlways
+    add(capture)
+    category.click()
+    pasteLiteral("notes")
+    XCTAssertEqual(search.value as? String, "category:notes")
+    element(identifier: "writing-search-tag").click()
+    XCTAssertEqual(search.value as? String, "category:notes tag:")
+    element(identifier: "writing-search-exclude").click()
+    XCTAssertEqual(search.value as? String, "category:notes -tag:")
+    pasteLiteral("old")
+    XCTAssertEqual(search.value as? String, "category:notes -tag:old")
+    element(identifier: "writing-search-body").click()
+    XCTAssertEqual(search.value as? String, "category:notes -tag:old body:")
+    pasteLiteral("\"two words\"")
+    XCTAssertEqual(search.value as? String, "category:notes -tag:old body:\"two words\"")
+    application.typeKey("a", modifierFlags: [.command])
+    application.typeKey(.delete, modifierFlags: [])
+    editor.click()
+    assertDisappears(category)
+  }
+
+  func testWritingHomeExpandsRecentArticlesAndReturnsToTheEditor() {
+    launchApplication(surface: "writing", screenshotContentSize: CGSize(width: 1440, height: 900))
+    let editor = element(identifier: "markdown-document-editor")
+    XCTAssertTrue(editor.waitForExistence(timeout: 10))
+    let home = element(identifier: "writing-open-home")
+    XCTAssertTrue(home.waitForExistence(timeout: 5))
+    home.click()
+    let all = element(identifier: "writing-home-show-all-recent")
+    XCTAssertTrue(all.waitForExistence(timeout: 5))
+    all.click()
+    let list = element(identifier: "writing-home-all-recent")
+    XCTAssertTrue(list.waitForExistence(timeout: 5))
+    application.typeKey(.escape, modifierFlags: [])
+    assertDisappears(list)
+    element(identifier: "writing-home-resume").click()
+    XCTAssertTrue(editor.waitForExistence(timeout: 5))
+  }
+
+  func testFirstRunOffersAllWritingExperiences() {
+    launchFirstRunApplication()
+    openFirstRunSetupWizard()
+    for mode in ["simple", "blog", "professional"] {
+      XCTAssertTrue(
+        element(identifier: "first-run-experience-" + mode).waitForExistence(timeout: 5))
+    }
+  }
+
+  func testWritingLayoutAndInformationKeepSecondaryActionsInContext() throws {
+    launchApplication(surface: "writing", screenshotContentSize: CGSize(width: 1440, height: 900))
+    XCTAssertTrue(element(identifier: "markdown-document-editor").waitForExistence(timeout: 10))
+    let layout = element(identifier: "writing-layout-menu")
+    XCTAssertTrue(layout.waitForExistence(timeout: 5))
+    layout.click()
+    for title in ["写作方式", "标准三栏", "写作与列表", "校对与信息", "发布与检查", "启动布局", "显示选项"] {
+      XCTAssertTrue(application.menuItems[title].firstMatch.waitForExistence(timeout: 3), title)
+    }
+    XCTAssertFalse(application.menuItems["本站图片导入"].firstMatch.exists)
+    application.typeKey(.escape, modifierFlags: [])
+    let tabs = element(identifier: "workspace-inspector-tabs")
+    if !tabs.exists { element(identifier: "workspace-inspector-toggle").click() }
+    XCTAssertTrue(tabs.waitForExistence(timeout: 5))
+    selectInspectorTab("信息", in: tabs)
+    let inspector = element(identifier: "article-inspector")
+    let resources = element(identifier: "article-metadata-writing-resources")
+    let disclosure = resources.disclosureTriangles["写作与关联"].firstMatch
+    XCTAssertTrue(disclosure.waitForExistence(timeout: 5))
+    let series = inspector.textFields["系列名称"]
+    XCTAssertFalse(series.exists)
+    clickScrollableControl(disclosure, in: inspector, disclosureLeadingInset: 26)
+    XCTAssertTrue(series.waitForExistence(timeout: 5))
+    XCTAssertFalse(inspector.textFields["文章固定链接"].exists)
+    clickScrollableControl(disclosure, in: inspector, disclosureLeadingInset: 26)
+    assertDisappears(series)
+    let imagesToggle = inspector.disclosureTriangles.matching(
+      identifier: "article-inspector-group-images"
+    ).firstMatch
+    XCTAssertTrue(imagesToggle.waitForExistence(timeout: 5))
+    XCTAssertTrue(imagesToggle.label.hasPrefix("封面与图片"))
+    clickScrollableControl(imagesToggle, in: inspector, disclosureLeadingInset: 26)
+    let preset = element(identifier: "article-images-import-preset")
+    XCTAssertTrue(preset.waitForExistence(timeout: 5))
+    clickScrollableControl(preset, in: inspector)
+    XCTAssertTrue(application.menuItems["生成唯一文件名"].firstMatch.waitForExistence(timeout: 5))
+    application.typeKey(.escape, modifierFlags: [])
   }
 
   func testWritingArticleStateCanSwitchBetweenDraftAndReady() throws {
@@ -1135,13 +1293,12 @@ extension WorkspaceAccessibilityUITests {
     let publishDates = inspector.datePickers.matching(
       NSPredicate(format: "label CONTAINS %@", "文章发布时间")
     )
-    XCTAssertEqual(publishDates.count, 1, "The article publication date must have one date picker.")
+    XCTAssertEqual(publishDates.count, 0, "Publication settings start collapsed.")
     let commonMetadata = [
       element(identifier: "article-state-picker"),
       inspector.textFields["分类"],
       inspector.textFields["标签"],
       inspector.textFields["文章摘要"],
-      publishDates.firstMatch,
     ]
     for field in commonMetadata {
       XCTAssertTrue(field.waitForExistence(timeout: 5))
@@ -1150,7 +1307,7 @@ extension WorkspaceAccessibilityUITests {
     for (previous, next) in zip(commonMetadata, commonMetadata.dropFirst()) {
       XCTAssertLessThan(
         previous.frame.minY, next.frame.minY,
-        "Common metadata must appear in state, categories, tags, summary, date order."
+        "Common metadata must appear in state, categories, tags, summary order."
       )
     }
     let advanced = element(identifier: "article-metadata-advanced")
@@ -1158,11 +1315,14 @@ extension WorkspaceAccessibilityUITests {
     let slug = inspector.textFields["文章固定链接"]
     XCTAssertFalse(slug.exists, "Slug must remain inside the initially collapsed Advanced group.")
     XCTAssertFalse(element(identifier: "article-publish-reminder").exists)
-    let advancedLabel = advanced.disclosureTriangles["高级"].firstMatch
+    let advancedLabel = advanced.disclosureTriangles["发布与高级设置"].firstMatch
     XCTAssertTrue(advancedLabel.waitForExistence(timeout: 5))
     let inspectorScroll = inspector
     clickScrollableControl(advancedLabel, in: inspectorScroll, disclosureLeadingInset: 26)
     XCTAssertTrue(slug.waitForExistence(timeout: 5))
+    XCTAssertEqual(publishDates.count, 1, "The article publication date must have one date picker.")
+    XCTAssertFalse(publishDates.firstMatch.frame.isEmpty)
+    XCTAssertLessThan(inspector.textFields["文章摘要"].frame.minY, publishDates.firstMatch.frame.minY)
     XCTAssertTrue(element(identifier: "article-publish-reminder").waitForExistence(timeout: 5))
     XCTAssertTrue(slug.isEnabled)
     let editedSlug = "writing-ui-folded-slug"
@@ -1185,6 +1345,7 @@ extension WorkspaceAccessibilityUITests {
     // the focused field must commit its pending edit before it disappears.
     clickScrollableControl(advancedLabel, in: inspectorScroll, disclosureLeadingInset: 26)
     assertDisappears(slug)
+    XCTAssertEqual(publishDates.count, 0)
     assertDisappears(element(identifier: "article-publish-reminder"))
     clickScrollableControl(advancedLabel, in: inspectorScroll, disclosureLeadingInset: 26)
     XCTAssertTrue(slug.waitForExistence(timeout: 5))
@@ -1405,15 +1566,28 @@ extension WorkspaceAccessibilityUITests {
 
   func testEditorAppearanceButtonOpensTheEditorSettingsPage() throws {
     launchApplication(surface: "writing")
-    let moreActions = element(identifier: "markdown-editor-more-actions-menu")
-    XCTAssertTrue(moreActions.waitForExistence(timeout: 10))
-    moreActions.click()
     let appearanceButton = element(identifier: "markdown-editor-settings")
-    XCTAssertTrue(appearanceButton.waitForExistence(timeout: 3))
-    let popup = application.menus.containing(.menuItem, identifier: "markdown-editor-settings")
-    activateOpenMenuItem(appearanceButton, in: popup.firstMatch)
+    XCTAssertTrue(appearanceButton.waitForExistence(timeout: 10))
+    XCTAssertTrue(appearanceButton.isHittable)
+    appearanceButton.click()
+    assertIdentifierExists("editor-comfort-popover")
+    for control in [
+      "font-style", "font-size", "line-spacing", "body-width", "warm-paper", "paragraph-focus",
+      "live-block-previews", "more",
+    ] {
+      assertIdentifierExists("editor-comfort-\(control)")
+    }
+    XCTAssertFalse(element(identifier: "editor-settings").exists)
+    let preview = element(identifier: "editor-comfort-live-block-previews")
+    let original = String(describing: try XCTUnwrap(preview.value))
+    preview.click()
+    XCTAssertNotEqual(String(describing: try XCTUnwrap(preview.value)), original)
+    preview.click()
+    XCTAssertEqual(String(describing: try XCTUnwrap(preview.value)), original)
+    element(identifier: "editor-comfort-more").click()
 
     assertIdentifierExists("editor-settings")
+    assertIdentifierDisappears("editor-comfort-popover")
     assertUniqueIdentifier("editor-font-size")
     XCTAssertFalse(element(identifier: "editor-typewriter-mode").exists)
     XCTAssertFalse(element(identifier: "editor-paragraph-spotlight").exists)
@@ -1572,6 +1746,12 @@ extension WorkspaceAccessibilityUITests {
     if !inspector.exists { element(identifier: "workspace-inspector-toggle").click() }
     XCTAssertTrue(inspector.waitForExistence(timeout: 10))
     let joinProject = element(identifier: "metadata-add-draft-to-project")
+    if !joinProject.exists {
+      let advanced = element(identifier: "article-metadata-advanced")
+      let disclosure = advanced.disclosureTriangles["发布与高级设置"].firstMatch
+      XCTAssertTrue(disclosure.waitForExistence(timeout: 5))
+      clickScrollableControl(disclosure, in: inspector, disclosureLeadingInset: 26)
+    }
     XCTAssertTrue(joinProject.waitForExistence(timeout: 10))
     clickScrollableControl(joinProject, in: inspector)
     let saved = XCTNSPredicateExpectation(

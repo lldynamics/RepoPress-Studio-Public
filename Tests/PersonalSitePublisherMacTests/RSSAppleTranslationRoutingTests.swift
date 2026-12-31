@@ -6,6 +6,20 @@ import XCTest
 final class RSSAppleTranslationRoutingTests: XCTestCase {
   private let target = RSSArticleTranslationTarget.simplifiedChinese
 
+  func testTranslationResultsEvictLeastRecentlyRequestedArticle() {
+    var cache = RSSReaderRecentValues<String, Int>(capacity: 2)
+    cache.insert(1, for: "a")
+    cache.insert(2, for: "b")
+    XCTAssertTrue(cache.touch("a"))
+    cache.insert(3, for: "c")
+    XCTAssertNil(cache["b"])
+    XCTAssertEqual(cache["a"], 1)
+    cache.removeValue(forKey: "c")
+    cache.insert(4, for: "d")
+    XCTAssertEqual(cache["d"], 4)
+    XCTAssertFalse(cache.touch("c"))
+  }
+
   func testAIBackendAlwaysUsesAIIncludingCustomTarget() {
     let custom = RSSArticleTranslationTarget.custom(language: "Português (Brasil)")!
     let decision = RSSArticleTranslationRoutingPolicy.decision(

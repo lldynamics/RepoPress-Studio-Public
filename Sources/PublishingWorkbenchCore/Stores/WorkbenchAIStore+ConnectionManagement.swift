@@ -95,7 +95,7 @@ extension WorkbenchAIStore {
     }
     aiModelBudgetSnapshots.removeValue(forKey: connection.id)
     do {
-      try aiCredentialStore.saveToken(
+      let report = try aiCredentialStore.saveToken(
         token.trimmedForPublishing,
         forConnectionProfileID: connection.id,
         legacyProfile: settingsLegacyProfile(for: connection),
@@ -109,6 +109,9 @@ extension WorkbenchAIStore {
         credentialStorageModeName(
           aiCredentialStore.storageMode(forConnectionProfileID: connection.id))
       )
+      if report.hasWarnings {
+        aiActionMessage = CoreL10n.text("AI API Key 已保存，但旧站点凭据清理失败。")
+      }
       if store.activeAIConnectionProfile.id == connection.id {
         aiChatMessage = "AI API Key 已就绪，可以发送消息。"
       }

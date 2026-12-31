@@ -115,7 +115,8 @@ fail_at = int(os.environ.get("SWIFT_FAIL_AT", "0"))
 if fail_at and len(calls) == fail_at:
     raise SystemExit(int(os.environ.get("SWIFT_FAIL_CODE", "19")))
 
-if sys.argv[1] == "test" and "--skip-build" in sys.argv and "--enable-code-coverage" in sys.argv:
+instrumented = "--enable-code-coverage" in calls[0]
+if sys.argv[1] == "test" and "--skip-build" in sys.argv and instrumented:
     try:
         filter_value = sys.argv[sys.argv.index("--filter") + 1]
     except (ValueError, IndexError):
@@ -123,7 +124,7 @@ if sys.argv[1] == "test" and "--skip-build" in sys.argv and "--enable-code-cover
     matched = [spec for spec in inventory if re.search(filter_value, spec)]
     # Coverage builds and lists precede shard calls; keep shard controls
     # one-based and independent of the two setup calls.
-    shard_number = len(calls) - 2 if "--enable-code-coverage" in sys.argv else len(calls) - 1
+    shard_number = len(calls) - 2
     if os.environ.get("SWIFT_COVERAGE_FAIL_SHARD") == str(shard_number):
         raise SystemExit(int(os.environ.get("SWIFT_COVERAGE_FAIL_CODE", "23")))
     if os.environ.get("SWIFT_COVERAGE_BAD_COUNT") == str(shard_number):
@@ -135,16 +136,14 @@ if sys.argv[1] == "test" and "--skip-build" in sys.argv and "--enable-code-cover
         drift.parent.mkdir(parents=True, exist_ok=True)
         drift.write_text("public struct Fixture { let drifted = true }\n", encoding="utf-8")
     if os.environ.get("SWIFT_COVERAGE_NO_RAW") != str(shard_number):
-        binary = Path.cwd() / ".build" / configuration / "Fixture.xctest" / "Contents" / "MacOS" / "Fixture"
-        codecov = binary.parents[3] / "codecov"
-        codecov.mkdir(parents=True, exist_ok=True)
-        (codecov / f"shard-{shard_number}-attempt.profraw").write_text(
+        profile = os.environ["LLVM_PROFILE_FILE"].replace("%m", "Fixture").replace("%p", str(os.getpid()))
+        Path(profile).write_text(
             f"shard={shard_number};tests={len(matched)}\n", encoding="utf-8"
         )
 
 hang_at = int(os.environ.get("SWIFT_HANG_AT", "0"))
 hang_always = os.environ.get("SWIFT_HANG_ALWAYS", "0") == "1"
-hang_call = hang_at + 2 if "--enable-code-coverage" in sys.argv else hang_at
+hang_call = hang_at + 2 if instrumented else hang_at
 if hang_at and (len(calls) == hang_call or (hang_always and len(calls) >= hang_call)):
     child = subprocess.Popen(
         [os.environ["FAKE_XCTEST"], "60"],
@@ -219,6 +218,7 @@ matched = [spec for spec in inventory if re.search(filter_value, spec)]
 is_swift_testing = lambda spec: re.search(r"\([^\r\n]*\)$", spec) is not None
 xctest = sum(not is_swift_testing(spec) for spec in matched)
 swift_testing = sum(is_swift_testing(spec) for spec in matched)
+assert "--disable-swift-testing" not in sys.argv and "--disable-xctest" not in sys.argv
 print(f"Executed {xctest} tests, with 0 failures (0 unexpected)")
 print(f"✔ Test run with {swift_testing} tests in 1 suite passed")
 '''
@@ -984,9 +984,11 @@ def test_coverage_is_opt_in_and_merges_each_shard_profile(configuration: str = "
         assert all(
             call[0:2] == ["test", "--build-system"]
             and "--skip-build" in call
-            and "--enable-code-coverage" in call
+            and "--enable-code-coverage" not in call
             for call in calls[2:]
         )
+        profile = root.resolve() / ".build" / configuration / "codecov" / "%m-%p.profraw"
+        assert all(env.get("LLVM_PROFILE_FILE") == str(profile) for env in env_calls[2:])
         payload = read_result(root)
         coverage = payload["coverage"]
         assert payload["swiftTestConfiguration"] == configuration, payload

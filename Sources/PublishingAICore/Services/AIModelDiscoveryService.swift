@@ -418,8 +418,7 @@ public struct AIModelDiscoveryService: Sendable {
   }
 
   private func parsePage(from data: Data, config: AIProviderConfig? = nil) throws -> ModelPage {
-    // 1. Standard OpenAI-compatible and Anthropic format:
-    // {"data":[{"id":"..."}],"has_more":true,"last_id":"..."}
+    // Standard OpenAI-compatible and Anthropic format.
     if let openAIPayload = try? JSONDecoder().decode(OpenAIModelsResponse.self, from: data) {
       var seen: Set<String> = []
       let models: [AIModelDescriptor] = openAIPayload.data.compactMap {
@@ -427,11 +426,12 @@ public struct AIModelDiscoveryService: Sendable {
         let id = item.id.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !id.isEmpty, seen.insert(id).inserted else { return nil }
         if let config,
-          AIKnownOpenAIChatCompatibility.isKnownResponsesOnly(config: config, model: id)
+          config.resolvedOpenAISelection(id) != id
+            || AIKnownOpenAIChatCompatibility.isKnownResponsesOnly(config: config, model: id)
         {
           return nil
         }
-        return descriptor(for: item)
+        return descriptor(for: item).applyingOpenAIDefaults(for: config)
       }
       return ModelPage(
         models: models.sorted(by: AIModelDescriptor.precedes),

@@ -60,6 +60,7 @@ struct SettingsSaveStatusPresentation: Equatable {
 }
 
 struct SettingsSaveStatusBar: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   let hasUnsavedChanges: Bool
   let lastSaveError: String?
   let isRecoveryWriteProtected: Bool
@@ -76,52 +77,66 @@ struct SettingsSaveStatusBar: View {
   }
 
   var body: some View {
-    if presentation.isVisible {
-      HStack(spacing: WorkbenchSpacing.control) {
-        if presentation.kind == .error || presentation.kind == .warning {
-          AccessibleStatusMessage(
-            message: presentation.title,
-            severity: presentation.kind == .error ? .error : .warning,
-            movesAccessibilityFocusForUrgentStatus: presentation.kind == .error
-          )
-          .font(.workbenchMetadata)
-          .lineLimit(2)
-        } else if presentation.kind == .saving {
-          ProgressView()
-            .controlSize(.small)
-            .accessibilityHidden(true)
-          Text(presentation.title)
-            .font(.workbenchBody)
-            .foregroundStyle(statusColor)
+    let urgent = presentation.kind == .error || presentation.kind == .warning
+    let suppressMotion = reduceMotion || urgent
+    ZStack {
+      if presentation.isVisible {
+        HStack(spacing: WorkbenchSpacing.control) {
+          if presentation.kind == .error || presentation.kind == .warning {
+            AccessibleStatusMessage(
+              message: presentation.title,
+              severity: presentation.kind == .error ? .error : .warning,
+              movesAccessibilityFocusForUrgentStatus: presentation.kind == .error
+            )
+            .font(.workbenchMetadata)
             .lineLimit(2)
-        } else {
-          Image(systemName: presentation.systemImage)
-            .foregroundStyle(statusColor)
-            .accessibilityHidden(true)
-          Text(presentation.title)
-            .font(.workbenchBody)
-            .foregroundStyle(statusColor)
-            .lineLimit(2)
-        }
-
-        Spacer(minLength: WorkbenchSpacing.control)
-
-        if presentation.canRetry {
-          Button("重试") {
-            retry()
+          } else if presentation.kind == .saving {
+            if reduceMotion {
+              Image(systemName: "clock")
+                .foregroundStyle(statusColor)
+                .accessibilityHidden(true)
+            } else {
+              ProgressView()
+                .controlSize(.small)
+                .accessibilityHidden(true)
+            }
+            Text(presentation.title)
+              .font(.workbenchBody)
+              .foregroundStyle(statusColor)
+              .lineLimit(2)
+          } else {
+            Image(systemName: presentation.systemImage)
+              .foregroundStyle(statusColor)
+              .accessibilityHidden(true)
+            Text(presentation.title)
+              .font(.workbenchBody)
+              .foregroundStyle(statusColor)
+              .lineLimit(2)
           }
-          .buttonStyle(.borderless)
-          .accessibilityHint("重新保存当前工作台设置")
+
+          Spacer(minLength: WorkbenchSpacing.control)
+
+          if presentation.canRetry {
+            Button("重试") {
+              retry()
+            }
+            .buttonStyle(.borderless)
+            .accessibilityHint("重新保存当前工作台设置")
+          }
         }
+        .padding(.horizontal, WorkbenchSpacing.content)
+        .padding(.vertical, WorkbenchSpacing.card)
+        .overlay(alignment: .top) {
+          Divider()
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("settings-save-status")
+        .transition(WorkbenchMotion.statusTransition(reduceMotion: suppressMotion))
       }
-      .padding(.horizontal, WorkbenchSpacing.content)
-      .padding(.vertical, WorkbenchSpacing.card)
-      .overlay(alignment: .top) {
-        Divider()
-      }
-      .accessibilityElement(children: .contain)
-      .accessibilityIdentifier("settings-save-status")
     }
+    .animation(
+      WorkbenchMotion.animation(for: .statusChange, reduceMotion: suppressMotion),
+      value: presentation.isVisible)
   }
 
   private var statusColor: Color {

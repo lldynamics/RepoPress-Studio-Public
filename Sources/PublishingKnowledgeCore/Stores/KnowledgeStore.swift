@@ -4,6 +4,7 @@ import PublishingCoreSupport
 
 @MainActor
 public final class KnowledgeStore: ObservableObject {
+  public var notePreferences: KnowledgeNoteSnapshotPreferences { service.notePreferences }
   public var allowsCloudTransfers: Bool { service.allowsCloudTransfers }
   let service: KnowledgeLibraryService
 
@@ -167,14 +168,14 @@ public final class KnowledgeStore: ObservableObject {
       }
       await performReload()
       if service.allowsCloudTransfers,
-        UserDefaults.standard.bool(forKey: "knowledgeNoteICloudAutoBackupEnabled")
+        service.notePreferences.bool(forKey: "knowledgeNoteICloudAutoBackupEnabled")
       {
         _ = try? await createAutomaticNoteSnapshotIfDue()
       }
       startupReloadTask = nil
     }
     if service.allowsCloudTransfers,
-      UserDefaults.standard.bool(forKey: "knowledgeNoteICloudSyncEnabled")
+      service.notePreferences.bool(forKey: "knowledgeNoteICloudSyncEnabled")
     {
       Task { [weak self] in await self?.startNoteCloudSync() }
     }
@@ -254,7 +255,7 @@ public final class KnowledgeStore: ObservableObject {
     await reloadAfterAcceptedMutation()
     await refreshNoteCloudSyncStatus()
     if service.allowsCloudTransfers,
-      UserDefaults.standard.bool(forKey: "knowledgeNoteICloudAutoBackupEnabled")
+      service.notePreferences.bool(forKey: "knowledgeNoteICloudAutoBackupEnabled")
     {
       _ = try? await createAutomaticNoteSnapshotIfDue()
     }
@@ -344,7 +345,7 @@ public final class KnowledgeStore: ObservableObject {
     }
     let filtered =
       searchText.trimmedForPublishing.isEmpty
-      ? candidates.filter { isIncludedInCurrentScope($0) && kindFilter.matches($0.kind) }
+      ? candidates.filter(currentScopeMatcher())
       : candidates
     let result = documentSort.sorted(filtered)
     #if DEBUG
@@ -361,7 +362,8 @@ public final class KnowledgeStore: ObservableObject {
     }
     let result = searchFilter.filtered(
       searchResults,
-      isInCurrentCollection: { isIncludedInCurrentScope($0) && kindFilter.matches($0.kind) }
+      isInCurrentCollection: searchFilter.scope == .allLibrary
+        ? { _ in true } : currentScopeMatcher()
     )
     #if DEBUG
       visibleSearchResultsSnapshotBuildCount += 1

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Observation
 import SwiftUI
@@ -9,6 +10,47 @@ import os
 
 @MainActor
 final class WorkspaceWindowSessionTests: XCTestCase {
+  func testIndexedReconciliationLooksUpEachReferencedDraftOnceAndSkipsUnchangedWrites() {
+    let primary = UUID()
+    let comparison = UUID()
+    let fallback = UUID()
+    let session = WorkspaceWindowSession(selectedSection: .writing, selectedDraftID: primary)
+    let tabs = session.writingTabsState
+    tabs.openInSecondaryPane(comparison, pinPrimary: true)
+    session.synchronizeActiveTabSelection { _ in }
+    var reads: [UUID: Int] = [:]
+    var changes = 0
+    let observer = tabs.objectWillChange.sink { changes += 1 }
+    session.reconcileDraftSelection(fallbackDraftID: fallback) { id in
+      reads[id, default: 0] += 1
+      return true
+    }
+    XCTAssertEqual(reads, [primary: 1, comparison: 1, fallback: 1])
+    XCTAssertEqual(changes, 0)
+    XCTAssertEqual(session.selectedDraftID, comparison)
+
+    session.reconcileDraftSelection(fallbackDraftID: fallback) { $0 != comparison }
+    XCTAssertEqual(tabs.primaryDraftID, primary)
+    XCTAssertNil(tabs.secondaryDraftID)
+    XCTAssertEqual(session.selectedDraftID, primary)
+    XCTAssertTrue(tabs.isPinned(primary))
+    XCTAssertGreaterThan(changes, 0)
+    changes = 0
+    session.reconcileDraftSelection(fallbackDraftID: primary) { $0 == primary }
+    XCTAssertEqual(changes, 0)
+    session.reconcileDraftSelection(fallbackDraftID: fallback) { $0 == fallback }
+    XCTAssertEqual(session.selectedDraftID, fallback)
+    XCTAssertEqual(tabs.activeDraftID, fallback)
+    observer.cancel()
+  }
+
+  func testIndexedReconciliationLeavesAnEmptyWindowUnselected() {
+    let session = WorkspaceWindowSession(selectedSection: .writing)
+    session.reconcileDraftSelection(fallbackDraftID: UUID()) { _ in true }
+    XCTAssertNil(session.selectedDraftID)
+    XCTAssertNil(session.writingTabsState.activeDraftID)
+  }
+
   func testRestoredComparisonTabAndWindowSelectionStayAligned() {
     let primary = UUID()
     let comparison = UUID()

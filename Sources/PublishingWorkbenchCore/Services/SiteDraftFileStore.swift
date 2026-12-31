@@ -71,6 +71,12 @@ public final class SiteDraftFileStore: Sendable {
     draft: ArticleDraft,
     profile: SiteProfile
   ) throws -> SiteDraftFileWriteResult {
+    try write(draft: draft, profile: profile, restoring: nil)
+  }
+
+  func write(
+    draft: ArticleDraft, profile: SiteProfile, restoring applied: AppliedDraftPromotion?
+  ) throws -> SiteDraftFileWriteResult {
     guard !draft.isGeneralDraft else {
       throw SiteDraftFileStoreError.generalDraftCannotBeWritten
     }
@@ -86,12 +92,12 @@ public final class SiteDraftFileStore: Sendable {
       // match the draft binding. Recover it before comparing the baseline.
       try previewService.recoverInterruptedTransactionWhileLocked(at: repositoryRootURL)
       return try writeAfterRecovery(
-        draft: draft, profile: profile, root: repositoryRootURL)
+        draft: draft, profile: profile, root: repositoryRootURL, restoring: applied)
     }
   }
 
   private func writeAfterRecovery(
-    draft: ArticleDraft, profile: SiteProfile, root: URL
+    draft: ArticleDraft, profile: SiteProfile, root: URL, restoring applied: AppliedDraftPromotion?
   ) throws -> SiteDraftFileWriteResult {
     let key = DraftSiteKey(draftID: draft.id, profileID: profile.id)
     let draftBaseline = repositoryFileBaseline(for: draft, profile: profile)
@@ -106,10 +112,29 @@ public final class SiteDraftFileStore: Sendable {
     }
 
     var package = packageBuilder.build(draft: preparedDraft, profile: profile)
-    let autosaveImagePaths = try autosaveImageRepositoryPaths(
-      draft: preparedDraft, profile: profile, root: root)
-    package.files = package.files.filter {
-      $0.kind == .markdown || ($0.kind == .image && autosaveImagePaths.contains($0.repositoryPath))
+    if let applied {
+      // Restore only this article through the same baseline check, repository
+      // lock and atomic preview writer as a normal save. Do not replay assets.
+      guard draft.id == applied.ready.id, draft.articleState == .draft,
+        applied.binding.identity == DraftRepositoryIdentity(profile: profile),
+        applied.binding.repositoryPath == package.markdownPath,
+        applied.binding.projectFileContentDigest
+          == ArticleDraft.repositoryDocumentDigest(applied.original),
+        let draftBaseline, draftBaseline.repositoryPath == package.markdownPath,
+        draftBaseline.contentDigest == applied.ready.repositoryBinding?.projectFileContentDigest,
+        var article = package.markdownFile, article.operation == .upsert,
+        article.repositoryPath == package.markdownPath
+      else { throw SiteDraftFileStoreError.projectFileChangedExternally(package.markdownPath) }
+      article.content = applied.original
+      article.byteSize = Int64(applied.original.utf8.count)
+      package.files = [article]
+    } else {
+      let autosaveImagePaths = try autosaveImageRepositoryPaths(
+        draft: preparedDraft, profile: profile, root: root)
+      package.files = package.files.filter {
+        $0.kind == .markdown
+          || ($0.kind == .image && autosaveImagePaths.contains($0.repositoryPath))
+      }
     }
     guard
       let writtenDocument = package.files.first(where: {

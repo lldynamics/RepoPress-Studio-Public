@@ -394,7 +394,7 @@ enum GitCommandLogRedactor {
   private static let urlPattern = Pattern(#"(?i)\b(?:https?|ssh|git\+https?|git)://[^\s"'<>]+"#)
   private static let scpRemotePattern =
     Pattern(
-      #"(?i)(?<![\w./])(?:[^@\s/:]+(?::[^@\s/:]+)?@)?(?:github\.com|gitlab\.com|bitbucket\.org|[a-z0-9.-]+\.[a-z]{2,}):[^\s"'<>]+"#
+      #"(?i)(?<![\w./])(?:[^@\s/:]+(?::[^\s/]+)?@)?(?:github\.com|gitlab\.com|bitbucket\.org|[a-z0-9.-]+\.[a-z]{2,}):[^\s"'<>]+"#
     )
   private static let authorizationHeaderPattern =
     Pattern(
@@ -460,6 +460,10 @@ enum GitCommandLogRedactor {
 
       if let equalsIndex = argument.firstIndex(of: "=") {
         let option = String(argument[..<equalsIndex])
+        if option.hasPrefix("-c") && option != "-c" {
+          redactedArguments.append(posixShellQuote("-c[REDACTED]"))
+          continue
+        }
         if isSensitiveOption(option) {
           redactedArguments.append(
             posixShellQuote("\(option)=[REDACTED]")
@@ -513,7 +517,9 @@ enum GitCommandLogRedactor {
   }
 
   private static func isSensitiveOption(_ argument: String) -> Bool {
-    if argument == "-H" {
+    if argument == "-H" || argument == "-c" || argument.hasPrefix("-c") && argument.contains("=")
+      || argument == "--config" || argument == "--config-env"
+    {
       return true
     }
     let normalized =
@@ -545,10 +551,7 @@ enum GitCommandLogRedactor {
 
   private static func redactedSCPRemoteToken(_ raw: String) -> String {
     let (core, trailing) = splitTrailingPunctuation(raw)
-    let sanitized =
-      core.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false)
-      .last
-      .map(String.init) ?? core
+    let sanitized = core.lastIndex(of: "@").map { String(core[core.index(after: $0)...]) } ?? core
     return "\(sanitized)\(trailing)"
   }
 

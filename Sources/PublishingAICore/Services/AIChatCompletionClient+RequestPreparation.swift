@@ -421,7 +421,7 @@ extension AIChatCompletionClient {
         "Continue directly from the assistant checkpoint above. Do not repeat any text already shown; write only the missing continuation."
     )
     let tokenBudget = AIChatRequestTokenBudget(
-      model: normalized.model,
+      model: normalized.model, config: config,
       modelLimits: prepared.modelBudget?.limits(for: normalized.model)
     )
     let initialOutputBudget = tokenBudget.fit(

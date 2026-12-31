@@ -1,4 +1,5 @@
 import Foundation
+import PublishingKnowledgeCore
 import XCTest
 
 @testable import PublishingWorkbenchCore
@@ -12,6 +13,11 @@ final class AIOutboundPayloadPrivacyServiceTests: XCTestCase {
       ("Authorization   :    Token token-secret", "token-secret"),
       ("Proxy-Authorization: Basic proxy-secret", "proxy-secret"),
       ("  Proxy-Authorization   =    Token spaced-secret  ", "spaced-secret"),
+      ("inline authorization: Basic fixture-basic", "fixture-basic"),
+      ("inline authorization: Digest id=abc, signature=fixture-digest", "fixture-digest"),
+      ("Cookie: a=b; token=fixture-cookie", "fixture-cookie"),
+      (#"{"client-secret":"a\"b fixture-escaped"}"#, "fixture-escaped"),
+      ("https://fixture-user@host.invalid/resource", "fixture-user"),
       ("Bearer naked-secret", "naked-secret"),
       ("OPENAI_API_KEY=key-one", "key-one"),
       ("deepseek_api_key = 'key two'", "key two"),
@@ -93,6 +99,20 @@ final class AIOutboundPayloadPrivacyServiceTests: XCTestCase {
       }
       XCTAssertEqual(explicit, [AIOutboundPayloadContextCount(category: category, count: 1)])
     }
+  }
+
+  func testTransportChecksToolNamesAndNonDataImageURLs() throws {
+    let secret = "hf_" + String(repeating: "s", count: 24)
+    let call = AIToolCall(
+      id: "example", function: AIToolFunctionCall(name: secret, arguments: "{}"))
+    let messages = [
+      AIChatMessage(role: "assistant", toolCalls: [call]),
+      AIChatMessage(
+        role: "user", content: .parts([.imageURL("https://example.invalid/?token=\(secret)")])),
+    ]
+    let result = AIOutboundPayloadPrivacyService().sanitizedMessagesForTransport(messages)
+    XCTAssertFalse(
+      String(decoding: try JSONEncoder().encode(result), as: UTF8.self).contains(secret))
   }
 
   func testPreparedToolArgumentsRemoveLocalPathsAndKeepOtherJSONFields() throws {
@@ -455,6 +475,18 @@ final class AIOutboundPayloadPrivacyServiceTests: XCTestCase {
     XCTAssertEqual(map.entriesByPlaceholder["[[RP_REDACTED_1]]"], firstSecret)
     XCTAssertEqual(map.entriesByPlaceholder["[[RP_REDACTED_2]]"], secondSecret)
     XCTAssertEqual(map.rehydrate(sanitized.text), sample)
+    let firstToken = mappings[0].placeholder
+    let secondToken = mappings[1].placeholder
+    XCTAssertEqual(map.rehydrate(firstToken, from: firstToken, original: firstSecret), firstSecret)
+    for value in [
+      map.rehydrate(firstToken, from: secondToken, original: secondSecret),
+      map.rehydrate(firstToken, from: firstToken, original: secondSecret),
+    ] {
+      XCTAssertEqual(value, firstToken)
+      XCTAssertTrue(
+        AIPublishingChatDirectEditService.containsIntroducedPrivacyPlaceholder(
+          value, relativeTo: secondSecret, redactionMap: map))
+    }
     XCTAssertEqual(
       map.rehydrate("Reversed: [[RP_REDACTED_2]] -> [[RP_REDACTED_1]]"),
       "Reversed: \(secondSecret) -> \(firstSecret)"
@@ -643,5 +675,52 @@ private actor PrivacyGateRecordingTransport {
 
   func count() -> Int {
     requestCount
+  }
+}
+
+// Integration with the outgoing sanitizer also needs the workbench service.
+extension KnowledgeRemoteAIContextAuthorizationTests {
+  func testPinnedOnlyUsesAuthoritativePinSetAndSnapshotDecodingIsBackwardCompatible() async throws {
+    let rootURL = try TestWorkbenchFactory.temporaryDirectoryURL(prefix: "knowledge-binding-pinned")
+    defer { try? FileManager.default.removeItem(at: rootURL) }
+    let library = KnowledgeLibraryService(rootURL: rootURL.appendingPathComponent("library"))
+    let documentID = try await TestWorkbenchFactory.commitKnowledgeDocument(
+      title: "固定资料",
+      text: "固定资料的权限应该经过权威 pin 状态校验。",
+      allowsRemoteAIUse: true,
+      library: library
+    )
+    let snapshotValue = try await library.explicitAIContextSnapshot(documentID: documentID)
+    let snapshot = try XCTUnwrap(snapshotValue)
+    let binding = snapshot.authorizationBinding
+
+    try library.setPinned(true, documentID: documentID)
+    let pinnedValid = try await library.validateKnowledgeAuthorizationBindings(
+      [binding],
+      policy: .pinnedOnly
+    )
+    XCTAssertTrue(pinnedValid)
+    try library.setPinned(false, documentID: documentID)
+    let unpinnedValid = try await library.validateKnowledgeAuthorizationBindings(
+      [binding],
+      policy: .pinnedOnly
+    )
+    XCTAssertFalse(unpinnedValid)
+
+    let context = KnowledgeContextSnapshot(query: "旧", citations: [])
+    let encoded = try JSONEncoder().encode(context)
+    var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    object.removeValue(forKey: "authorizationBindings")
+    let legacyData = try JSONSerialization.data(withJSONObject: object)
+    let decoded = try JSONDecoder().decode(KnowledgeContextSnapshot.self, from: legacyData)
+    XCTAssertTrue(decoded.authorizationBindings.isEmpty)
+
+    let populated = KnowledgeContextSnapshot(
+      query: "sanitizer",
+      citations: [],
+      authorizationBindings: [binding]
+    )
+    let sanitized = AIOutboundPayloadPrivacyService().sanitizedKnowledgeContext(populated)
+    XCTAssertEqual(sanitized?.authorizationBindings, [binding])
   }
 }

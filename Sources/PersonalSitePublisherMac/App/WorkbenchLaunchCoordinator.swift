@@ -21,9 +21,10 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
   @Published private(set) var isSafeMode = false
   let restoreExitRequest = StorageRestoreExitRequest()
   let pathStore: WorkbenchDataRootPathStore?
-  /// Location checked for a previously created default workspace. With no existing
-  /// root, setup offers restore and creation before persisting a new selection.
+  /// A clean launch can wait for a writing action before creating any files.
   var firstLaunchDataRootParentURL: URL?
+  var offersWritingStart = false
+  var pendingWritingStart: FirstRunWritingStart?
   var legacyDataAvailability: @MainActor () -> Bool = {
     WorkbenchLaunchCoordinator.legacyDataIsAvailable
   }
@@ -197,9 +198,7 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
     await createNewDataRoot(in: parentURL)
   }
 
-  /// Creates a new root under the application's standard Application Support
-  /// directory. Existing data roots are never reused by this entry point: a
-  /// numbered sibling is selected before initialization instead.
+  /// Never overwrite an existing workspace when creating a recommended root.
   func useRecommendedDataRoot() async {
     guard let parentURL = Self.recommendedDataRootParentURL else {
       showDataRootSetup(
@@ -210,8 +209,6 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
     await createRecommendedDataRoot(in: parentURL)
   }
 
-  /// Testable form of the recommended-location flow. The caller provides the
-  /// Application Support parent so tests do not touch a user's real data.
   func createRecommendedDataRoot(in parentURL: URL) async {
     guard let pathStore else { return }
     let root = Self.availableDataRootURL(in: parentURL, reuseEmptyExistingRoot: false)
@@ -219,8 +216,7 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
       at: root, pathStore: pathStore, progressMessage: String(localized: "正在准备推荐的数据文件夹…"))
   }
 
-  /// Testable half of the folder-selection flow. `parentURL` is the directory
-  /// the user selected; the generated child is persisted as the active root.
+  /// Persist the generated child of the selected parent as the active root.
   func createNewDataRoot(in parentURL: URL) async {
     guard let pathStore else { return }
     let root = Self.availableDataRootURL(in: parentURL, reuseEmptyExistingRoot: true)
@@ -400,7 +396,6 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
     // replacement files but before it removes the transaction marker. In that
     // state the ordinary data-root probe still looks healthy, so recovery must
     // run before accepting either a compatible or incompatible probe result.
-    let runtimePaths = WorkbenchRuntimePaths(layout: session.layout)
     let rolledBack = try await Self.recoverInterruptedDataRoot(at: session.layout)
     guard !Task.isCancelled else {
       didStart = false
@@ -413,7 +408,8 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
     }
 
     switch session.probeResult {
-    case .existing:
+    case .existing(let manifest):
+      let runtimePaths = WorkbenchRuntimePaths(layout: session.layout, workspaceID: manifest.dataID)
       dataRootSession = session
       dataRootPath = session.layout.rootURL.path
       canMigrateLegacyData = false
@@ -495,8 +491,11 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
 
   func showDataRootSetup(
     message: String?,
-    severity: AccessibleStatusSeverity = .warning
+    severity: AccessibleStatusSeverity = .warning,
+    offersWritingStart: Bool = false
   ) {
+    self.offersWritingStart = offersWritingStart
+    pendingWritingStart = nil
     dataRootSession = nil
     dataRootMessage = message
     dataRootMessageSeverity = severity
@@ -512,21 +511,6 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
     guard !isSafeMode, !CandidateWorkspaceIsolation.isActive else { return }
     store.workspaceBackupScheduler.start()
     startBackgroundRefreshIfNeeded(for: rssStore)
-  }
-
-  nonisolated static var recommendedDataRootParentURL: URL? {
-    guard
-      let applicationSupportURL = FileManager.default.urls(
-        for: .applicationSupportDirectory,
-        in: .userDomainMask
-      ).first
-    else {
-      return nil
-    }
-    return applicationSupportURL.appendingPathComponent(
-      "RepoPress Studio",
-      isDirectory: true
-    )
   }
 
   func friendlyMessage(for incompatibility: WorkbenchDataRootIncompatibility) -> String {

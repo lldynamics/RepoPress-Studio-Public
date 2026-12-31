@@ -76,6 +76,19 @@ extension WorkbenchAIStore {
     let config = privacyService.sanitizedProviderConfig(
       store.aiProviderConfig(for: profile)
     )
+    guard allowsChatHistory(activeAIChatConversation(for: chatDraft.id), config: config) else {
+      return nil
+    }
+    guard
+      !chatDraft.isPrivate || config.isLocalEndpoint,
+      contextReferences.allSatisfy({
+        permitsChatReference($0, localEndpoint: config.isLocalEndpoint)
+      })
+    else {
+      store.setAIChatMessage(
+        PrivateRemoteAIError.privateDraftRequiresLocalModel.localizedDescription)
+      return nil
+    }
     guard imageAttachments.isEmpty || config.supportsImageInput else {
       store.setAIChatMessage(
         CoreL10n.format(
@@ -111,7 +124,7 @@ extension WorkbenchAIStore {
       imageAttachments: selectedImageAttachments,
       contextReferences: approvedAIChatContextReferences(
         contextReferences,
-        for: chatDraft
+        for: chatDraft, localEndpoint: config.isLocalEndpoint
       )
     )
     var updatedMessages = aiChatMessages
@@ -124,6 +137,14 @@ extension WorkbenchAIStore {
       return nil
     }
 
+    if config.isLocalEndpoint,
+      chatDraft.isPrivate
+        || userMessage.contextReferences.contains(where: {
+          !permitsChatReference($0, localEndpoint: false)
+        })
+    {
+      markChatHistoryLocal(conversationIdentity.conversationID)
+    }
     return await runAIChatRequestTask(operationID: operationID) { [weak self] in
       guard let self else { return nil }
       return await self.generateAIChatReply(
@@ -308,6 +329,7 @@ extension WorkbenchAIStore {
     let providerConfig = attempt.providerConfig
     let connectionID = attempt.connectionProfileID
     let assistant = authorizedChatAssistant(
+      historyAccess: attempt.historyAccess,
       operationID: operationID,
       config: providerConfig,
       connectionID: connectionID,
@@ -328,67 +350,60 @@ extension WorkbenchAIStore {
     )
     try checkAIChatOperation(operationID)
     var assistantMessage = replyStream.initialMessage
+    let liveReply = beginStreamingReply(
+      operationID: operationID, conversationID: conversationIdentity.conversationID,
+      message: assistantMessage
+    )
+    defer { finishStreamingReply(liveReply) }
     updateAIChatSession(for: conversationIdentity) { messages in
       messages.append(assistantMessage)
     }
-    let clock = ContinuousClock()
-    var pendingContent = ""
-    var pendingTokenUsage: AIChatTokenUsage?
-    var nextPublishAt = clock.now.advanced(by: aiChatStreamPublishInterval)
+    var buffer = ChatStreamBuffer(interval: aiChatStreamPublishInterval)
 
     func flushPendingStreamUpdate(force: Bool = false) {
-      guard !pendingContent.isEmpty || pendingTokenUsage != nil else { return }
-      guard force || clock.now >= nextPublishAt else { return }
-
-      assistantMessage.content += pendingContent
-      pendingContent = ""
-      if let tokenUsage = pendingTokenUsage {
-        assistantMessage.tokenUsage = tokenUsage
-        pendingTokenUsage = nil
+      guard buffer.flush(into: &assistantMessage, force: force) else { return }
+      if !workspace.replaceStreamingTail(
+        assistantMessage, conversationID: conversationIdentity.conversationID,
+        scope: .draft(conversationIdentity.draftID)
+      ) {
+        updateAIChatSession(for: conversationIdentity, streaming: true) { messages in
+          if let index = messages.firstIndex(where: { $0.id == assistantMessage.id }) {
+            messages[index] = assistantMessage
+          }
+        }
       }
-      updateAIChatSession(for: conversationIdentity, streaming: true) { messages in
+      liveReply.update(assistantMessage)
+      buffer.didPublish()
+    }
+
+    func commitStreamedReply() {
+      updateAIChatSession(for: conversationIdentity) { messages in
         if let index = messages.firstIndex(where: { $0.id == assistantMessage.id }) {
           messages[index] = assistantMessage
         }
       }
-      nextPublishAt = clock.now.advanced(by: aiChatStreamPublishInterval)
+      // The final structured reply is ready even if backlink recording suspends.
+      finishStreamingReply(liveReply)
     }
 
     do {
       for try await update in replyStream.updates {
         try checkAIChatOperation(operationID)
-        if !update.contentDelta.isEmpty {
-          pendingContent += update.contentDelta
-        }
-        if let tokenUsage = update.tokenUsage {
-          pendingTokenUsage = tokenUsage
-        }
-        if update.isTruncated { assistantMessage.isTruncated = true }
+        buffer.append(update, to: &assistantMessage)
         flushPendingStreamUpdate(force: update.isFinished)
       }
 
       try checkAIChatOperation(operationID)
 
       flushPendingStreamUpdate(force: true)
-      let finalContent = assistantMessage.content.trimmedForPublishing
-      guard !finalContent.isEmpty else {
-        throw assistantMessage.isTruncated
-          ? AIChatCompletionClientError.outputLimitReachedBeforeContent
-          : AIChatCompletionClientError.emptyContent
-      }
-      assistantMessage.content = finalContent
-      assistantMessage.allowsDraftAppend = !assistantMessage.isTruncated
+      try ChatStreamBuffer.finish(&assistantMessage)
       assistantMessage = preparingTruncationAwareChatContent(
         assistantMessage, draft: request.draft)
       assistantMessage = aiPublishingAssistantService.preparingProtectedEdit(
         in: assistantMessage,
         request: request
       )
-      updateAIChatSession(for: conversationIdentity) { messages in
-        if let index = messages.firstIndex(where: { $0.id == assistantMessage.id }) {
-          messages[index] = assistantMessage
-        }
-      }
+      commitStreamedReply()
       await recordAIResponseBacklinks(message: assistantMessage, request: request)
       store.setAIChatMessage(
         assistantMessage.isTruncated ? AIPublishingTruncationNotice.marker : "AI 已回复。")
@@ -403,11 +418,7 @@ extension WorkbenchAIStore {
         throw CancellationError()
       }
       assistantMessage.content = finalContent
-      updateAIChatSession(for: conversationIdentity) { messages in
-        if let index = messages.firstIndex(where: { $0.id == assistantMessage.id }) {
-          messages[index] = assistantMessage
-        }
-      }
+      commitStreamedReply()
       await recordAIResponseBacklinks(message: assistantMessage, request: request)
       store.setAIChatMessage("AI 回复已停止。")
       return assistantMessage
@@ -421,11 +432,7 @@ extension WorkbenchAIStore {
         throw error
       }
       assistantMessage.content = finalContent
-      updateAIChatSession(for: conversationIdentity) { messages in
-        if let index = messages.firstIndex(where: { $0.id == assistantMessage.id }) {
-          messages[index] = assistantMessage
-        }
-      }
+      commitStreamedReply()
       await recordAIResponseBacklinks(message: assistantMessage, request: request)
       throw error
     } catch {
@@ -449,6 +456,7 @@ extension WorkbenchAIStore {
     let config = attempt.providerConfig
     let connectionID = attempt.connectionProfileID
     let assistant = authorizedChatAssistant(
+      historyAccess: attempt.historyAccess,
       operationID: operationID, config: config, connectionID: connectionID,
       knowledgeBindings: attempt.knowledgeAuthorizationBindings,
       knowledgePolicy: attempt.knowledgePolicy, apiKey: apiKey

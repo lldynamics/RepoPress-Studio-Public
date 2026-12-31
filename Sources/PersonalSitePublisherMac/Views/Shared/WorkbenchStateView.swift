@@ -246,6 +246,10 @@ struct WorkbenchStateView: View {
           .frame(width: size, height: size)
           .accessibilityHidden(true)
       }
+    } else if case .empty = presentation.kind, size >= 28,
+      let art = StudioArtwork.emptyState(for: presentation.systemImage)
+    {
+      StudioIllustration(asset: art, size: size >= 38 ? 96 : 48, fallback: presentation.systemImage)
     } else {
       Image(systemName: presentation.systemImage)
         .font(.system(size: size))

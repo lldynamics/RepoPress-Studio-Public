@@ -11,7 +11,7 @@ struct OperationLogView: View {
   let dismissStatusMessage: () -> Void
   @State private var selectionID: String?
   @State private var filters = OperationLogPresentation.Filters()
-  @State private var exportDocument = OperationLogExportDocument(entries: [])
+  @State private var exportDocument: OperationLogExportDocument?
   @State private var isExportPresented = false
   @State private var isPreparingExport = false
   @State private var isClearConfirmationPresented = false
@@ -329,14 +329,19 @@ struct OperationLogView: View {
     let activeFilters = filters
     isPreparingExport = true
     Task {
-      let data = await Task.detached(priority: .utility) {
-        OperationLogExportDocument.exportData(
-          for: OperationLogPresentation.filtered(entries, filters: activeFilters)
-        )
-      }.value
-      exportDocument = OperationLogExportDocument(data: data)
-      isPreparingExport = false
-      isExportPresented = true
+      defer { isPreparingExport = false }
+      exportDocument = nil
+      do {
+        let data = try await Task.detached(priority: .utility) {
+          try OperationLogExportDocument.exportData(
+            for: OperationLogPresentation.filtered(entries, filters: activeFilters)
+          )
+        }.value
+        exportDocument = OperationLogExportDocument(data: data)
+        isExportPresented = true
+      } catch {
+        exportErrorMessage = String(localized: "导出活动记录失败。")
+      }
     }
   }
 

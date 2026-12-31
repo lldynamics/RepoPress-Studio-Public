@@ -163,6 +163,14 @@ final class DocumentWorkspacePerformanceTests: XCTestCase {
     XCTAssertEqual(draftListPublications, 0)
     XCTAssertEqual(store.publishingStore.documents.drafts, initialDrafts)
     XCTAssertEqual(draftList.presentationRevision, initialListRevision)
+    for other in [drafts[500], drafts[999]] {
+      let result = try XCTUnwrap(store.stageDraftBody("末尾测试", for: other.id, baseRevision: 0))
+      XCTAssertTrue(result.wasAccepted)
+      XCTAssertEqual(result.buffer.draftID, other.id)
+      XCTAssertEqual(store.draftBodyEditorBuffer(for: other.id).bodyMarkdown, "末尾测试")
+    }
+    XCTAssertEqual(documentCollectionPublications, 0)
+    XCTAssertEqual(draftListPublications, 0)
     XCTAssertEqual(store.draftBodyEditorBuffer(for: draft.id).revision, 700)
     XCTAssertTrue(store.draftBodyEditorBuffer(for: draft.id).isDirty)
     print(

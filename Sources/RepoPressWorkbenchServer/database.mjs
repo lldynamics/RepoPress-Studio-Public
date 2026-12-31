@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, statfsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-
+import { noteCreationSchema } from './library-note-creation.mjs';
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS schema_meta (
   key TEXT PRIMARY KEY,
@@ -37,7 +37,6 @@ CREATE TABLE IF NOT EXISTS devices (
 );
 CREATE INDEX IF NOT EXISTS idx_devices_short_id ON devices(short_id);
 CREATE INDEX IF NOT EXISTS idx_devices_expires_at ON devices(expires_at);
-
 CREATE TABLE IF NOT EXISTS local_drafts (
   id TEXT PRIMARY KEY,
   site_id TEXT NOT NULL,
@@ -192,7 +191,7 @@ CREATE TABLE IF NOT EXISTS library_revisions (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_library_revisions_item ON library_revisions(item_id, created_at DESC);
-
+${noteCreationSchema}
 CREATE TABLE IF NOT EXISTS library_archived_notes (
   item_id TEXT PRIMARY KEY REFERENCES library_items(id) ON DELETE CASCADE
 );
@@ -502,6 +501,7 @@ export function openWorkbenchDatabase(dataDir) {
   ensureColumn('publish_receipts', 'origin_digest', 'TEXT');
   ensureColumn('article_snapshots', 'cover_attachment_id', 'TEXT');
   ensureColumn('article_snapshots', 'is_private', 'INTEGER');
+  ensureColumn('local_drafts', 'is_private', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('library_items', 'pinned', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('library_items', 'language', "TEXT NOT NULL DEFAULT ''");
   ensureColumn('library_items', 'original_html', "TEXT NOT NULL DEFAULT ''");

@@ -257,6 +257,14 @@ final class RSSArticleHTMLRendererTests: XCTestCase {
     XCTAssertFalse(allowed.contains("loading=\"lazy\""))
   }
 
+  func testUnterminatedCommentPreservesTheFollowingText() {
+    let article = RSSArticle(
+      id: "incomplete-comment", feedID: UUID(), title: "Test",
+      contentHTML: "<p>before</p><!-- remaining article text")
+    let html = RSSArticleHTMLRenderer.render(article: article, allowRemoteImages: false)
+    XCTAssertTrue(html.contains("remaining article text"))
+  }
+
   func testArchivedImageIsRenderedWhenRemoteImagesAreDisabled() throws {
     let cacheURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("RSSArticleHTMLRendererTests-\(UUID().uuidString)", isDirectory: true)
@@ -293,6 +301,16 @@ final class RSSArticleHTMLRendererTests: XCTestCase {
     )
 
     XCTAssertTrue(rendered.contains("src=\"\(localURL.absoluteString)\""))
+    try FileManager.default.removeItem(at: localURL)
+    let outside = cacheURL.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+    try Data([0xFF, 0xD8]).write(to: outside)
+    defer { try? FileManager.default.removeItem(at: outside) }
+    try FileManager.default.createSymbolicLink(at: localURL, withDestinationURL: outside)
+    let linked = RSSArticleHTMLRenderer.render(
+      article: article, allowRemoteImages: false, mediaAssets: [asset],
+      mediaCacheDirectoryURL: cacheURL)
+    XCTAssertFalse(linked.contains("<img "))
+    XCTAssertFalse(linked.contains(outside.absoluteString))
     XCTAssertFalse(rendered.contains(CoreL10n.text("远程图片已关闭，可点击“加载远程图片”查看")))
   }
 

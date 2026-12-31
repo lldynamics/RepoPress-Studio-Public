@@ -274,6 +274,13 @@ final class WorkspaceWindowSession: ObservableObject {
     }
   }
 
+  func reconcileDraftSelection(fallbackDraftID: UUID?, exists: (UUID) -> Bool) {
+    let valid = writingTabsState.validReferencedIDs(
+      including: [selectedDraftID, fallbackDraftID], exists: exists
+    )
+    reconcileDraftSelection(validDraftIDs: valid, fallbackDraftID: fallbackDraftID)
+  }
+
   /// Removes a dangling per-window identity before the window becomes key.
   /// A nil selection remains meaningful; only a deleted non-nil identity
   /// falls back to the current shared context.

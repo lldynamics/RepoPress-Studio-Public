@@ -417,8 +417,13 @@ final class BrowserWorkbenchPreviewTests: XCTestCase {
     let writingControlsBelongToInspector = try await page.evaluateJavaScript(
       """
       [...document.querySelectorAll('[id]')].every(node => el(node.id) === node) &&
-      ['edit-title', 'edit-summary', 'edit-tags', 'replace-all', 'replace-batch',
-       'load-versions', 'create-version'].every(id => el('inspector').contains(el(id))) &&
+      ['edit-title', 'edit-summary', 'edit-tags', 'load-versions', 'create-version']
+        .every(id => el('inspector').contains(el(id))) &&
+      !el('replace-all') && !document.querySelector('#inspector details[data-section="replace"]') &&
+      ['find-text', 'replace-text', 'replace-targets', 'replace-batch'].every(id =>
+        document.querySelector('#inspector details[data-section="batch"]')?.contains(el(id))) &&
+      ['editor-find-input', 'editor-replace-input', 'editor-replace-one', 'editor-replace-all']
+        .every(id => el('editor-find-bar').contains(el(id)) && !el('inspector').contains(el(id))) &&
       el('edit-title').value === 'Test article'
       """)
     XCTAssertEqual(writingControlsBelongToInspector as? Bool, true)

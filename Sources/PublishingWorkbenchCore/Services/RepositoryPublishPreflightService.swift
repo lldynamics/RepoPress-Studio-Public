@@ -553,22 +553,20 @@ public struct RepositoryPublishPreflightService: Sendable {
     let combined = [result.standardOutput, result.standardError]
       .filter { !$0.isEmpty }
       .joined(separator: "\n")
-    guard !combined.isEmpty else { return [] }
     let safeText = Self.sanitizeDiagnostic(combined)
     return safeText.isEmpty ? [] : [safeText]
   }
 
   private static func sanitizeDiagnostic(_ text: String) -> String {
-    let bounded = String(text.prefix(4_096))
-    let withoutControls = bounded.unicodeScalars.filter {
+    let bounded = HTTPErrorResponseSanitizer.redactingCredentials(
+      in: String(decoding: text.utf8.prefix(16_384), as: UTF8.self))
+    let withoutControls = bounded.prefix(4_096).unicodeScalars.filter {
       $0.value >= 32 || $0 == "\n" || $0 == "\t"
     }.map(String.init).joined()
     let home =
       ProcessInfo.processInfo.environment["HOME"]
       ?? FileManager.default.homeDirectoryForCurrentUser.path
-    return
-      withoutControls
-      .replacingOccurrences(of: home, with: "~")
+    return withoutControls.replacingOccurrences(of: home, with: "~")
       .replacingOccurrences(
         of: #"(?i)(token|secret|password|authorization)\s*[:=]\s*[^\s]+"#,
         with: "$1=[已隐藏]",

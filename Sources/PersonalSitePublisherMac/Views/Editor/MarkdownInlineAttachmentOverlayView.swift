@@ -223,6 +223,8 @@ enum MarkdownInlineFormulaPresentation {
     let source: String
     let baseFont: NSFont
     private var index: String.Index
+    private var depth = 0
+    private var exceededDepth = false
 
     init(source: String, baseFont: NSFont) {
       self.source = source
@@ -231,10 +233,19 @@ enum MarkdownInlineFormulaPresentation {
     }
 
     mutating func render() -> NSMutableAttributedString {
-      parseSequence(until: nil)
+      let result = parseSequence(until: nil)
+      guard exceededDepth else { return result }
+      return NSMutableAttributedString(string: source, attributes: [.font: baseFont])
     }
 
     private mutating func parseSequence(until terminator: Character?) -> NSMutableAttributedString {
+      guard depth < 32 else {
+        exceededDepth = true
+        index = source.endIndex
+        return NSMutableAttributedString()
+      }
+      depth += 1
+      defer { depth -= 1 }
       let result = NSMutableAttributedString()
       while index < source.endIndex {
         let character = source[index]
@@ -273,6 +284,13 @@ enum MarkdownInlineFormulaPresentation {
     }
 
     private mutating func appendCommand(to result: NSMutableAttributedString) {
+      guard depth < 32 else {
+        exceededDepth = true
+        index = source.endIndex
+        return
+      }
+      depth += 1
+      defer { depth -= 1 }
       index = source.index(after: index)
       let commandStart = index
       while index < source.endIndex, source[index].isLetter {
@@ -379,6 +397,7 @@ actor MarkdownInlineAttachmentImageCache {
   struct Payload: @unchecked Sendable {
     let image: CGImage
     let decodedByteCount: Int64
+    var wasCached = false
   }
 
   static let defaultDecodedByteBudget: Int64 = 64 * 1_024 * 1_024
@@ -444,7 +463,9 @@ actor MarkdownInlineAttachmentImageCache {
     guard let source = sourceURLAndKey(for: sourceURL) else { return nil }
     if let cached = values[source.key] {
       touch(source.key)
-      return cached.payload
+      var hit = cached.payload
+      hit.wasCached = true
+      return hit
     }
     // The editor only needs the current file revision, even if its new
     // contents fail to decode or are too large to retain.

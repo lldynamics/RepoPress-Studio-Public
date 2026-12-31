@@ -103,6 +103,26 @@ final class AIPublishingChatEnhancementIntegrationTests: XCTestCase {
     XCTAssertNil(plan.translatedDraft.repositoryPath)
   }
 
+  func testTranslationCannotMoveBodyPlaceholderIntoTitle() throws {
+    let draft = makeDraft(body: "private fragment")
+    var masked = draft
+    var map = AIOutboundRedactionMap()
+    let token = map.allocatePlaceholder(for: draft.bodyMarkdown)
+    masked.bodyMarkdown = token
+    let request = AIPublishingChatRequest(
+      draft: masked, profile: .defaultProfile,
+      messages: [.init(role: .user, content: "请帮我将当前文章全文翻译为英文，并创建关联新草稿")],
+      unredactedBaselineDraft: draft, outboundRedactionState: .init(map: map))
+    let reply = try XCTUnwrap(
+      AIPublishingChatTranslationDraftService.prepareReply(
+        .init(
+          role: .assistant,
+          content:
+            #"{"title":"\#(token)","summary":"Summary","bodyMarkdown":"Body","slug":"test-en"}"#),
+        request: request))
+    XCTAssertNil(reply.translationDraftPlan)
+  }
+
   func testNewMessageEnhancementsRemainBackwardCompatibleWithCodable() throws {
     let legacy = """
       {"id":"AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE","role":"assistant","content":"ok","contextMode":"site","createdAt":0}

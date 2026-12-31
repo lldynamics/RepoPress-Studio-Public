@@ -1,4 +1,7 @@
 import AppKit
+import ImageIO
+import PublishingCoreSupport
+import UniformTypeIdentifiers
 import PublishingKnowledgeCore
 import PublishingWorkbenchCore
 import SwiftUI
@@ -139,15 +142,17 @@ extension RSSReaderView {
     defer { workflowIsBusy = false }
 
     do {
-      let prepared = try RSSCachedImageKnowledgeHelper.prepareImportFileURL(
-        from: imageURL,
-        preferredTitle: alt.nilIfEmpty ?? article.title
-      )
+      let title = alt.nilIfEmpty ?? article.title
+      let prepared = try await Task.detached(priority: .utility) {
+        try RSSCachedImageKnowledgeHelper.prepareImportFileURL(
+          from: imageURL, preferredTitle: title)
+      }.value
       defer {
         if let temporaryURL = prepared.temporaryURL {
           try? FileManager.default.removeItem(at: temporaryURL)
         }
       }
+      try Task.checkCancellation()
       let preview = try await workbenchStore.knowledge.makeImportPreview(
         sourceURL: prepared.importURL
       )
@@ -377,16 +382,27 @@ enum RSSCachedImageKnowledgeHelper {
     preferredTitle: String,
     temporaryDirectory: URL = FileManager.default.temporaryDirectory
   ) throws -> (importURL: URL, temporaryURL: URL?) {
-    let ext = sourceURL.pathExtension.lowercased()
-    if directImportExtensions.contains(ext) {
+    let limit = RSSArticleMediaCacheService.maximumImageByteCount
+    let bytes = try BoundedFileReader.data(at: sourceURL, maximumByteCount: limit)
+    if directImportExtensions.contains(sourceURL.pathExtension.lowercased()) {
       return (sourceURL, nil)
     }
-    guard let image = NSImage(contentsOf: sourceURL),
-      let tiffData = image.tiffRepresentation,
-      let rep = NSBitmapImageRep(data: tiffData),
-      let pngData = rep.representation(using: .png, properties: [:])
-    else {
-      throw RSSReaderError.persistence("无法将当前图片格式转换为资料库支持的图片")
+    let failure = RSSReaderError.persistence("无法将当前图片格式转换为资料库支持的图片")
+    let options = [kCGImageSourceShouldCache: false] as CFDictionary
+    let png = NSMutableData()
+    guard let source = CGImageSourceCreateWithData(bytes as CFData, options),
+      let dimensions = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+      let width = dimensions[kCGImagePropertyPixelWidth] as? Int,
+      let height = dimensions[kCGImagePropertyPixelHeight] as? Int,
+      (1...16_384).contains(width), (1...16_384).contains(height),
+      width <= 40_000_000 / height,
+      let image = CGImageSourceCreateImageAtIndex(source, 0, options),
+      let destination = CGImageDestinationCreateWithData(
+        png, UTType.png.identifier as CFString, 1, nil)
+    else { throw failure }
+    CGImageDestinationAddImage(destination, image, nil)
+    guard CGImageDestinationFinalize(destination), png.length <= 25 * 1_024 * 1_024 else {
+      throw failure
     }
     let sanitizedStem =
       preferredTitle
@@ -399,7 +415,7 @@ enum RSSCachedImageKnowledgeHelper {
       "\(stem)-\(UUID().uuidString.prefix(8)).png",
       isDirectory: false
     )
-    try pngData.write(to: tempURL, options: .atomic)
+    try (png as Data).write(to: tempURL, options: .withoutOverwriting)
     return (tempURL, tempURL)
   }
 }

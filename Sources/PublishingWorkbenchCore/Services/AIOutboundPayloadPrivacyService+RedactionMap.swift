@@ -37,7 +37,21 @@ public struct AIOutboundRedactionMap: Hashable, Sendable {
     return placeholder
   }
 
+  /// Only a token from the exact field (or reviewed range) may restore its value.
+  /// A disallowed token remains visible to the final placeholder rejection check.
+  func rehydrate(_ text: String, from redacted: String, original: String) -> String {
+    replacingPlaceholders(in: text) { token, value in
+      redacted.contains(token) && original.contains(value) && !original.contains(token)
+    }
+  }
+
   public func rehydrate(_ text: String) -> String {
+    replacingPlaceholders(in: text) { _, _ in true }
+  }
+
+  private func replacingPlaceholders(
+    in text: String, allowed: (String, String) -> Bool
+  ) -> String {
     guard !entriesByPlaceholder.isEmpty else { return text }
     let regex: NSRegularExpression
     do {
@@ -53,7 +67,7 @@ public struct AIOutboundRedactionMap: Hashable, Sendable {
     )
     for match in matches.reversed() {
       let token = source.substring(with: match.range)
-      guard let original = entriesByPlaceholder[token] else { continue }
+      guard let original = entriesByPlaceholder[token], allowed(token, original) else { continue }
       mutable.replaceCharacters(in: match.range, with: original)
     }
     return mutable as String

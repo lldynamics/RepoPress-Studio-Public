@@ -25,12 +25,15 @@ extension RepositoryStore {
       $0.belongs(toSiteProfileID: profile.id) && !$0.draft && $0.visibility == .public
         && $0.status != .published && !store.draftBodyEditorBuffer(for: $0.id).isDirty
     }
+    let tokenStore = repositoryTokenStore
+    let remoteService = remoteRepositoryPublishService
     let commits = localRepositoryRecentCommits.map(\.sha)
     let outcome = await Task.detached(priority: .utility) {
       let service = RepositoryRemotePublicationEvidenceService()
       guard
         let evidence = try? await service.verifyAvailableRemote(
-          profile: profile, suppliedCommitSHAs: commits)
+          profile: profile, suppliedCommitSHAs: commits, tokenStore: tokenStore,
+          remoteService: remoteService)
       else {
         return nil
           as (RepositoryRemotePublicationEvidence, [RepositoryWorktreeArticleVerificationTarget])?
@@ -42,8 +45,8 @@ extension RepositoryStore {
           let blob = try? service.readUTF8Blob(path: path, from: evidence),
           ArticleDraft.repositoryDocumentDigest(blob.utf8)
             == draft.renderedRepositoryContentDigest(profile: profile),
-          let local = try? String(
-            contentsOf: evidence.root.appendingPathComponent(path), encoding: .utf8),
+          let local = try? BoundedFileReader.utf8String(
+            at: evidence.root.appendingPathComponent(path), maximumByteCount: blob.utf8.utf8.count),
           local == blob.utf8
         else { return nil }
         let publicPath = SiteArticleURLResolver().relativeWebPath(
@@ -65,12 +68,18 @@ extension RepositoryStore {
     else { return }
     remotePublicationEvidence = evidence
     for target in targets {
-      guard let original = drafts.first(where: { $0.id == target.draftID }),
+      let matches = await Task.detached(priority: .utility) {
+        guard
+          let local = try? BoundedFileReader.utf8String(
+            at: evidence.root.appendingPathComponent(target.markdownPath),
+            maximumByteCount: 16 * 1_024 * 1_024)
+        else { return false }
+        return ArticleDraft.repositoryDocumentDigest(local) == target.sourceDocumentDigest
+      }.value
+      guard !Task.isCancelled, store.activeProfile == profile, matches,
+        let original = drafts.first(where: { $0.id == target.draftID }),
         store.drafts.first(where: { $0.id == target.draftID }) == original,
-        !store.draftBodyEditorBuffer(for: target.draftID).isDirty,
-        let local = try? String(
-          contentsOf: evidence.root.appendingPathComponent(target.markdownPath), encoding: .utf8),
-        ArticleDraft.repositoryDocumentDigest(local) == target.sourceDocumentDigest
+        !store.draftBodyEditorBuffer(for: target.draftID).isDirty
       else { continue }
       store.recordConfirmedWorktreePush(
         RepositoryWorktreePublishResult(

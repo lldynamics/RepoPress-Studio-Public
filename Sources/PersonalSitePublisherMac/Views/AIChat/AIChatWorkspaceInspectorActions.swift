@@ -113,6 +113,12 @@ extension AIChatContextInspectorView {
       )
     }
 
+    // Match immutable IDs only. Reading the live body belongs to the bubble.
+    let streamingReply = chatState.streamingReply.flatMap { reply in
+      reply.conversationID == displayedConversationID
+        && reply.messageID == displayedMessages.last?.id
+        ? reply : nil
+    }
     return AIChatContextInspectorState(
       conversation: AIChatInspectorConversationContext(
         draft: staticProjection.draft,
@@ -120,6 +126,7 @@ extension AIChatContextInspectorView {
         conversationTitle: staticProjection.conversationTitle,
         messages: Array(displayedMessages.suffix(visibleMessageLimit)),
         totalMessageCount: displayedMessages.count,
+        streamingReply: streamingReply,
         relatedSuggestions: staticProjection.relatedSuggestions,
         isChatRunning: ai.isChatRunning,
         isAutomationRunning: ai.isAutomationRunning,
@@ -134,10 +141,6 @@ extension AIChatContextInspectorView {
 
   var latestMessageID: AIPublishingChatMessage.ID? {
     state.conversation?.messages.last?.id
-  }
-
-  var latestMessageContent: String {
-    state.conversation?.messages.last?.content ?? ""
   }
 
   func startSending(
@@ -326,6 +329,8 @@ extension AIChatContextInspectorView {
     guard let context = state.conversation,
       context.totalMessageCount > context.messages.count
     else { return }
+    latestMessageScroll.cancel()
+    isPinnedToLatestMessage = false
     messageAnchorToPreserve = context.messages.first?.id
     visibleMessageLimit = min(context.totalMessageCount, visibleMessageLimit + 8)
   }
@@ -385,37 +390,10 @@ extension AIChatContextInspectorView {
     }
   }
 
-  func scheduleLatestMessageScroll(
-    using proxy: ScrollViewProxy
-  ) {
-    // A stream can publish every 50 ms. Keep one scheduled scroll in flight
-    // rather than cancelling/reissuing a scroll for every token publication.
-    // This is a throttle (not a debounce), so a continuous reply still keeps
-    // moving at a readable cadence.
-    guard isPinnedToLatestMessage, latestMessageScrollTask == nil else { return }
-    latestMessageScrollGeneration &+= 1
-    let scheduledGeneration = latestMessageScrollGeneration
-    latestMessageScrollTask = Task { @MainActor in
-      try? await Task.sleep(for: .milliseconds(90))
-      guard !Task.isCancelled,
-        let targetID = latestMessageID,
-        AIChatScrollPinningPolicy.shouldFollowScheduledScroll(
-          isPinnedToLatest: isPinnedToLatestMessage,
-          scheduledGeneration: scheduledGeneration,
-          currentGeneration: latestMessageScrollGeneration
-        )
-      else {
-        if scheduledGeneration == latestMessageScrollGeneration {
-          latestMessageScrollTask = nil
-        }
-        return
-      }
-      proxy.scrollTo(targetID, anchor: .bottom)
-      isPinnedToLatestMessage = AIChatScrollPinningPolicy.isPinnedAfterReturnToLatest()
-      if scheduledGeneration == latestMessageScrollGeneration {
-        latestMessageScrollTask = nil
-      }
-    }
+  func scheduleLatestMessageScroll(to id: UUID?, using proxy: ScrollViewProxy) {
+    guard let id else { return }
+    latestMessageScroll.schedule(
+      isPinned: { isPinnedToLatestMessage }, scroll: { proxy.scrollTo(id, anchor: .bottom) })
   }
 
   func append(_ message: AIPublishingChatMessage, to draft: ArticleDraft) {

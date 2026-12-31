@@ -145,9 +145,12 @@ extension WorkbenchAIStore {
   ) async -> [AIChatInjectedContextSegment] {
     let approved: [AIContextReference]
     if parameters.mode == .general {
-      approved = approvedGeneralAIChatContextReferences(parameters.selectedReferences)
+      approved = approvedGeneralAIChatContextReferences(
+        parameters.selectedReferences, localEndpoint: parameters.providerConfig.isLocalEndpoint)
     } else if let draft = parameters.draft {
-      approved = approvedAIChatContextReferences(parameters.selectedReferences, for: draft)
+      approved = approvedAIChatContextReferences(
+        parameters.selectedReferences, for: draft,
+        localEndpoint: parameters.providerConfig.isLocalEndpoint)
     } else {
       approved = []
     }

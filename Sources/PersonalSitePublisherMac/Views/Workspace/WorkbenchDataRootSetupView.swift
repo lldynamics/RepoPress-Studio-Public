@@ -7,7 +7,126 @@ struct WorkbenchDataRootSetupView: View {
   @State private var isInspecting = false
   @State private var exitAfterDismissal = false
 
+  @State private var selectedParent: URL?
+  @State private var isShowingRehearsal = false
+  @State private var isSelectingLocation = false
+
   var body: some View {
+    Group {
+      if !coordinator.offersWritingStart {
+        storageRecovery
+      } else if isShowingRehearsal {
+        FirstRunPublishingRehearsalView { isShowingRehearsal = false }
+          .frame(maxWidth: 720, maxHeight: 600)
+      } else {
+        welcome
+      }
+    }
+    .sheet(
+      item: $preview,
+      onDismiss: {
+        if exitAfterDismissal { RestoreExitAfterSheetDismissal.terminateApplication() }
+      },
+      content: { selected in
+        StorageRestorePresentation(
+          preview: selected,
+          prepare: { categories in
+            try await coordinator.prepareNewWorkspaceRestore(selected, categories: categories)
+          },
+          onRestorePrepared: {
+            exitAfterDismissal = true
+            preview = nil
+          })
+      })
+  }
+
+  private var welcome: some View {
+    GeometryReader { geometry in
+      ScrollView {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.content) {
+          FirstRunWelcomeView(start: startWriting) { isShowingRehearsal = true }
+            .controlSize(.large)
+          Divider()
+          if let selectedParent {
+            Text(verbatim: selectedParent.path)
+              .font(.workbenchMetadata)
+              .textSelection(.enabled)
+            Text("RepoPress Studio 会在所选位置中新建一个“RepoPress Data”文件夹。")
+          } else {
+            Text("工作区默认保存在这台 Mac 上，可随时更改位置。")
+          }
+          if coordinator.canMigrateLegacyData {
+            Text("发现本机旧版数据。要继续使用原来的内容，请先迁移。")
+              .foregroundStyle(.primary)
+          }
+          ViewThatFits(in: .horizontal) {
+            HStack(spacing: WorkbenchSpacing.content) { storageActions }
+            VStack(alignment: .leading, spacing: WorkbenchSpacing.control) { storageActions }
+          }
+          .buttonStyle(.link)
+          if isInspecting { ProgressView("正在处理并校验备份…") }
+          if coordinator.dataRootMessageSeverity == .error,
+            let message = coordinator.dataRootMessage
+          {
+            AccessibleStatusMessage(message: message, severity: .error)
+          }
+        }
+        .font(.workbenchSupporting)
+        .frame(maxWidth: 560)
+        .padding(WorkbenchSpacing.spacious)
+        .frame(maxWidth: .infinity, minHeight: geometry.size.height)
+      }
+    }
+    .disabled(isInspecting || isSelectingLocation)
+    .accessibilityElement(children: .contain)
+    .accessibilityIdentifier("workbench-data-root-setup")
+  }
+
+  @ViewBuilder
+  private var storageActions: some View {
+    Button("自定义位置…") {
+      selectLocation {
+        if let parent = await WorkbenchDataRootSelectionPanel.chooseDestinationParent(
+          forMigration: false)
+        {
+          selectedParent = parent
+        }
+      }
+    }
+    if selectedParent != nil {
+      Button("使用推荐位置") { selectedParent = nil }
+    }
+    Button("打开已有工作区…") { selectLocation { await coordinator.restoreExistingDataRoot() } }
+    Button("从备份文件恢复…") { Task { await chooseBackup() } }
+    if coordinator.canMigrateLegacyData {
+      Button("迁移本机旧版数据…") { selectLocation { await coordinator.migrateLegacyData() } }
+    }
+  }
+
+  private func selectLocation(_ action: @escaping @MainActor () async -> Void) {
+    guard !isSelectingLocation, !isInspecting else { return }
+    isSelectingLocation = true
+    Task { @MainActor in
+      defer { isSelectingLocation = false }
+      await action()
+    }
+  }
+
+  private func startWriting(_ start: FirstRunWritingStart) {
+    selectLocation {
+      guard coordinator.phase == .needsDataRoot, coordinator.offersWritingStart,
+        let recommendedParent = coordinator.firstLaunchDataRootParentURL
+      else { return }
+      coordinator.pendingWritingStart = start
+      if let selectedParent {
+        await coordinator.createNewDataRoot(in: selectedParent)
+      } else {
+        await coordinator.createRecommendedDataRoot(in: recommendedParent)
+      }
+    }
+  }
+
+  private var storageRecovery: some View {
     VStack(spacing: 22) {
       Image(systemName: "externaldrive.fill.badge.plus")
         .font(.system(size: WorkbenchIconSize.hero, weight: .medium))
@@ -104,22 +223,6 @@ struct WorkbenchDataRootSetupView: View {
     // Keep the setup container queryable without inheriting its identifier onto each control.
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("workbench-data-root-setup")
-    .sheet(
-      item: $preview,
-      onDismiss: {
-        if exitAfterDismissal { RestoreExitAfterSheetDismissal.terminateApplication() }
-      }
-    ) { selected in
-      StorageRestorePresentation(
-        preview: selected,
-        prepare: { categories in
-          try await coordinator.prepareNewWorkspaceRestore(selected, categories: categories)
-        },
-        onRestorePrepared: {
-          exitAfterDismissal = true
-          preview = nil
-        })
-    }
   }
 
   private func chooseBackup() async {
@@ -137,7 +240,9 @@ struct WorkbenchDataRootSetupView: View {
     do {
       preview = try await StorageRestorePreview.inspect(file, target: target)
     } catch {
-      coordinator.showDataRootSetup(message: error.localizedDescription, severity: .error)
+      coordinator.showDataRootSetup(
+        message: error.localizedDescription, severity: .error,
+        offersWritingStart: coordinator.offersWritingStart)
     }
   }
 }

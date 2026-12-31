@@ -7,6 +7,7 @@ struct WorkbenchPersistenceSnapshotInput: Sendable {
   let activeProfileID: UUID
   var drafts: [ArticleDraft]
   let softwareGuideSeedVersion: Int
+  let writingPreferencesByProfileID: [UUID: SiteWritingPreferences]
   let customMarkdownSnippets: [MarkdownSnippet]
   let markdownEditorSessionStates: [UUID: MarkdownEditorSessionState]
   var draftVersions: [DraftVersionSnapshot]
@@ -43,6 +44,7 @@ struct WorkbenchPersistenceSnapshotInput: Sendable {
     activeProfileID: UUID,
     drafts: [ArticleDraft],
     softwareGuideSeedVersion: Int,
+    writingPreferencesByProfileID: [UUID: SiteWritingPreferences] = [:],
     customMarkdownSnippets: [MarkdownSnippet],
     markdownEditorSessionStates: [UUID: MarkdownEditorSessionState],
     draftVersions: [DraftVersionSnapshot],
@@ -78,6 +80,7 @@ struct WorkbenchPersistenceSnapshotInput: Sendable {
     self.activeProfileID = activeProfileID
     self.drafts = drafts
     self.softwareGuideSeedVersion = softwareGuideSeedVersion
+    self.writingPreferencesByProfileID = writingPreferencesByProfileID
     self.customMarkdownSnippets = customMarkdownSnippets
     self.markdownEditorSessionStates = markdownEditorSessionStates
     self.draftVersions = draftVersions
@@ -119,6 +122,7 @@ extension WorkbenchPersistence {
       activeProfileID: input.activeProfileID,
       drafts: input.drafts,
       softwareGuideSeedVersion: input.softwareGuideSeedVersion,
+      writingPreferencesByProfileID: input.writingPreferencesByProfileID,
       customMarkdownSnippets: input.customMarkdownSnippets,
       markdownEditorSessionStates: input.markdownEditorSessionStates,
       draftVersions: input.draftVersions,
@@ -163,6 +167,7 @@ extension WorkbenchPersistence {
       activeProfileID: store.activeProfileID,
       drafts: draftsForCheckpoint(in: store),
       softwareGuideSeedVersion: store.softwareGuideSeedVersion,
+      writingPreferencesByProfileID: store.writingPreferences.values,
       customMarkdownSnippets: store.customMarkdownSnippets,
       markdownEditorSessionStates: store.markdownEditorSessionStates,
       draftVersions: store.draftVersions,

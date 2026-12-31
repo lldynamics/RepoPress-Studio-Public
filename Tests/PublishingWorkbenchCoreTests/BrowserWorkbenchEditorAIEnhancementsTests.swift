@@ -634,6 +634,54 @@ final class BrowserWorkbenchEditorAIEnhancementsTests: XCTestCase {
     }
   }
 
+  func testWritingPreferencesRejectMalformedChangesAndPreserveReviewedRevision() async throws {
+    let fixture = TestWorkbenchFixture()
+    let store = fixture.store
+    let site = store.activeProfileID
+    let id = store.createDraftWithoutChangingSelection()
+    let session = store.makeBrowserWorkbenchSession()
+    let path = "/api/editor/writing-preferences"
+    let scope = ["siteID": site.uuidString, "recoveryScope": session.recoveryScope]
+    let current = try await session.handle(path: path, payload: scope)
+    let revision = try XCTUnwrap(current["revision"] as? String)
+    let initial = store.writingPreferences[site]
+    XCTAssertEqual(initial.revision, revision)
+
+    func save(_ changes: [String: Any]) async throws -> [String: Any] {
+      var request: [String: Any] = scope
+      request["revision"] = revision
+      request["changes"] = changes
+      return try await session.handle(path: path, payload: request)
+    }
+
+    let plan: [String: Any] = [
+      "id": id.uuidString,
+      "previous": ["series": "", "date": ""],
+      "value": ["series": "Release", "date": "2028-02-29"],
+    ]
+    let invalidChanges: [[String: Any]] = [
+      ["weekly": "100"], ["commands": NSNull()], ["extra": true],
+      ["plans": [["id": id.uuidString]]], ["plans": [plan, plan]],
+      ["presets": [String(repeating: "a", count: 524_289)]],
+    ]
+    for changes in invalidChanges {
+      await expectFailureStatus(400) { try await save(changes) }
+      XCTAssertEqual(store.writingPreferences[site], initial)
+      XCTAssertNil(store.draft(for: id)?.seriesName)
+    }
+
+    let saved = try await save(["plans": [plan], "weekly": 321, "commands": ["workspace:home"]])
+    let updated = try XCTUnwrap(saved["revision"] as? String)
+    XCTAssertNotEqual(updated, revision)
+    XCTAssertEqual(store.writingPreferences[site].weekly, 321)
+    XCTAssertEqual(store.draft(for: id)?.seriesName, "Release")
+    let plans = try XCTUnwrap(saved["plans"] as? [String: [String: String]])
+    XCTAssertEqual(plans[id.uuidString]?["date"], "2028-02-29")
+    await expectFailureStatus(409) { try await save(["weekly": 0]) }
+    XCTAssertEqual(store.writingPreferences[site].revision, updated)
+    XCTAssertEqual(store.writingPreferences[site].weekly, 321)
+  }
+
   func testEditorSupportCompletionsBacklinksTablePasteAndSiteHealth() async throws {
     let fixture = TestWorkbenchFixture()
     let store = fixture.store

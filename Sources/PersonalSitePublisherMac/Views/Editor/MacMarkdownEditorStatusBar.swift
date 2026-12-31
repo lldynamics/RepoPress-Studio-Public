@@ -4,12 +4,22 @@ import PublishingMarkdownCore
 import PublishingWorkbenchCore
 import SwiftUI
 
+extension MacMarkdownComposerView {
+  var editorPasteHint: String? {
+    guard isActiveEditorPane, !isFrontMatterSelection, frontMatterIssue == nil else { return nil }
+    if editorBody.isEmpty { return MarkdownToolbarFormattingItem.table.pasteHint }
+    guard selectedRange.length > 0, hasSelectedText else { return nil }
+    return MarkdownToolbarFormattingItem.link.pasteHint
+  }
+}
+
 /// Save state, statistics and cursor workflows adapt without hidden horizontal
 /// overflow. Completion controls remain available to pointer and keyboard users.
 struct MacMarkdownEditorStatusBar: View {
   @Binding var draft: ArticleDraft
   let store: WorkbenchStore
   @ObservedObject var statisticsState: MarkdownComposerStatisticsState
+  var pasteHint: String? = nil
   let diagnosticCount: Int
   let onShowDiagnostics: () -> Void
   let cursorPosition: MarkdownCursorPosition?
@@ -20,6 +30,7 @@ struct MacMarkdownEditorStatusBar: View {
   let onApplyCompletion: (MarkdownCompletionCandidate) -> Void
   let onInsertCompletionTrigger: (MarkdownCompletionTrigger) -> Void
   var onFormatChineseTypography: (() -> Void)? = nil
+  var onCopyCode: (() -> Bool)? = nil
   var onCopyForWeChatAndZhihu: (() -> Void)? = nil
   var body: some View {
     MarkdownEditorAdaptiveStatusLayout(
@@ -31,7 +42,8 @@ struct MacMarkdownEditorStatusBar: View {
         statisticsState: statisticsState,
         onFormatChineseTypography: onFormatChineseTypography,
         onCopyForWeChatAndZhihu: onCopyForWeChatAndZhihu
-      )
+      ),
+      pasteHint: pasteHint
     )
     .padding(.horizontal, WorkbenchSpacing.content)
     .padding(.vertical, WorkbenchSpacing.tight)
@@ -52,6 +64,25 @@ struct MacMarkdownEditorStatusBar: View {
   private var contextDetails: some View {
     HStack(spacing: WorkbenchSpacing.card) {
       if diagnosticCount > 0 { diagnosticsButton }
+      if let fenceMatch, let onCopyCode, fenceMatch.closingMarkerRange != nil,
+        fenceMatch.bodyRange.length > 0
+      {
+        WorkbenchFeedbackButton(perform: onCopyCode) { feedback in
+          HStack(spacing: 4) {
+            if let language = fenceMatch.languageHint, !language.isEmpty {
+              Text(verbatim: String(language.prefix(16)))
+                .font(.workbenchMetadata.monospaced()).lineLimit(1)
+            }
+            WorkbenchCopyIcon(feedback: feedback)
+              .foregroundStyle(feedback.succeeded ? WorkbenchTheme.success : Color.primary)
+          }
+        }
+        .id(fenceMatch.openingMarkerRange)
+        .id(draft.id)
+        .help("复制代码")
+        .accessibilityLabel("复制代码")
+        .accessibilityIdentifier("markdown-copy-current-code")
+      }
       MarkdownCursorWorkflowControls(
         position: cursorPosition,
         lineCount: statisticsState.value.lineCount,
@@ -96,12 +127,27 @@ struct MarkdownEditorAdaptiveStatusLayout<
   let compactSaveStatus: CompactSaveStatus
   let workflow: Workflow
   let statistics: Statistics
+  var pasteHint: String? = nil
 
   var body: some View {
     ViewThatFits(in: .horizontal) {
       HStack(spacing: WorkbenchSpacing.content) {
         saveStatus.fixedSize(horizontal: true, vertical: false)
+        // Only use spare width. Changing the selection must never move the controls.
         Spacer(minLength: WorkbenchSpacing.content)
+          .overlay(alignment: .leading) {
+            if let pasteHint {
+              ViewThatFits(in: .horizontal) {
+                Text(verbatim: pasteHint)
+                  .font(.workbenchMetadata)
+                  .foregroundStyle(.workbenchSecondary)
+                  .lineLimit(1)
+                  .fixedSize()
+                Color.clear.frame(width: 0, height: 0)
+              }
+              .allowsHitTesting(false)
+            }
+          }
         workflow.fixedSize(horizontal: true, vertical: false)
         statistics.fixedSize(horizontal: true, vertical: false)
       }
@@ -397,7 +443,6 @@ struct MacMarkdownEditorSaveStatusIcon: View {
   let accessibilityIdentifier: String
   @StateObject private var saveStatus: WorkbenchMarkdownEditorSaveStatusFeatureFacade
   @State private var isDetailPresented = false
-  @State private var didCopyPath = false
   @FocusedValue(\.markdownEditorVersionHistoryCommandAction)
   private var versionHistory: MarkdownEditorVersionHistoryCommandAction?
 
@@ -422,17 +467,22 @@ struct MacMarkdownEditorSaveStatusIcon: View {
   }
 
   var body: some View {
+    let symbol = statusImage
+    let saved = saveStatus.saveFailure == nil && !saveStatus.hasUnsavedChanges
+    let icon = WorkbenchCompletionIcon(
+      symbol: symbol, revision: saveStatus.saveCompletionRevision, succeeded: saved)
     Button {
       isDetailPresented.toggle()
     } label: {
       Group {
         if isCompact {
-          Image(systemName: statusImage)
-            .frame(width: 28, height: 28)
+          icon.frame(width: 28, height: 28)
         } else {
-          Label(saveStatus.shortSaveStatus, systemImage: statusImage)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
+          Label {
+            WorkbenchFeedbackText(text: saveStatus.shortSaveStatus, widthReference: "正在保存到项目…")
+          } icon: {
+            icon
+          }
         }
       }
       .font(.workbenchMetadata)
@@ -445,7 +495,7 @@ struct MacMarkdownEditorSaveStatusIcon: View {
     }
     .buttonStyle(.borderless)
     .frame(width: isCompact ? 30 : nil, height: isCompact ? 30 : nil)
-    .help(saveStatus.lastSaveStatus)
+    .help(saveStatus.saveFailure?.message ?? saveStatus.lastSaveStatus)
     .accessibilityLabel("保存状态")
     .accessibilityValue(saveStatus.shortSaveStatus)
     .accessibilityIdentifier(accessibilityIdentifier)
@@ -499,18 +549,22 @@ struct MacMarkdownEditorSaveStatusIcon: View {
               .foregroundStyle(.workbenchSecondary)
               .textSelection(.enabled)
             Spacer(minLength: 0)
-            Button {
-              NSPasteboard.general.clearContents()
-              NSPasteboard.general.setString(markdownPath, forType: .string)
-              didCopyPath = true
-            } label: {
-              if didCopyPath {
-                Label("已复制", systemImage: "checkmark")
-                  .foregroundStyle(WorkbenchTheme.success)
-              } else {
-                Label("复制路径", systemImage: "doc.on.doc")
+            WorkbenchFeedbackButton {
+              ClipboardWriter.copy(
+                markdownPath, successMessage: String(localized: "已复制相对路径。"),
+                announce: EditorAccessibilityAnnouncementCenter.announce
+              ) { _ in }
+            } label: { feedback in
+              Label {
+                WorkbenchFeedbackText(
+                  text: feedback.succeeded ? String(localized: "已复制") : String(localized: "复制路径"),
+                  widthReference: "复制路径")
+              } icon: {
+                WorkbenchCopyIcon(feedback: feedback)
               }
+              .foregroundStyle(feedback.succeeded ? WorkbenchTheme.success : Color.primary)
             }
+            .id(markdownPath)
             .buttonStyle(.borderless)
             .font(.workbenchMetadata)
             .accessibilityIdentifier("markdown-save-status-copy-path")

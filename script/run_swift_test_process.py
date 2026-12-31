@@ -1508,6 +1508,21 @@ def run_all(root: Path, *, continue_on_failure: bool = False) -> int:
             result.update({"status": status, "returnCode": code, "failedShard": label})
         atomic_write_json(result_path, result)
 
+    shard_environment = child_environment
+    if collect_coverage:
+        # The test product is already instrumented. Asking SwiftPM for coverage
+        # again exports the entire package once per filter. Keep raw profiles
+        # from each host and let finish_sharded_coverage do the single export.
+        profile_directory = Path(str(coverage["codecovDirectory"]))
+        try:
+            profile_directory.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            return coverage_failure(error)
+        shard_environment = {
+            **child_environment,
+            "LLVM_PROFILE_FILE": str(profile_directory / "%m-%p.profraw"),
+        }
+
     for index, shard in enumerate(shards):
         entry = shard_results[index]
         assert isinstance(entry, dict)
@@ -1516,7 +1531,6 @@ def run_all(root: Path, *, continue_on_failure: bool = False) -> int:
             "test",
             *SWIFT_TEST_DRIVER_ARGUMENTS,
             *configuration_arguments,
-            *coverage_arguments,
             "--skip-build",
             "--filter",
             shard.filter_pattern,
@@ -1569,7 +1583,7 @@ def run_all(root: Path, *, continue_on_failure: bool = False) -> int:
                 timeout_seconds=shard_timeout,
                 sample_path=sample_path,
                 echo_stdout=True,
-                environment=child_environment,
+                environment=shard_environment,
             )
             attempt["durationSeconds"] = round(process_result.duration_seconds, 3)
             attempt["returnCode"] = process_result.return_code

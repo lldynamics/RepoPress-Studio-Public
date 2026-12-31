@@ -82,6 +82,8 @@ final class WorkbenchCacheMemoryPressureMonitor {
       isEnabled, generation: generation)
     await WorkbenchThumbnailCache.shared.setCacheRetentionEnabled(
       isEnabled, generation: generation)
+    await WorkbenchThumbnailCache.feedIcons.setCacheRetentionEnabled(
+      isEnabled, generation: generation)
     await MarkdownInlineAttachmentImageCache.shared.setCacheRetentionEnabled(
       isEnabled, generation: generation)
   }

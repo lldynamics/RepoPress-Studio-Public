@@ -4,9 +4,12 @@ import PublishingKnowledgeCore
 
 public enum PrivateRemoteAIError: LocalizedError, Equatable, Sendable {
   case privateDraftRequiresLocalModel
+  case localHistoryRequiresLocalModel
 
   public var errorDescription: String? {
     switch self {
+    case .localHistoryRequiresLocalModel:
+      return CoreL10n.text("此对话含私密文章或已失效的引用，请使用本机模型，或新建对话后使用远端服务。")
     case .privateDraftRequiresLocalModel:
       return CoreL10n.text("私密文章默认禁止发送到远端 AI 服务；请改用本机模型，或先调整文章可见性。")
     }
@@ -178,6 +181,7 @@ extension WorkbenchAIStore {
       guard var result else { return nil }
       recordNonChatUsage(
         modelID: result.model.nilIfEmpty ?? authorization.config.normalizedModel,
+        config: authorization.config,
         operationKind: effectiveKind.producesMetadataSuggestion ? .metadataSuggestion : .other,
         tokenUsage: result.tokenUsage,
         fallbackPromptText: draft.bodyMarkdown,
@@ -246,6 +250,7 @@ extension WorkbenchAIStore {
       )
       recordNonChatUsage(
         modelID: translated.model.nilIfEmpty ?? authorization.config.normalizedModel,
+        config: authorization.config,
         operationKind: .translation,
         tokenUsage: nil,
         fallbackPromptText: article.title + "\n" + article.readableSummary,
@@ -274,7 +279,7 @@ extension WorkbenchAIStore {
     -> AIPublishingChatMessage?
   {
     guard
-      let draft = item.draftID.flatMap({ id in store.drafts.first(where: { $0.id == id }) })
+      let draft = item.draftID.flatMap({ id in store.draft(for: id) })
         ?? store.selectedDraft
     else {
       aiChatMessage = "找不到维护行动对应的文章。"
@@ -294,7 +299,7 @@ extension WorkbenchAIStore {
     -> AIPublishingChatMessage?
   {
     guard
-      let draft = entry.record.draftID.flatMap({ id in store.drafts.first(where: { $0.id == id }) })
+      let draft = entry.record.draftID.flatMap({ id in store.draft(for: id) })
         ?? store.selectedDraft
     else {
       aiChatMessage = "找不到发布恢复记录对应的文章。"

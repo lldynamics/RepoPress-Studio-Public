@@ -86,9 +86,22 @@ public final class AIWorkspaceStore {
       propertyChanges.send(\AIWorkspaceStore.aiChatConversationTitle)
     }
   }
+  // Structural writes invalidate the list. Stream ticks update only its last
+  // assistant in place, so synchronous readers still see the current text
+  // without making every observer walk the transcript on every publication.
+  @ObservationIgnored private var messageStorage: [AIPublishingChatMessage]
+  @ObservationIgnored private var hasUnpublishedMessageChanges = false
   public internal(set) var aiChatMessages: [AIPublishingChatMessage] {
-    didSet {
-      guard oldValue != aiChatMessages else { return }
+    get {
+      access(keyPath: \.aiChatMessages)
+      return messageStorage
+    }
+    set {
+      guard hasUnpublishedMessageChanges || messageStorage != newValue else { return }
+      withMutation(keyPath: \.aiChatMessages) {
+        messageStorage = newValue
+        hasUnpublishedMessageChanges = false
+      }
       propertyChanges.send(\AIWorkspaceStore.aiChatMessages)
     }
   }
@@ -134,8 +147,16 @@ public final class AIWorkspaceStore {
       propertyChanges.send(\AIWorkspaceStore.aiChatCustomPrompts)
     }
   }
+  @ObservationIgnored private var conversationStorage: [AIConversation]
   public internal(set) var aiConversations: [AIConversation] {
-    didSet { propertyChanges.send(\AIWorkspaceStore.aiConversations) }
+    get {
+      access(keyPath: \.aiConversations)
+      return conversationStorage
+    }
+    set {
+      withMutation(keyPath: \.aiConversations) { conversationStorage = newValue }
+      propertyChanges.send(\AIWorkspaceStore.aiConversations)
+    }
   }
   public internal(set) var activeAIConversationIDsByDraftID: [UUID: UUID] {
     didSet {
@@ -268,7 +289,7 @@ public final class AIWorkspaceStore {
     self.isAIMetadataSuggestionRunning = isAIMetadataSuggestionRunning
     self.aiChatDraftID = aiChatDraftID
     self.aiChatConversationTitle = aiChatConversationTitle
-    self.aiChatMessages = aiChatMessages
+    self.messageStorage = aiChatMessages
     self.aiChatContextMode = aiChatContextMode
     self.aiChatKnowledgePolicy = aiChatKnowledgePolicy
     self.aiChatModelGrade = aiChatModelGrade
@@ -276,7 +297,7 @@ public final class AIWorkspaceStore {
     self.aiChatSelectedModel = aiChatSelectedModel
     self.aiChatFocusedParagraphID = aiChatFocusedParagraphID
     self.aiChatCustomPrompts = aiChatCustomPrompts
-    self.aiConversations = aiConversations
+    self.conversationStorage = aiConversations
     self.activeAIConversationIDsByDraftID = activeAIConversationIDsByDraftID
     self.activeAIConversationIDsByScope = activeAIConversationIDsByScope
     self.pendingAIQuickPromptRequest = pendingAIQuickPromptRequest
@@ -314,15 +335,40 @@ extension AIWorkspaceStore {
     propertyChanges.map { _ in () }.eraseToAnyPublisher()
   }
 
+  /// Only a known assistant at the tail may bypass transcript notifications.
+  /// A concurrent structural change falls back to the normal identity lookup.
+  func replaceStreamingTail(
+    _ message: AIPublishingChatMessage, conversationID: UUID, scope: AIConversationScope
+  ) -> Bool {
+    guard message.role == .assistant,
+      let index = conversationStorage.firstIndex(where: {
+        $0.id == conversationID && $0.scope == scope && !$0.isArchived
+      }),
+      conversationStorage[index].messages.last?.id == message.id,
+      let tail = conversationStorage[index].messages.indices.last
+    else { return false }
+
+    if case .draft(let draftID) = scope, aiChatDraftID == draftID,
+      activeAIConversationIDsByDraftID[draftID] == conversationID
+    {
+      guard messageStorage.last?.id == message.id, let activeTail = messageStorage.indices.last
+      else { return false }
+      messageStorage[activeTail] = message
+      hasUnpublishedMessageChanges = true
+    }
+    let createdAt = conversationStorage[index].createdAt
+    conversationStorage[index].messages[tail] = message
+    conversationStorage[index].updatedAt = max(Date(), createdAt)
+    return true
+  }
+
   /// Applies a chat session snapshot without touching unchanged properties.
   /// Streaming ticks only evolve messages and occasionally the title.
   func applyChatSessionState(_ state: AIPublishingChatSessionState, streaming: Bool = false) {
     if aiChatConversationTitle != state.conversationTitle {
       aiChatConversationTitle = state.conversationTitle
     }
-    if aiChatMessages != state.messages {
-      aiChatMessages = state.messages
-    }
+    aiChatMessages = state.messages
     guard !streaming else { return }
     if aiChatContextMode != state.contextMode { aiChatContextMode = state.contextMode }
     if aiChatKnowledgePolicy != state.knowledgePolicy {

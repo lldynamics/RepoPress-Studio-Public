@@ -71,4 +71,32 @@ extension RepositoryWorktreePublishService {
     if status == "??" || status.contains("A") { return .added }
     return .modified
   }
+
+  func repositoryRespectsFileMode(root: URL) throws -> Bool {
+    let arguments = ["config", "--bool", "core.filemode"]
+    let result = git.run(arguments, rootURL: root)
+    if result.terminationStatus == 1,
+      !result.didTimeOut,
+      !result.wasOutputTruncated,
+      result.standardError.isEmpty
+    {
+      return true
+    }
+    guard result.terminationStatus == 0,
+      !result.didTimeOut,
+      !result.wasOutputTruncated
+    else {
+      throw gitFailure(arguments: arguments, result: result)
+    }
+    return result.standardOutput.trimmedForPublishing.lowercased() != "false"
+  }
+
+  func usesGitLFS(path: String, root: URL) throws -> Bool {
+    let output = try self.output(
+      ["check-attr", "-z", "filter", "--", path],
+      root: root
+    )
+    let fields = output.split(separator: "\0", omittingEmptySubsequences: false)
+    return fields.count >= 3 && fields[2].lowercased() == "lfs"
+  }
 }

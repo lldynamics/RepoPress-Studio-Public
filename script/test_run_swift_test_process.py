@@ -382,6 +382,14 @@ class ContinueOnFailureTests(unittest.TestCase):
                             return ProcessResult(0, False, 0.0, inventory)
                         if "--build-tests" in command:
                             return ProcessResult(0, False, 0.0, "")
+                        self.assertNotIn("--disable-swift-testing", command)
+                        self.assertNotIn("--disable-xctest", command)
+                        if coverage:
+                            self.assertNotIn("--enable-code-coverage", command)
+                            self.assertEqual(
+                                kwargs["environment"]["LLVM_PROFILE_FILE"],
+                                str(root / ".build/codecov/%m-%p.profraw"),
+                            )
                         index = len(calls)
                         calls.append(command)
                         count = 0 if index == 0 and failure == "count" else 1
@@ -408,7 +416,10 @@ class ContinueOnFailureTests(unittest.TestCase):
                         f"{module}.run_child", side_effect=fake_child
                     ), mock.patch(
                         f"{module}.coverage_tools.prepare_sharded_coverage",
-                        return_value={"enabled": True, "status": "running"},
+                        return_value={
+                            "enabled": True, "status": "running",
+                            "codecovDirectory": str(root / ".build/codecov"),
+                        },
                     ), mock.patch(
                         f"{module}.coverage_tools.set_sharded_coverage_artifacts"
                     ), mock.patch(

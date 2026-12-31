@@ -30,7 +30,7 @@ extension ArticleDraft {
       }
       workspaceExchangeMetadata?.editingActivity?.privateHistory = true
     }
-    guard bodyMarkdown != previous.bodyMarkdown,
+    guard !DraftMarkdownSnapshot.sameSource(bodyMarkdown, previous.bodyMarkdown),
       date.timeIntervalSinceReferenceDate.isFinite
     else { return }
     let change = MarkdownWritingStatisticsService.savedBodyChange(

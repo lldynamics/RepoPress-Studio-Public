@@ -30,10 +30,11 @@ enum RSSInspectorContent {
     if html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       return .available([])
     }
+    let linkXPath = "//a[@href]"
     guard
       let document = try? XMLDocument(
         xmlString: html, options: [.documentTidyHTML, .nodeLoadExternalEntitiesNever]),
-      let nodes = try? document.nodes(forXPath: "//a[@href]")
+      let nodes = try? document.nodes(forXPath: linkXPath)
     else { return .unavailable(.invalidContent) }
     var seen = Set<String>()
     var result: [RSSInspectorLink] = []

@@ -111,6 +111,11 @@ struct MacMarkdownTextView: NSViewRepresentable {
     }
     configureSlashCommandHandler(on: textView, coordinator: context.coordinator)
     textView.inlineAIRequestHandler = onInlineAICompletionRequested
+    textView.partialGhostTextHandler = {
+      [weak textView, weak coordinator = context.coordinator] unit in
+      guard let textView, let coordinator else { return false }
+      return coordinator.acceptGhostText(unit, in: textView)
+    }
     let initialSelection =
       isFrontMatterSelection
       ? Self.clamped(selectedRange, length: (text as NSString).length)
@@ -289,8 +294,8 @@ struct MacMarkdownTextView: NSViewRepresentable {
       }
       configureSlashCommandHandler(on: droppableTextView, coordinator: context.coordinator)
       droppableTextView.inlineAIRequestHandler = onInlineAICompletionRequested
-      // NSTextViewDelegate.doCommandBy is the sole ghost command owner. A
-      // second keyDown route would schedule duplicate completion insertions.
+      // Tab and Escape already use NSTextViewDelegate.doCommandBy.
+      // Only the two partial-accept shortcuts are intercepted in keyDown.
       droppableTextView.ghostTextAcceptHandler = nil
       droppableTextView.ghostTextDismissHandler = nil
     }

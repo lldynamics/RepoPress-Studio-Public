@@ -156,6 +156,7 @@ public struct RepositoryWorktreePublishConfirmation: Hashable, Sendable, Identif
   public let pathScope: [String]?
 
   public var articlePreflightIssues: [PreflightIssue] = []
+  var draftPromotion: RepositoryDraftPromotion?
 
   public var isScoped: Bool { pathScope != nil }
 
@@ -211,6 +212,16 @@ public struct RepositoryWorktreePublishResult: Hashable, Sendable {
   public let pushed: Bool
   public let remoteCommitSHA: String?
   public let committedPaths: [String]
+  /// Set only after proving that this exact commit belongs to the observed
+  /// branch history. An arbitrary mismatch is never sufficient evidence.
+  private(set) var verifiedInHistory = false
+
+  init(confirmedReceipt receipt: RepositoryWorktreePushRecoveryRecord, observedTip: String) {
+    self.init(
+      commitSHA: receipt.commitSHA, branch: receipt.branch, pushed: true,
+      remoteCommitSHA: observedTip, committedPaths: receipt.committedPaths)
+    verifiedInHistory = observedTip.caseInsensitiveCompare(receipt.commitSHA) != .orderedSame
+  }
 
   public init(
     commitSHA: String,

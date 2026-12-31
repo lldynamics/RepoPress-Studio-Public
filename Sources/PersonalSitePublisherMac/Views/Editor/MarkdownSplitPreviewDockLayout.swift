@@ -185,7 +185,7 @@ struct MarkdownSplitPreviewDockSurface<Editor: View, Preview: View>: View {
   let isPresented: Bool
   @AppStorage("workspace.markdownSplitPreviewFraction")
   private var preferredFraction = MarkdownSplitPreviewPresentationPolicy.defaultFraction
-  @State private var dragStartFraction: Double?
+  @GestureState private var previewTranslation: CGFloat = 0
   @ViewBuilder let editor: () -> Editor
   @ViewBuilder let preview: () -> Preview
 
@@ -196,10 +196,12 @@ struct MarkdownSplitPreviewDockSurface<Editor: View, Preview: View>: View {
         isPresented: isPresented,
         availableWidth: availableWidth
       )
-      let previewWidth = MarkdownSplitPreviewPresentationPolicy.previewWidth(
-        availableWidth: availableWidth,
-        preferredFraction: preferredFraction
+      let contentWidth = max(1, availableWidth - WorkbenchSpacing.control)
+      let resize = WorkbenchPaneResize.split(
+        contentWidth: contentWidth, fraction: preferredFraction, trailing: true,
+        paneWidth: MarkdownSplitPreviewPresentationPolicy.previewWidth
       )
+      let previewWidth = resize.width(translation: previewTranslation)
 
       VStack(spacing: 0) {
         HStack(spacing: 0) {
@@ -207,7 +209,17 @@ struct MarkdownSplitPreviewDockSurface<Editor: View, Preview: View>: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
           if usesDocked {
-            splitResizeHandle(availableWidth: availableWidth)
+            WorkbenchPaneDivider(
+              resize: resize, translation: $previewTranslation, step: contentWidth * 0.05
+            ) { preferredFraction = Double($0 / contentWidth) }
+            .accessibilityLabel(String(localized: "调整预览分栏宽度"))
+            .accessibilityValue(
+              String(
+                format: String(localized: "预览占 %lld%%"),
+                Int64((previewWidth / contentWidth * 100).rounded())
+              )
+            )
+            .accessibilityIdentifier("markdown-split-preview-divider")
             preview()
               .frame(width: previewWidth)
               .frame(maxHeight: .infinity)
@@ -223,54 +235,5 @@ struct MarkdownSplitPreviewDockSurface<Editor: View, Preview: View>: View {
         }
       }
     }
-  }
-
-  private func splitResizeHandle(availableWidth: CGFloat) -> some View {
-    ZStack {
-      Rectangle()
-        .fill(Color(nsColor: .separatorColor))
-        .frame(width: 1)
-      Color.clear
-        .frame(width: WorkbenchSpacing.control)
-        .contentShape(Rectangle())
-    }
-    .frame(width: WorkbenchSpacing.control)
-    .frame(maxHeight: .infinity)
-    .gesture(
-      DragGesture(minimumDistance: 1)
-        .onChanged { value in
-          let base =
-            dragStartFraction
-            ?? MarkdownSplitPreviewPresentationPolicy.clampedFraction(preferredFraction)
-          if dragStartFraction == nil {
-            dragStartFraction = base
-          }
-          guard availableWidth > 1 else { return }
-          let deltaFraction = Double(-value.translation.width / availableWidth)
-          preferredFraction = MarkdownSplitPreviewPresentationPolicy.clampedFraction(
-            base + deltaFraction
-          )
-        }
-        .onEnded { _ in
-          dragStartFraction = nil
-        }
-    )
-    .accessibilityElement()
-    .accessibilityLabel(String(localized: "调整预览分栏宽度"))
-    .accessibilityValue(
-      String(
-        format: String(localized: "预览占 %lld%%"),
-        Int64(
-          (MarkdownSplitPreviewPresentationPolicy.clampedFraction(preferredFraction) * 100)
-            .rounded())
-      )
-    )
-    .accessibilityAdjustableAction { direction in
-      let step = direction == .increment ? 0.05 : -0.05
-      preferredFraction = MarkdownSplitPreviewPresentationPolicy.clampedFraction(
-        preferredFraction + step
-      )
-    }
-    .accessibilityIdentifier("markdown-split-preview-divider")
   }
 }

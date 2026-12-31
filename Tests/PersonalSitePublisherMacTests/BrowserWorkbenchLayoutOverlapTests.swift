@@ -289,23 +289,36 @@ extension BrowserWorkbenchDraftsTests {
     try await wait(
       "document.getElementById('article-title').textContent === 'Renamed Inline Title' && document.getElementById('edit-title').value === 'Renamed Inline Title' && document.getElementById('article-title-inline').hidden"
     )
-    // Verify Cmd+Shift+K inserts a Markdown link instead of hijacking to Global Search, and Cmd+/ opens Shortcuts Guide
+    // Editing commands stay in the body. The two global commands use their own modifiers.
     try await act(
       """
       const body = document.getElementById('body');
       body.focus();
       body.setSelectionRange(0, 5);
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+      body.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true }));
       """)
     try await wait(
-      "!document.getElementById('global-dialog').open && document.getElementById('body').value.includes('[') && document.getElementById('body').value.includes('](')"
+      "!document.getElementById('global-dialog').open && document.getElementById('body').value.startsWith('[**Ome](https://)')"
     )
     try await act(
       """
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: '/', metaKey: true, bubbles: true, cancelable: true }));
+      const body = document.getElementById('body');
+      const original = body.value;
+      const toggle = () => body.dispatchEvent(new KeyboardEvent('keydown', { key: '/', metaKey: true, bubbles: true, cancelable: true }));
+      toggle();
+      if (!body.value.includes('<!-- https:// -->') || document.querySelector('dialog[open]')) throw Error('comment selection');
+      toggle();
+      if (body.value !== original) throw Error('uncomment selection');
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: '÷', code: 'Slash', metaKey: true, altKey: true, bubbles: true, cancelable: true }));
       """)
     try await wait(
-      "document.getElementById('shortcuts-dialog')?.open && document.querySelectorAll('#shortcuts-dialog .shortcuts-card').length >= 3"
+      """
+      document.getElementById('shortcuts-dialog')?.open &&
+      document.querySelectorAll('#shortcuts-dialog .shortcuts-card').length >= 3 &&
+      ['⌘K','⇧⌘K','⌘/','⌥⌘/'].every(key =>
+        [...document.querySelectorAll('#shortcuts-dialog kbd')].some(el => el.textContent === key)) &&
+      document.querySelector('#global-search kbd')?.textContent === '⇧⌘K'
+      """
     )
     try await act("document.getElementById('shortcuts-dialog')?.close()")
 
@@ -320,7 +333,7 @@ extension BrowserWorkbenchDraftsTests {
       gq.dispatchEvent(new Event('input'));
       """)
     try await wait(
-      "document.querySelector('#global-results .cmd-palette-item .cmd-shortcut')?.textContent.includes('/')"
+      "document.querySelector('#global-results .cmd-palette-item .cmd-shortcut')?.textContent === '⌥⌘/'"
     )
     try await act(
       """
@@ -596,16 +609,106 @@ extension BrowserWorkbenchDraftsTests {
         try await page.waitForWorkbench("Boolean(" + condition + ")")
       } catch {
         let state = try? await page.evaluateJavaScript(
-          "JSON.stringify({errors:window.scriptErrors, area: document.body.dataset.area, drafts: document.querySelectorAll('#drafts button').length, body: document.querySelector('#body')?.value?.slice(0,80), dlg: !!document.querySelector('#insert-block-dialog[open]'), siteToggle: document.querySelector('.site-workspace .library-sidebar-toggle')?.getAttribute('aria-expanded'), siteClass: document.querySelector('.site-workspace')?.className, scrimHidden: document.querySelector('.site-workspace .drawer-scrim')?.hidden})"
+          """
+          (() => {
+            const editor = document.querySelector('#body');
+            return JSON.stringify({
+              errors: window.scriptErrors, area: document.body.dataset.area,
+              drafts: document.querySelectorAll('#drafts button').length,
+              searchFocus: document.querySelector('.search-field')?.matches(':focus-within'),
+              pageFocus: document.hasFocus(),
+              prefixes: [...document.querySelectorAll('#article-query-tokens button')].map(button =>
+                [button.dataset.prefix,button.hidden,button.offsetHeight,button.getBoundingClientRect().right]),
+              body: editor?.value?.slice(0,80), dlg: !!document.querySelector('#insert-block-dialog[open]'),
+              focused: document.activeElement?.id, caret: editor?.selectionStart,
+              expanded: editor?.getAttribute('aria-expanded'),
+              options: document.querySelectorAll('#completionPopover [role=option]').length,
+              popover: document.querySelector('#completionPopover')?.getBoundingClientRect(),
+              editor: editor?.getBoundingClientRect(), viewport: innerWidth,
+              siteToggle: document.querySelector('.site-workspace .library-sidebar-toggle')?.getAttribute('aria-expanded'),
+              siteClass: document.querySelector('.site-workspace')?.className,
+              scrimHidden: document.querySelector('.site-workspace .drawer-scrim')?.hidden
+            });
+          })()
+          """
         )
         XCTFail("Expected " + condition + " · " + (state as? String ?? ""), line: line)
         throw error
       }
     }
 
-    // 1. iPhone viewport (390x844): open article, open visual insert-block dialog, verify ARIA + overflow + table insertion
+    // Pair into an inline home. The list remains reachable and the home opens the same draft.
     try await wait("document.querySelectorAll('#drafts button').length >= 1")
-    _ = try await page.evaluateJavaScript("document.querySelector('#drafts button').click(); true")
+    try await wait(
+      """
+      document.querySelector('#empty-editor').getClientRects().length === 1 &&
+      document.querySelectorAll('#studio-home .studio-grid [data-group]').length === 4 &&
+      document.querySelector('#studio-home [data-group=recent] button') &&
+      !document.querySelector('dialog[open]') && document.querySelector('#editor').hidden &&
+      !document.querySelector('#empty-new').disabled &&
+      document.querySelector('#empty-editor').scrollWidth <= innerWidth
+      """)
+    _ = try await page.evaluateJavaScript("document.querySelector('#back-to-list').click(); true")
+    try await wait("document.querySelector('#drafts button').getClientRects().length === 1")
+    _ = try await page.evaluateJavaScript(
+      """
+      const articleSearch = document.querySelector('#search');
+      const prefixes = document.querySelector('#article-query-tokens');
+      if (prefixes.getClientRects().length) throw Error('Search hints should start collapsed');
+      articleSearch.focus();
+      // Offscreen WKWebViews change activeElement but suppress window focus events.
+      if (!document.hasFocus()) articleSearch.dispatchEvent(new FocusEvent('focusin', {bubbles:true}));
+      true
+      """)
+    try await wait(
+      """
+      prefixes.querySelectorAll('button:not([hidden])').length === 4 &&
+      [...prefixes.children].every(el => el.getBoundingClientRect().height >= 44) &&
+      prefixes.getBoundingClientRect().right <= innerWidth
+      """)
+    _ = try await page.evaluateJavaScript(
+      """
+      for (const chip of prefixes.children) {
+        if (!chip.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true, cancelable:true, pointerType:'touch'})))
+          throw Error('Cancelling a touch pointerdown prevents WebKit from sending the click');
+        chip.click();
+        if (document.activeElement !== articleSearch || articleSearch.value !== chip.dataset.prefix ||
+            articleSearch.selectionStart !== articleSearch.value.length) throw Error('Unexpected prefix or caret');
+      }
+      articleSearch.setRangeText('"Original"', articleSearch.value.length, articleSearch.value.length, 'end');
+      prefixes.querySelector('[data-prefix="-tag:"]').click();
+      articleSearch.setRangeText('Archived', articleSearch.value.length, articleSearch.value.length, 'end');
+      articleSearch.dispatchEvent(new Event('input', {bubbles:true}));
+      true
+      """)
+    try await wait(
+      """
+      articleSearch.value === 'body:"Original" -tag:Archived' &&
+      document.querySelector('#drafts button')?.textContent.includes('Original')
+      """)
+    _ = try await page.evaluateJavaScript(
+      """
+      const firstResult = document.querySelector('#drafts button');
+      const resultTop = firstResult.getBoundingClientRect().top;
+      firstResult.dispatchEvent(new MouseEvent('mousedown', {bubbles:true}));
+      articleSearch.blur();
+      if (!document.hasFocus()) articleSearch.dispatchEvent(new FocusEvent('focusout', {bubbles:true}));
+      if (firstResult.getBoundingClientRect().top !== resultTop)
+        throw Error('A result moved before the click finished');
+      firstResult.dispatchEvent(new MouseEvent('mouseup', {bubbles:true}));
+      true
+      """)
+    try await wait("!prefixes.getClientRects().length")
+    _ = try await page.evaluateJavaScript(
+      """
+      articleSearch.value = '';
+      articleSearch.dispatchEvent(new Event('input', {bubbles:true}));
+      document.querySelector('#studio-home-button').click();
+      true
+      """)
+    try await wait("document.querySelector('#studio-title') === document.activeElement")
+    _ = try await page.evaluateJavaScript(
+      "document.querySelector('#studio-home [data-group=recent] button').click(); true")
     try await wait(
       "document.querySelector('#body')?.value.includes('Original') && !document.querySelector('#insert-block-btn')?.disabled"
     )
@@ -626,25 +729,94 @@ extension BrowserWorkbenchDraftsTests {
     }
     window.setContentSize(NSSize(width: 390, height: 844))
     page.setFrameSize(NSSize(width: 390, height: 844))
-    try await wait("window.innerWidth === 390")
+    try await wait(
+      """
+      window.innerWidth === 390 && (() => {
+        const input = document.getElementById('body');
+        if (!input.getClientRects().length || input.disabled || input.readOnly) return false;
+        input.focus({preventScroll:true});
+        return document.activeElement === input;
+      })()
+      """)
     _ = try await page.evaluateJavaScript(
       """
       (() => {
         const input = document.getElementById('body');
-        input.focus();
+        if (document.activeElement !== input) throw Error('lost focus before typing');
         input.setSelectionRange(0,0);
-        input.dispatchEvent(new KeyboardEvent('keydown', {key:'/', bubbles:true, cancelable:true}));
+        const key = new KeyboardEvent('keydown', {key:'/', bubbles:true, cancelable:true});
+        if (!input.dispatchEvent(key)) throw Error('slash intercepted before text input');
+        input.setRangeText('/', 0, 0, 'end');
+        input.dispatchEvent(new InputEvent('input', {inputType:'insertText', data:'/', bubbles:true}));
+        if (document.activeElement !== input) throw Error('lost focus on input');
+        return true;
+      })()
+      """)
+    try await wait(
+      """
+      document.activeElement === document.getElementById('body') && !document.querySelector('dialog[open]') &&
+      document.querySelectorAll('#completionPopover [role=option]').length >= 6 &&
+      document.querySelector('#body').getAttribute('aria-expanded') === 'true' &&
+      document.querySelector('#completionPopover').getBoundingClientRect().right <= innerWidth
+      """)
+    _ = try await page.evaluateJavaScript(
+      """
+      (() => {
+        const input = document.getElementById('body');
+        input.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+        if (!input.value.startsWith('/') || input.getAttribute('aria-expanded') !== 'false')
+          throw Error('cancel must keep a literal slash');
+        input.setRangeText('', 0, 1, 'start');
+        input.dispatchEvent(new InputEvent('input', {inputType:'deleteContentBackward', bubbles:true}));
+        document.getElementById('format-more').click();
         return true;
       })()
       """)
     try await wait("document.querySelectorAll('#format-menu[open] .tool-picks button').length >= 6")
     _ = try await page.evaluateJavaScript(
-      "document.getElementById('format-menu').close(); document.getElementById('studio-home-button').click(); true"
-    )
-    try await wait("document.querySelector('#studio-home[open] .studio-grid button')")
+      """
+      document.getElementById('format-menu').close();
+      document.getElementById('autosave-mac').checked = false;
+      const articleText = document.getElementById('body');
+      const beforeHome = articleText.value;
+      articleText.value = '';
+      articleText.dispatchEvent(new Event('input',{bubbles:true}));
+      true
+      """)
+    try await wait(
+      """
+      articleText.matches(':placeholder-shown') && articleText.placeholder.includes('/') &&
+      articleText.placeholder.includes('[[') && articleText.placeholder.includes('粘贴图片') &&
+      (document.querySelector('#library-nav').hidden || articleText.placeholder.includes('@')) &&
+      getComputedStyle(articleText,'::placeholder').color !== 'rgba(0, 0, 0, 0)'
+      """)
     _ = try await page.evaluateJavaScript(
       """
-      document.getElementById('studio-home').close();
+      articleText.value = beforeHome;
+      articleText.setRangeText('!',0,0,'end');
+      articleText.dispatchEvent(new Event('input',{bubbles:true}));
+      articleText.setSelectionRange(2,5);
+      document.getElementById('studio-home-button').click();
+      true
+      """)
+    try await wait(
+      """
+      document.querySelector('#studio-resume') && document.querySelector('#editor').hidden &&
+      document.querySelectorAll('#studio-content [data-group=review] button').length === 1 &&
+      !document.querySelector('dialog[open]') && document.querySelector('#inspector').hidden
+      """)
+    _ = try await page.evaluateJavaScript("document.getElementById('studio-resume').click(); true")
+    try await wait(
+      """
+      document.getElementById('empty-editor').hidden && !document.getElementById('editor').hidden &&
+      articleText.value === '!' + beforeHome && articleText.selectionStart === 2 && articleText.selectionEnd === 5 &&
+      document.activeElement === articleText
+      """)
+    _ = try await page.evaluateJavaScript(
+      """
+      articleText.setRangeText('',0,1,'start');
+      articleText.dispatchEvent(new Event('input',{bubbles:true}));
+      document.getElementById('autosave-mac').checked = true;
       document.getElementById('offline-shelf').click();
       document.querySelector('#studio-offline section .primary')?.click();
       document.querySelector('#studio-offline .button-row button')?.click();
@@ -669,7 +841,13 @@ extension BrowserWorkbenchDraftsTests {
       !document.getElementById('body').value.includes('Offline review')
       """)
     _ = try await page.evaluateJavaScript(
-      "document.getElementById('studio-offline').close(); document.querySelector('#insert-block-btn').click(); true"
+      """
+      document.getElementById('studio-offline').close();
+      articleText.setSelectionRange(1, 4, 'backward');
+      const beforeBlock = articleText.value;
+      document.querySelector('#insert-block-btn').click();
+      true
+      """
     )
     try await wait("!!document.querySelector('#insert-block-dialog[open]')")
 
@@ -701,6 +879,18 @@ extension BrowserWorkbenchDraftsTests {
     try await wait(
       "!document.querySelector('#insert-block-dialog') && document.querySelector('#body').value.includes('| 列 1 | 列 2 | 列 3 |')"
     )
+    _ = try await page.evaluateJavaScript(
+      """
+      articleText.dispatchEvent(new InputEvent('beforeinput', {
+        bubbles:true, cancelable:true, inputType:'historyUndo'
+      }));
+      true
+      """)
+    try await wait(
+      """
+      articleText.value === beforeBlock && articleText.selectionStart === 1 &&
+      articleText.selectionEnd === 4 && articleText.selectionDirection === 'backward'
+      """)
 
     // 2. iPad portrait viewport (744x940): verify the site drawer, its scrim and horizontal fit.
     window.setContentSize(NSSize(width: 744, height: 940))

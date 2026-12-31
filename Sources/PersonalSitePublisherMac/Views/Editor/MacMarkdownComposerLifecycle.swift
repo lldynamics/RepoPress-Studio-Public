@@ -1,7 +1,183 @@
 import Foundation
-import PublishingWorkbenchCore
+import SwiftUI
 
 extension MacMarkdownComposerView {
+  private var editorWorkspaceLifecycle: some View {
+    editorWorkspaceContent
+      .onChange(of: commandActions.sceneCommandPresentation, initial: true) { _, _ in
+        guard isActiveEditorPane else { return }
+        sceneCommandRouter.registerMarkdownEditor(
+          commandActions,
+          owner: sceneCommandOwnerID
+        )
+      }
+      .onChange(of: isActiveEditorPane) { _, isActive in
+        if isActive { activateEditorPane() }
+      }
+      .task {
+        await restoreEditorAfterMount()
+      }
+      .task(id: duplicateTitleWarningResolutionKey) { await resolveDuplicateTitleWarning() }
+      .task(id: markdownSelectionBubbleTaskID) {
+        let selection = selectedRange
+        guard selection.length > 0, !Task.isCancelled else { return }
+
+        guard
+          let selectionGeneration = selectionBubblePresentationState.selectionDidChange(
+            to: selection
+          )
+        else {
+          return
+        }
+        do {
+          try await Task.sleep(for: MarkdownSelectionBubblePresentationState.presentationDelay)
+        } catch {
+          return
+        }
+        guard !Task.isCancelled else { return }
+        selectionBubblePresentationState.revealIfCurrentSelection(
+          selection,
+          generation: selectionGeneration
+        )
+      }
+      .onChange(of: editorState.editorFocusRequest?.id) { _, _ in
+        applyEditorFocusRequest()
+      }
+      .onReceive(
+        NotificationCenter.default.publisher(for: .markdownLocalPreviewDiagnosticJumpRequested)
+      ) {
+        notification in
+        guard let request = notification.object as? MarkdownLocalPreviewDiagnosticJumpRequest,
+          request.draftID == draft.id,
+          workspaceWindowIsKey
+        else {
+          return
+        }
+        jumpToMarkdownLine(request.line)
+      }
+      .onChange(of: workspaceWindowIsKey) { _, isKeyWindow in
+        // A legacy Store request can arrive while this editor is behind a
+        // sheet. It remains unconsumed until this window becomes key; owned
+        // requests still reject every non-owner and every replay.
+        if !isKeyWindow { editorSessionState.liveEditingController.pause() }
+        guard isKeyWindow else { return }
+        syncActiveEditorSelection()
+        applyEditorFocusRequest()
+      }
+      .onChange(of: selectedRange) { oldRange, newRange in
+        // AppKit coalesces text and selection bindings separately. Re-evaluate
+        // when the caret arrives after the text so a valid slash trigger is not
+        // lost merely because the body observer ran with the previous range.
+        checkSlashCommandTrigger()
+        selectionBubblePresentationState.selectionDidChange(to: newRange)
+        if !NSEqualRanges(oldRange, newRange) {
+          if let selectionEditPreview,
+            !NSEqualRanges(selectionEditPreview.range, newRange)
+          {
+            self.selectionEditPreview = nil
+            isInlineSelectionAIAction = false
+          }
+        }
+        syncActiveEditorSelection()
+        refreshMarkdownCursorContextSnapshot()
+        syncCompletionPopoverDismissalState()
+        saveCurrentEditorSession()
+        reconcileInlineGhostText()
+      }
+      .onChange(of: editorBody) { _, _ in
+        aiActions.invalidateInlineStructuredEditReviewIfStale(for: draft, body: editorBody)
+        reconcileInlineGhostText(with: editorBody)
+        zenModeController.handleTypingActivity()
+        checkSlashCommandTrigger()
+        refreshMarkdownCursorContextSnapshot()
+        syncCompletionPopoverDismissalState()
+        pendingFindReplacePreview = nil
+      }
+  }
+
+  private func findCriteriaDidChange() {
+    editorSessionState.findReplacePlanningCoordinator.cancel()
+    findReplaceMessage = ""
+    refreshFindMatchSnapshot()
+    saveCurrentEditorSession()
+  }
+
+  var editorWorkspaceDocumentLifecycle: some View {
+    editorWorkspaceLifecycle
+      .onChange(of: isRealtimeAnalysisEnabled) { _, isEnabled in
+        if isEnabled {
+          scheduleMarkdownAnalysis(isAutomatic: true)
+        } else {
+          invalidateMarkdownAnalysis()
+        }
+      }
+      .onChange(of: isFrontMatterSelection) { _, isSelected in
+        if isSelected {
+          cancelInlineGhostText()
+          guard workspaceWindowIsKey, let windowID = workspaceWindowSession?.windowID else {
+            return
+          }
+          store.clearActiveEditorSelection(
+            for: draft.id,
+            windowID: windowID
+          )
+        } else {
+          syncActiveEditorSelection()
+        }
+      }
+      .onChange(of: findQuery) { _, _ in findCriteriaDidChange() }
+      .onChange(of: findOptions) { _, _ in findCriteriaDidChange() }
+      .onChange(of: replacementText) { _, _ in
+        editorSessionState.findReplacePlanningCoordinator.cancel()
+        saveCurrentEditorSession()
+      }
+      .onChange(of: isFindReplacePresented) { _, _ in
+        if !isFindReplacePresented {
+          findScopeSnapshot = nil
+          if findScope == .selection { findScope = .body }
+          discardPendingFindReplacePreview()
+        }
+        saveCurrentEditorSession()
+      }
+      .onChange(of: editorBodyRevision) { _, _ in
+        editorSessionState.findReplacePlanningCoordinator.cancel()
+        if pendingFindReplacePreview != nil { pendingFindReplacePreview = nil }
+        refreshFindMatchSnapshot()
+      }
+      .modifier(
+        MarkdownDocumentSynchronizationModifier(
+          editorDocument: editorDocument,
+          editorBody: editorBody,
+          canonicalFrontMatter: canonicalFrontMatter,
+          onEditorDocumentChange: applyEditorDocument,
+          onEditorBodyChange: handleEditorBodyChange,
+          onCanonicalFrontMatterChange: handleCanonicalFrontMatterChange
+        )
+      )
+      .onChange(of: draft.bodyMarkdown) { _, _ in
+        aiActions.invalidateInlineStructuredEditReviewIfStale(for: draft, body: editorBody)
+        syncEditorBodyFromStore()
+      }
+      .onChange(of: draft.editorObservationProjection) { _, _ in
+        aiActions.invalidateInlineStructuredEditReviewIfStale(for: draft, body: editorBody)
+      }
+      .onChange(of: editorEditRequest?.id) { _, requestID in
+        if pendingDuplicateTitleRemoval?.requestID != requestID {
+          pendingDuplicateTitleRemoval = nil
+        }
+        if let pending = pendingAttachmentInsertion, pending.requestID != requestID {
+          cancelAttachmentImport()
+        }
+      }
+      .onChange(of: editorBufferRevision) { _, _ in
+        syncEditorBodyFromStore()
+      }
+      .onChange(of: draft.id) { oldDraftID, _ in
+        handleComposerDraftChange(from: oldDraftID)
+        configureSplitPreviewCallbacks()
+      }
+  }
+
   /// AppKit-hosted test and preview composers do not receive a workspace
   /// window session. They still need a stable owner for Front Matter recovery,
   /// without granting that fallback identity any selection authority.
@@ -79,26 +255,5 @@ extension MacMarkdownComposerView {
     store.clearActiveEditorSelection(
       for: draft.id, windowID: windowID
     )
-  }
-}
-
-extension MarkdownFrontMatterEditingIssue {
-  var workbenchMessage: String {
-    switch self {
-    case .invalidDelimiter:
-      return String(localized: "起止分隔符缺失或与当前站点的 Front Matter 格式不匹配。")
-    case .concurrentBodyChange:
-      return String(localized: "另一窗口已修改正文；恢复原文仍保留，未覆盖另一窗口的内容。")
-    case .malformedLine(let line):
-      return String(localized: "第 \(line) 行不是有效的键值格式。")
-    case .missingDate:
-      return String(localized: "缺少必需的 date 字段。")
-    case .invalidDate:
-      return String(localized: "date 字段不是有效日期。")
-    case .invalidDraftFlag:
-      return String(localized: "draft 字段必须使用有效的布尔值。")
-    case .invalidVisibility:
-      return String(localized: "visibility 字段不是受支持的可见性值。")
-    }
   }
 }

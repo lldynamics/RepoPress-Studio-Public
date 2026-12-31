@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import PublishingBackupCore
 import PublishingDomainContracts
@@ -16,11 +17,7 @@ final class WorkspaceExchangeMetadataRoundTripTests: XCTestCase {
     ]
 
     for (altText, caption) in samples {
-      let fixtureURL = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent()
-        .deletingLastPathComponent()
-        .appendingPathComponent("Fixtures/portable-workspace-v1.json")
-      var payload = try WorkspaceExchangeCodec.decode(Data(contentsOf: fixtureURL)).payload
+      var payload = try WorkspaceExchangeCodec.decode(WorkspaceExchangeImportFixture.data()).payload
       payload.drafts[0].attachments[0].altText = altText
       payload.drafts[0].attachments[0].caption = caption
       let sourceDraft = try XCTUnwrap(payload.drafts.first)
@@ -712,9 +709,24 @@ final class WorkspaceExchangeSharedFixtureTests: XCTestCase {
   }
 }
 
-@MainActor
-final class WorkspaceExchangeNASInteropTests: XCTestCase {
-  private static let tinyPNG = Data([
+enum WorkspaceExchangeImportFixture {
+  // The shared v1 golden file fixes the wire digest, but its PNG has a malformed
+  // IDAT length. Exercise the default privacy checks with the valid NAS test image.
+  static func data() throws -> Data {
+    let fixtureURL = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("Fixtures/portable-workspace-v1.json")
+    let golden = try WorkspaceExchangeCodec.decode(Data(contentsOf: fixtureURL))
+    var payload = golden.payload
+    var cover = try XCTUnwrap(payload.drafts.first?.attachments.first)
+    cover.bytes = tinyPNG
+    cover.sha256 = SHA256.hash(data: tinyPNG).map { String(format: "%02x", $0) }.joined()
+    payload.drafts[0].attachments[0] = cover
+    return try WorkspaceExchangeCodec.encode(payload, createdAt: golden.manifest.createdAt)
+  }
+
+  static let tinyPNG = Data([
     0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
     0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
     0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
@@ -725,6 +737,11 @@ final class WorkspaceExchangeNASInteropTests: XCTestCase {
     0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
     0x44, 0xAE, 0x42, 0x60, 0x82,
   ])
+}
+
+@MainActor
+final class WorkspaceExchangeNASInteropTests: XCTestCase {
+  private static let tinyPNG = WorkspaceExchangeImportFixture.tinyPNG
 
   private func repositoryRootURL() -> URL {
     URL(fileURLWithPath: #filePath)
@@ -1068,8 +1085,18 @@ final class WorkspaceExchangeNASInteropTests: XCTestCase {
         logOperation: () => {}
       };
       const preview = previewWorkspaceExchange({ data: v2Raw, markdownStore });
+      const { default: assert } = await import('node:assert/strict');
+      for (const [data, previewSHA256] of [[v2Raw, undefined], [v3Raw, preview.previewSHA256]]) {
+        await assert.rejects(importWorkspaceExchange({
+          data, previewSHA256, destination: 'siteDraft', confirmed: true,
+          markdownStore, mediaStore, database
+        }), { status: 409 });
+      }
+      assert.equal(savedDocs.length, 0);
+      assert.equal(importedMedia.length, 0);
+      assert.deepEqual(savedGoals, {});
       const imported = await importWorkspaceExchange({
-        data: v2Raw, destination: 'siteDraft', confirmed: true,
+        data: v2Raw, previewSHA256: preview.previewSHA256, destination: 'siteDraft', confirmed: true,
         markdownStore, mediaStore, database
       });
       writeFileSync(outPath, JSON.stringify({

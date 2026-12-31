@@ -50,11 +50,13 @@ public enum MarkdownWritingStatisticsService {
   public static func savedBodyChange(from previous: String, to current: String)
     -> MarkdownSavedBodyChange
   {
-    let old = writingUnits(in: previous)
-    let new = writingUnits(in: current)
-    let net = new.count - old.count
-    guard old.count <= maximumRecordedDiffUnits, new.count <= maximumRecordedDiffUnits else {
-      return MarkdownSavedBodyChange(currentWritingUnits: new.count, netWritingUnits: net)
+    var before: [String]? = []
+    let oldCount = scan(previous, units: &before).writingUnitCount
+    var after: [String]? = before == nil ? nil : []
+    let newCount = scan(current, units: &after).writingUnitCount
+    let net = newCount - oldCount
+    guard let old = before, let new = after else {
+      return MarkdownSavedBodyChange(currentWritingUnits: newCount, netWritingUnits: net)
     }
     var prefix = 0
     while prefix < min(old.count, new.count), old[prefix] == new[prefix] { prefix += 1 }
@@ -80,58 +82,61 @@ public enum MarkdownWritingStatisticsService {
       addedWritingUnits: additions, removedWritingUnits: deletions)
   }
 
-  private static func writingUnits(in text: String) -> [String] {
-    var units: [String] = []
+  public static func statistics(in text: String) -> MarkdownWritingStatistics {
+    var units: [String]?
+    return scan(text, units: &units)
+  }
+
+  /// Drop the bounded diff tokens as soon as only net counts can be reported.
+  private static func scan(_ text: String, units: inout [String]?) -> MarkdownWritingStatistics {
+    var han = 0
+    var words = 0
+    var insideWord = false
     var word = ""
-    func flushWord() {
+    func flush() {
       if !word.isEmpty {
-        units.append(word)
+        units?.append(word)
         word = ""
       }
+      insideWord = false
     }
     for scalar in text.unicodeScalars {
-      if scalar.properties.isIdeographic {
-        flushWord()
-        units.append(String(scalar))
+      // The basic CJK unified block is entirely ideographic. Leave all
+      // extensions, compatibility forms and symbols to Unicode properties.
+      if (0x4E00...0x9FFF).contains(scalar.value)
+        || (!scalar.isASCII && scalar.properties.isIdeographic)
+      {
+        flush()
+        han += 1
+        if han + words > maximumRecordedDiffUnits { units = nil }
+        units?.append(String(scalar))
       } else if isWordScalar(scalar) {
-        word.unicodeScalars.append(scalar)
-      } else if isCombiningMark(scalar) {
-        if !word.isEmpty { word.unicodeScalars.append(scalar) }
-      } else {
-        flushWord()
-      }
-    }
-    flushWord()
-    return units
-  }
-
-  public static func statistics(in text: String) -> MarkdownWritingStatistics {
-    var hanCharacterCount = 0
-    var wordCount = 0
-    var isInsideWord = false
-
-    for scalar in text.unicodeScalars {
-      if scalar.properties.isIdeographic {
-        hanCharacterCount += 1
-        isInsideWord = false
-      } else if isWordScalar(scalar) {
-        if !isInsideWord {
-          wordCount += 1
-          isInsideWord = true
+        if !insideWord {
+          words += 1
+          insideWord = true
+          if han + words > maximumRecordedDiffUnits { units = nil }
         }
-      } else if !isCombiningMark(scalar) {
-        isInsideWord = false
+        if units != nil { word.unicodeScalars.append(scalar) }
+      } else if !scalar.isASCII && isCombiningMark(scalar) {
+        if insideWord && units != nil { word.unicodeScalars.append(scalar) }
+      } else {
+        flush()
       }
     }
-
-    return MarkdownWritingStatistics(
-      hanCharacterCount: hanCharacterCount,
-      wordCount: wordCount
-    )
+    flush()
+    return MarkdownWritingStatistics(hanCharacterCount: han, wordCount: words)
   }
 
+  private static let wordScalars = CharacterSet.alphanumerics
+
+  // ASCII has no ideographs or combining marks. Use the Unicode character
+  // set for the remaining scalars after the scanner has counted ideographs.
   private static func isWordScalar(_ scalar: UnicodeScalar) -> Bool {
-    !scalar.properties.isIdeographic && CharacterSet.alphanumerics.contains(scalar)
+    switch scalar.value {
+    case 48...57, 65...90, 97...122: true
+    case 0...127: false
+    default: wordScalars.contains(scalar)
+    }
   }
 
   private static func isCombiningMark(_ scalar: UnicodeScalar) -> Bool {

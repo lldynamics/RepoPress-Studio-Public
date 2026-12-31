@@ -963,7 +963,7 @@ final class BrowserWorkbenchTransportEnhancementsTests: XCTestCase {
 }
 
 @MainActor
-private final class LoopbackTCPClient {
+final class LoopbackTCPClient {
   private var connection: NWConnection?
   private var buffer = Data()
   private var seenText = ""

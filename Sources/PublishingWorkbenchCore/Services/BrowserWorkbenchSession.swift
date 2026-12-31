@@ -170,6 +170,7 @@ public final class BrowserWorkbenchSession {
         var row: [String: Any] = [
           "id": draft.id.uuidString, "title": draft.title, "siteDraft": draft.draft,
           "articleState": draft.articleState.rawValue,
+          "isPrivate": isPrivate(draft, profile: profile),
           "summary": String(draft.summary.prefix(140)),
           "version": version(draft, store: store),
           "route": Self.previewRoute(draft, profile: profile),
@@ -205,6 +206,9 @@ public final class BrowserWorkbenchSession {
         "tags": Set(drafts.flatMap(\.tags)).sorted(),
         "categories": Set(drafts.flatMap(\.categories)).sorted(),
       ]
+      if optionalBoolean(payload["writingSync"]) == true, enabledAreas.contains("writing") {
+        result["writingPreferences"] = try sharedWritingPreferences(store: store, drafts: drafts)
+      }
       if let position = writingHandoff(includeLocal: includeLocal) {
         result["handoff"] = position.browserFields
       }
@@ -375,7 +379,10 @@ public final class BrowserWorkbenchSession {
       try requireWritable(store)
       let draft = try matchingDraft(
         payload, store: store, includeLocal: allowsLocalDraft(payload))
-      guard store.createManualVersion(for: draft.id) else { throw Self.conflict }
+      guard store.createManualVersion(for: draft.id) else {
+        throw BrowserWorkbenchFailure(
+          status: 409, message: "未新建版本。请在 Mac 核对内容是否重复，以及版本历史和保存状态。")
+      }
       return ["saved": true]
     case "/api/versions", "/api/version-diff":
       let allowLocal = allowsLocalDraft(payload)
@@ -529,7 +536,7 @@ public final class BrowserWorkbenchSession {
     case "/api/publish/preflight":
       return try await publishPreflight(payload, store: store)
     case "/api/publish/receipt":
-      return try publishReceipt(payload, store: store, owner: publicationOwner)
+      return try await publishReceipt(payload, store: store, owner: publicationOwner)
     case "/api/publish/status":
       return publishStatus(payload, store: store)
     case "/api/transfer-to-site":

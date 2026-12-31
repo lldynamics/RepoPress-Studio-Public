@@ -268,9 +268,14 @@ final class ArticleTranslationIntegrationTests: XCTestCase {
 
   func testPublishingMetadataDoesNotExpireTranslationButWordsDo() throws {
     let profile = SiteProfile.defaultProfile
+    let calendar = Calendar(identifier: .gregorian)
+    let sourceDate = try XCTUnwrap(
+      calendar.date(from: DateComponents(year: 2025, month: 12, day: 30, hour: 12))
+    )
     let source = ArticleDraft(
       siteProfileID: profile.id,
       title: "原稿",
+      date: sourceDate,
       slug: "source",
       summary: "原摘要",
       bodyMarkdown: String(repeating: "原稿正文。", count: 20)
@@ -288,8 +293,9 @@ final class ArticleTranslationIntegrationTests: XCTestCase {
     var published = source
     published.status = .published
     published.draft = false
-    published.date = published.date.addingTimeInterval(86_400)
+    published.date = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: sourceDate))
     published.tags = ["new-tag"]
+    XCTAssertEqual(profile.markdownPath(for: source), profile.markdownPath(for: published))
     XCTAssertNotEqual(source.repositoryContentFingerprint, published.repositoryContentFingerprint)
     XCTAssertEqual(source.translationContentFingerprint, published.translationContentFingerprint)
     XCTAssertEqual(translated.translationFreshness(source: published, profile: profile), .current)
@@ -300,6 +306,13 @@ final class ArticleTranslationIntegrationTests: XCTestCase {
       includeRepositoryReadiness: false
     )
     XCTAssertFalse(publishedIssues.contains { $0.title == "译文已过期" })
+
+    // The default path includes the year. Crossing New Year moves the source even with identical text.
+    var moved = published
+    moved.date = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: published.date))
+    XCTAssertEqual(moved.translationContentFingerprint, published.translationContentFingerprint)
+    XCTAssertNotEqual(profile.markdownPath(for: moved), profile.markdownPath(for: published))
+    XCTAssertEqual(translated.translationFreshness(source: moved, profile: profile), .stale)
 
     published.summary = "修改后的摘要"
     XCTAssertEqual(translated.translationFreshness(source: published, profile: profile), .stale)

@@ -33,6 +33,7 @@ class VerifyCloudSignatureTests(unittest.TestCase):
             "com.apple.developer.ubiquity-container-identifiers": [cloud.CONTAINER],
             "com.apple.developer.icloud-services": ["CloudKit", "CloudDocuments"],
         }
+        self.rights["com.apple.security.application-groups"] = [cloud.APP_GROUP]
         self.profile_data = {
             "ExpirationDate": datetime.now(timezone.utc) + timedelta(days=7),
             "Entitlements": dict(self.rights),
@@ -56,6 +57,29 @@ class VerifyCloudSignatureTests(unittest.TestCase):
 
     def test_matching_profile_and_signer_pass(self) -> None:
         self.verify()
+
+    def test_signature_requires_exact_rights(self) -> None:
+        for key in ("com.apple.security.cs.allow-jit", "com.apple.security.network.server",
+                    "com.apple.developer.associated-domains", "com.apple.security.get-task-allow"):
+            with self.subTest(key=key):
+                self.rights[key] = False
+                with self.assertRaisesRegex(ValueError, "key mismatch"):
+                    self.verify()
+                del self.rights[key]
+        self.rights["com.apple.developer.icloud-container-identifiers"] = [cloud.CONTAINER, "extra"]
+        with self.assertRaisesRegex(ValueError, "value mismatch"):
+            self.verify()
+
+    def test_development_requires_boolean_debug_permission(self) -> None:
+        self.rights.update({"com.apple.developer.icloud-container-environment": "Development",
+                            "com.apple.developer.aps-environment": "development",
+                            "com.apple.security.get-task-allow": True})
+        self.profile_data["Entitlements"] = dict(self.rights)
+        with patch.object(cloud, "output", side_effect=self.fake_output):
+            cloud.verify(self.profile, self.app, "Development")
+            self.rights["com.apple.security.get-task-allow"] = 1
+            with self.assertRaisesRegex(ValueError, "value mismatch"):
+                cloud.verify(self.profile, self.app, "Development")
 
     def test_different_signing_certificate_fails(self) -> None:
         self.signer = b"another-team-certificate"
@@ -144,6 +168,7 @@ class VerifyCloudSignatureTests(unittest.TestCase):
             "com.apple.developer.ubiquity-container-identifiers": ["iCloud.com.example.CustomApp"],
             "com.apple.developer.icloud-services": ["CloudKit", "CloudDocuments"],
         }
+        self.rights["com.apple.security.application-groups"] = ["ABCDE12345.group.com.example.CustomApp"]
         self.profile_data["Entitlements"] = dict(self.rights)
         with patch.object(cloud, "output", side_effect=self.fake_output):
             cloud.verify(self.profile, custom_app, "Production", root=custom_root)

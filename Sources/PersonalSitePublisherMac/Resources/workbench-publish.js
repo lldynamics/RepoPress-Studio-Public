@@ -47,15 +47,31 @@
       return result(ui("修改已暂存于浏览器，尚未保存到 Mac"), 'dirty');
     }
     if (offline) return result(ui("离线，等待重新连接"), 'offline');
+    switch (article.saveProgress) {
+      case 'applicationFailed': return result(ui("保存到软件失败"), 'conflict');
+      case 'projectFailed': return result(ui("项目保存失败"), 'conflict');
+      case 'applicationSaving': return result(ui("正在保存到软件…"), 'saving');
+      case 'projectSaving': return result(ui("正在保存到项目…"), 'saving');
+      case 'unbound': return result(ui("已保存在软件，尚未写入项目"));
+    }
     if (local) return result(ui("已保存到本地草稿。"));
-    if (article.filePending) return result(ui("工作区已保存，项目文件待写入"));
+    if (article.filePending) return result(ui("工作区已保存，项目文件待写入"), "dirty");
     if (['waitingForDeployment', 'verifyingArticle'].includes(article.publicationStage)) {
       return result(ui("已推送，尚未确认上线"));
     }
     if (['verifiedOnline', 'deployed'].includes(article.publicationStage)) return result(ui("线上版本与此提交一致"));
     if (article.publicationStage === 'pushed') return result(ui("已推送，尚未确认上线"));
     if (article.publicationStage === 'committedLocally') return result(ui("仅保存在本地仓库"));
+    if (article.publicationStage === 'needsAttention') return result(ui("发布需要核对"), 'conflict');
+    if (article.saveProgress === 'project') return result(ui("已保存到项目"));
     return result(linux ? ui("已写入站点文件。") : ui("当前为 Mac 已保存版本"));
+  }
+
+  function updateProgress(article, received) {
+    const keys = ['publicationStage', 'articleState', 'filePending', 'saveProgress'];
+    const changed = keys.some(key => article[key] !== received[key]);
+    if (changed) for (const key of keys) article[key] = received[key];
+    return changed;
   }
 
   function formatPublishReceiptStatus(receipt, uiFn = key => key) {
@@ -476,7 +492,7 @@
     };
   }
 
-  const exported = {
+  const exported = { updateProgress,
     PREFLIGHT_FIELDS, fileGroups, renderManifest,
     validatePublishPlan,
     savePresentation,

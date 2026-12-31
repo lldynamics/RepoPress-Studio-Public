@@ -37,7 +37,7 @@ final class ArticleInspectorPresentationState: ObservableObject {
   /// A publishing repair must expose its field before the caller scrolls to it.
   func revealMetadataField(_ field: String, for draftID: UUID, section: WorkspaceSection) {
     setExpanded(true, group: .metadata, for: draftID, section: section)
-    if field == "slug" {
+    if field == "slug" || field == "date" {
       expandedAdvancedMetadata.insert(SelectionKey(draftID: draftID, section: section))
     }
   }

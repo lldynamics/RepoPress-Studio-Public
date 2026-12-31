@@ -170,6 +170,14 @@
     $('compare-swap').onclick = swap;
     const chapters = $('compare-chapters'), diff = $('compare-diff'), changes = $('compare-changes');
     const pressed = button => button.getAttribute('aria-pressed') === 'true';
+    function updateScrollHint() {
+      let hint;
+      if (pressed(diff)) hint = ui('查看差异时暂停同步滚动，关闭“差异”可返回对照。');
+      else if (!pressed(sync)) hint = ui('开启“同步滚动”，滚动任一篇即可联动。');
+      else if (pressed(chapters)) hint = ui('按同名、同级标题对齐，无匹配时按比例滚动。');
+      else hint = ui('正按比例同步，点“按章节”可对齐相同标题。');
+      $('compare-scroll-hint').textContent = hint;
+    }
     $('compare-refresh').onclick = refresh;
     function renderChanges() {
       const { rows, truncated } = core.comparisonChanges(reference.value, source.value);
@@ -189,6 +197,7 @@
       diff.setAttribute('aria-pressed', String(show));
       changes.hidden = !show;
       reference.hidden = sync.disabled = chapters.disabled = show;
+      updateScrollHint();
       if (show) renderChanges();
       else changes.replaceChildren();
     }
@@ -246,6 +255,7 @@
       const enabled = !pressed(chapters);
       chapters.setAttribute('aria-pressed', String(enabled));
       sync.setAttribute('aria-pressed', 'true');
+      updateScrollHint();
       align(source, reference);
     };
     // A programmatic scroll emits an asynchronous event. Ignore only its exact echo.
@@ -268,6 +278,7 @@
     sync.onclick = () => {
       sync.setAttribute('aria-pressed', String(!pressed(sync)));
       if (!pressed(sync)) chapters.setAttribute('aria-pressed', 'false');
+      updateScrollHint();
       align(source, reference);
     };
     return {
@@ -281,6 +292,7 @@
         const title = doc.title || ui('无标题文章');
         $('comparison-title').textContent = $('comparison-title').title = title;
         reference.value = doc.body;
+        updateScrollHint();
         if (pressed(diff)) renderChanges();
         panel.hidden = false;
         reference.scrollTop = top;
@@ -300,93 +312,58 @@
     };
   }
 
-  function initSplitters(getElement) {
-    const configs = window.RepoPressTools.splitters(getElement);
-    const profile = () => innerWidth<651?'phone':innerWidth<1101?'tablet':'desktop';
-    for (const cfg of configs) {
-      let currentValue = null;
-      let sizeClass=profile();
-      const storageKey=()=>cfg.storageKey+'.'+sizeClass;
-      function restore() {
-        try {
-        const saved = parseFloat(localStorage.getItem(storageKey()) ?? localStorage.getItem(cfg.storageKey) ?? '');
-        if (Number.isFinite(saved) && saved >= cfg.min && saved <= cfg.max) {
-          currentValue = saved;
-          document.documentElement.style.setProperty(cfg.cssProp, saved + cfg.unit);
-        }
-        } catch {}
-      }
-      restore();
-
-      const splitter = getElement(cfg.id);
-      if (!splitter) continue;
-      splitter.setAttribute('aria-valuemin', String(cfg.min));
-      splitter.setAttribute('aria-valuemax', String(cfg.max));
-
-      const applyValue = (next, persist) => {
-        const clamped = Math.round(Math.min(cfg.max, Math.max(cfg.min, next)) * 10) / 10;
-        currentValue = clamped;
-        document.documentElement.style.setProperty(cfg.cssProp, clamped + cfg.unit);
-        splitter.setAttribute('aria-valuenow', String(Math.round(clamped)));
-        if (persist) {
-          try { localStorage.setItem(storageKey(), String(clamped)); } catch {}
-        }
-      };
-      const initialVal = currentValue ?? (cfg.unit === '%' ? 50 : Math.round(cfg.measure()));
-      splitter.setAttribute('aria-valuenow', String(Math.round(Math.min(cfg.max, Math.max(cfg.min, initialVal)))));
-
-      window.addEventListener('resize',()=>{
-        if (profile()===sizeClass) return;
-        sizeClass=profile();
-        document.documentElement.style.removeProperty(cfg.cssProp);
-        currentValue=null;restore();
-        splitter.setAttribute('aria-valuenow',String(Math.round(currentValue ?? (cfg.unit==='%'?50:cfg.measure()))));
-      });
-      splitter.addEventListener('pointerdown', event => {
-        if (event.button !== 0) return;
-        event.preventDefault();
-        const coordinate = cfg.id === 'editorSplitter' && innerWidth < 900 ? 'clientY' : 'clientX';
-        const startX = event[coordinate];
-        const startWidth = cfg.measure();
-        splitter.classList.add('dragging');
-        splitter.setPointerCapture?.(event.pointerId);
-
-        const onMove = moveEvent => {
-          applyValue(cfg.compute(startWidth, moveEvent[coordinate] - startX), false);
-        };
-        const onEnd = endEvent => {
-          splitter.classList.remove('dragging');
-          window.removeEventListener('pointermove', onMove);
-          window.removeEventListener('pointerup', onEnd);
-          window.removeEventListener('pointercancel', onEnd);
-          applyValue(cfg.compute(startWidth, endEvent[coordinate] - startX), true);
-        };
-        window.addEventListener('pointermove', onMove);
-        window.addEventListener('pointerup', onEnd);
-        window.addEventListener('pointercancel', onEnd);
-      });
-
-      splitter.addEventListener('keydown', event => {
-        if (event.key === 'Home') {
-          event.preventDefault();
-          applyValue(cfg.min, true);
-          return;
-        }
-        if (event.key === 'End') {
-          event.preventDefault();
-          applyValue(cfg.max, true);
-          return;
-        }
-        const keys = cfg.id === 'editorSplitter' && innerWidth < 900 ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight'];
-        if (!keys.includes(event.key)) return;
-        event.preventDefault();
-        const dir = event.key === keys[1] ? 1 : -1;
-        const sign = cfg.id === 'inspectorSplitter' ? -dir : dir;
-        const delta = (event.shiftKey ? cfg.bigStep : cfg.step) * sign;
-        const base = currentValue ?? (cfg.unit === '%' ? 50 : cfg.measure());
-        applyValue(base + delta, true);
-      });
+  // Only index attached rows for this render. Never retain recovery copies, bodies
+  // or search hits, and never reattach a row from another workspace.
+  const cardStates = new WeakMap();
+  function writingRows(list, site, render) {
+    const cards = new Map(), headers = new Map();
+    const previous = Array.from(list.children);
+    for (const row of previous) {
+      const state = cardStates.get(row);
+      if (state && state.site === site) cards.set(state.id, row);
+      else if (row.className === 'list-group-header') headers.set(row.textContent, row);
     }
+    function card(data, active) {
+      const {item, local, siteDraft, hit, summary, origin, date} = data;
+      const tags = Array.isArray(item.tags) ? item.tags : [];
+      const key = !local && !hit && [item.title, item.localDraft, siteDraft, item.articleState,
+        item.publicationStage, item.isPrivate, date, tags.length, tags[0], tags[1], summary, origin];
+      let row = cards.get(item.id);
+      cards.delete(item.id);
+      const prior = cardStates.get(row)?.key;
+      if (!key || !prior || !key.every((value, i) => value === prior[i])) {
+        row = document.createElement('li');
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.dataset.id = item.id;
+        render(button, data);
+        row.append(button);
+        if (key) cardStates.set(row, { site, id:item.id, key });
+      }
+      const button = row.firstElementChild;
+      if (active && !button.hasAttribute('aria-current')) button.setAttribute('aria-current', 'page');
+      if (!active && button.hasAttribute('aria-current')) button.removeAttribute('aria-current');
+      return row;
+    }
+    function header(label) {
+      if (headers.has(label)) return headers.get(label);
+      const row = document.createElement('li');
+      row.className = 'list-group-header';
+      row.setAttribute('role', 'presentation');
+      row.textContent = label;
+      return row;
+    }
+    function apply(rows) {
+      // A selection change normally leaves the order intact. Avoid detaching
+      // the list (and losing keyboard focus) even if one card was edited.
+      if (rows.length === previous.length &&
+          rows.every((row, i) => row === previous[i] || !row.parentNode)) {
+        rows.forEach((row, i) => { if (row !== previous[i]) previous[i].replaceWith(row); });
+      } else {
+        list.replaceChildren(...rows);
+      }
+    }
+    return {card, header, apply};
   }
 
   function renderSEOCards(container, seo, ui = identityUI) {
@@ -569,7 +546,7 @@
     renderWritingTabs,
     connectComparison,
     renderTaskCenter,
-    initSplitters,
+    writingRows,
     renderSEOCards,
     renderPublishDetails,
     renderCopyComparison

@@ -3,7 +3,7 @@ import PublishingMarkdownCore
 
 extension PublishingStore {
   public func selectDraft(_ id: UUID?, store: WorkbenchStore) {
-    if let id, drafts.contains(where: { $0.id == id }) {
+    if let id, self.draft(for: id) != nil {
       draftNavigationHistory.recordVisit(id)
     }
     selectedDraftID = id
@@ -35,6 +35,7 @@ extension PublishingStore {
       ? ArticleDraft.emptyGeneralDraft(editingProfile: store.activeProfile)
       : ArticleDraft.empty(profile: store.activeProfile)
     let draft = applyingNewArticleFrontMatterPreset(to: emptyDraft, store: store)
+    store.persistenceStore.noteModifiedDraft(draft.id)
     drafts.insert(draft, at: 0)
     selectedDraftID = draft.id
     selectedSection = previousSection
@@ -42,7 +43,6 @@ extension PublishingStore {
     store.runPreflight()
     store.scheduleImageWorkbenchReportRefresh(for: draft)
     store.save()
-    store.scheduleDraftWordCountRefresh(for: draft.id, bodyMarkdown: draft.bodyMarkdown)
     return draft
   }
 
@@ -53,7 +53,7 @@ extension PublishingStore {
     selectedRange: NSRange? = nil,
     store: WorkbenchStore
   ) {
-    if drafts.contains(where: { $0.id == draftID }) {
+    if self.draft(for: draftID) != nil {
       draftNavigationHistory.recordVisit(draftID)
     }
     selectedDraftID = draftID
@@ -78,6 +78,7 @@ extension PublishingStore {
       ? ArticleDraft.emptyGeneralDraft(editingProfile: store.activeProfile)
       : ArticleDraft.empty(profile: store.activeProfile)
     let draft = applyingNewArticleFrontMatterPreset(to: empty, store: store)
+    store.persistenceStore.noteModifiedDraft(draft.id)
     drafts.insert(draft, at: 0)
     if selectCreatedDraft {
       editorFocusRequest = EditorFocusRequest(draftID: draft.id, field: "title")
@@ -91,7 +92,6 @@ extension PublishingStore {
       store.scheduleImageWorkbenchReportRefresh(for: draft)
     }
     store.save()
-    store.scheduleDraftWordCountRefresh(for: draft.id, bodyMarkdown: draft.bodyMarkdown)
     return draft.id
   }
 
@@ -124,6 +124,7 @@ extension PublishingStore {
       draft: draft
     )
     draft = applyingNewArticleFrontMatterPreset(to: draft, store: store)
+    store.persistenceStore.noteModifiedDraft(draft.id)
     drafts.insert(draft, at: 0)
     draftListContentScope = asGeneralDraft ? .general : .currentSite
     draftNavigationHistory.recordVisit(draft.id)
@@ -134,7 +135,7 @@ extension PublishingStore {
     store.runPreflight()
     store.scheduleImageWorkbenchReportRefresh(for: draft)
     store.save()
-    store.scheduleDraftWordCountRefresh(for: draft.id, bodyMarkdown: draft.bodyMarkdown)
+    store.refreshWordCountIfNeeded(for: draft.id)
     return draft.id
   }
 
@@ -161,19 +162,22 @@ extension PublishingStore {
     let normalizedName = ArticleDraft.validGeneralDraftFolderName(name)
     guard name == nil || normalizedName != nil else { return 0 }
     let targetIDs = Set(draftIDs)
+    guard !targetIDs.isEmpty else { return 0 }
+    var updatedDrafts = drafts
     var changedCount = 0
-    for index in drafts.indices where targetIDs.contains(drafts[index].id) {
-      let previous = drafts[index]
+    for index in updatedDrafts.indices where targetIDs.contains(updatedDrafts[index].id) {
+      let previous = updatedDrafts[index]
       guard previous.isGeneralDraft,
         previous.generalDraftFolderName != normalizedName
       else { continue }
       var updated = previous
       guard updated.setGeneralDraftFolderName(normalizedName) else { continue }
       updated.markMetadataUpdated(replacing: previous)
-      drafts[index] = updated
+      updatedDrafts[index] = updated
       changedCount += 1
     }
     if changedCount > 0 {
+      drafts = updatedDrafts
       store.scheduleAutosave()
       store.invalidateDraftDerivedCaches()
     }
@@ -186,7 +190,7 @@ extension PublishingStore {
     matching bodyMarkdown: String,
     store: WorkbenchStore
   ) {
-    guard let index = drafts.firstIndex(where: { $0.id == draftID }) else { return }
+    guard let index = documents.draftIndex(for: draftID) else { return }
     var draft = drafts[index]
     guard draft.wordCountNeedsRefresh,
       draft.storeWordCount(count, for: bodyMarkdown)
@@ -202,7 +206,7 @@ extension PublishingStore {
 
   public func deleteDraft(id draftID: UUID, store: WorkbenchStore) {
     store.flushDraftBodyEditorBuffer(for: draftID)
-    guard let draft = drafts.first(where: { $0.id == draftID }) else { return }
+    guard let draft = self.draft(for: draftID) else { return }
     let deletedSelectedDraft = selectedDraftID == draftID
     moveDraftToRecycleBin(draft, store: store)
     drafts.removeAll { $0.id == draftID }
@@ -230,7 +234,7 @@ extension PublishingStore {
   public func focusDraft(_ id: UUID, section: WorkspaceSection? = nil, store: WorkbenchStore)
     -> Bool
   {
-    guard let draft = drafts.first(where: { $0.id == id }) else { return false }
+    guard let draft = self.draft(for: id) else { return false }
     draftNavigationHistory.recordVisit(id)
     if draft.isGeneralDraft {
       draftListContentScope = .general
@@ -282,7 +286,7 @@ extension PublishingStore {
   }
 
   private func activateDraftFromHistory(_ draftID: UUID, store: WorkbenchStore) -> Bool {
-    guard let draft = drafts.first(where: { $0.id == draftID }) else { return false }
+    guard let draft = self.draft(for: draftID) else { return false }
     if draft.isGeneralDraft {
       draftListContentScope = .general
     } else {
@@ -424,10 +428,22 @@ extension PublishingStore {
       deletedAt: Date()
     )
     profiles.removeAll { $0.id == removed }
-    drafts.removeAll { $0.belongs(toSiteProfileID: removed) }
+    let replacementID = profiles[0].id
+    var remaining = drafts.filter { !$0.belongs(toSiteProfileID: removed) }
+    for index in remaining.indices
+    where remaining[index].isGeneralDraft && remaining[index].siteProfileID == removed {
+      let previous = remaining[index]
+      remaining[index].assignToGeneralDraft(editingProfileID: replacementID)
+      remaining[index].markUpdated(replacing: previous)
+    }
+    drafts = remaining
     customMarkdownSnippets.removeAll { $0.siteProfileID == removed }
-    draftVersions.removeAll { removedDraftVersionIDs.contains($0.id) }
-    recycledDrafts.removeAll { $0.draft.belongs(toSiteProfileID: removed) }
+    var recycled = recycledDrafts.filter { !$0.draft.belongs(toSiteProfileID: removed) }
+    for index in recycled.indices
+    where recycled[index].draft.isGeneralDraft && recycled[index].draft.siteProfileID == removed {
+      recycled[index].draft.assignToGeneralDraft(editingProfileID: replacementID)
+    }
+    recycledDrafts = recycled
     draftRepositoryCleanupRequests.removeAll { $0.siteProfileID == removed }
     for draftID in removedDraftIDs {
       markdownEditorSessionStates.removeValue(forKey: draftID)
@@ -441,39 +457,27 @@ extension PublishingStore {
       self.activeEditorSelection = nil
       activeEditorSelectionDidChange.send(clearedDraftID)
     }
-    activeProfileID = profiles[0].id
-    for index in drafts.indices
-    where drafts[index].isGeneralDraft && drafts[index].siteProfileID == removed {
-      let previous = drafts[index]
-      var rebound = previous
-      rebound.assignToGeneralDraft(editingProfileID: activeProfileID)
-      rebound.markUpdated(replacing: previous)
-      drafts[index] = rebound
-    }
-    for index in recycledDrafts.indices
-    where recycledDrafts[index].draft.isGeneralDraft
-      && recycledDrafts[index].draft.siteProfileID == removed
-    {
-      recycledDrafts[index].draft.assignToGeneralDraft(editingProfileID: activeProfileID)
-    }
+    activeProfileID = replacementID
+    var versions = draftVersions.filter { !removedDraftVersionIDs.contains($0.id) }
     let reboundDraftsByID = Dictionary(
       (drafts + recycledDrafts.map(\.draft)).map { ($0.id, $0) },
       uniquingKeysWith: { active, _ in active }
     )
-    for index in draftVersions.indices
-    where referencesRemovedProfile(draftVersions[index].draft) {
-      guard let currentDraft = reboundDraftsByID[draftVersions[index].draftID] else {
+    for index in versions.indices
+    where referencesRemovedProfile(versions[index].draft) {
+      guard let currentDraft = reboundDraftsByID[versions[index].draftID] else {
         continue
       }
       switch currentDraft.scope {
       case .general:
-        draftVersions[index].draft.assignToGeneralDraft(
+        versions[index].draft.assignToGeneralDraft(
           editingProfileID: currentDraft.siteProfileID
         )
       case .site(let profileID):
-        draftVersions[index].draft.assignToSite(profileID)
+        versions[index].draft.assignToSite(profileID)
       }
     }
+    draftVersions = versions
     selectedDraftID = writingDrafts.first?.id
     store.runPreflight()
     store.scheduleImageWorkbenchReportRefresh()

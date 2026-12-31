@@ -284,6 +284,30 @@ final class RepositoryRebaseSyncServiceTests: XCTestCase {
     }
     XCTAssertEqual(try git(["rev-parse", "refs/stash"], at: fixture.local), context.stashCommitSHA)
 
+    let wrapper = fixture.base.appendingPathComponent("reject-index.sh")
+    let script = """
+      #!/bin/sh
+      if [ "$3" = "stash" ] && [ "$4" = "apply" ] && [ "$5" = "--index" ]; then
+        exit 85
+      fi
+      exec /usr/bin/git "$@"
+      """
+    try Data(script.utf8).write(to: wrapper)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
+    let rejecting = RepositoryRebaseSyncService(
+      gitCommandRunner: GitCommandRunner(executableURL: wrapper))
+    XCTAssertThrowsError(
+      try rejecting.restoreAfterRebase(profile: fixture.profile, recovery: context)
+    ) {
+      guard case .partial(let saved, _) = $0 as? RepositoryRebaseSyncError else {
+        return XCTFail("Unexpected error: \($0)")
+      }
+      XCTAssertEqual(saved?.phase, .incomplete)
+    }
+    XCTAssertEqual(try git(["rev-parse", "refs/stash"], at: fixture.local), context.stashCommitSHA)
+    XCTAssertFalse(
+      FileManager.default.fileExists(atPath: fixture.local.appendingPathComponent("draft.md").path))
+
     try write("newer stash\n", to: fixture.local, path: "external.md")
     _ = try git(["stash", "push", "--include-untracked", "-m", "external"], at: fixture.local)
     let newerStash = try git(["rev-parse", "refs/stash"], at: fixture.local)

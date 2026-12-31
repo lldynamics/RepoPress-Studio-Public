@@ -46,6 +46,36 @@ final class RepositorySafeSyncServiceTests: XCTestCase {
       .alreadySynchronized(branch: "main", headSHA: head.trimmedForPublishing))
   }
 
+  func testPrepareUsesBoundedLiteralQueriesAndReusesCheckedCollisionBlobs() throws {
+    let fixture = try makeFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.base) }
+    let files = (0..<129).map { ("docs/中文 [\($0)].md", "body \($0)\n") }
+    try advanceRemote(fixture, files: files)
+    for (path, text) in files.prefix(4) { try write(text, to: fixture.worktree, path: path) }
+    let wrapper = fixture.base.appendingPathComponent("git-counts.sh")
+    let script = """
+      #!/bin/sh
+      root="$2"
+      shift 2
+      case "$1" in
+        --literal-pathspecs) echo "$2" >> "$root/../calls" ;;
+        check-attr|hash-object) echo "$1" >> "$root/../calls" ;;
+      esac
+      exec /usr/bin/git -C "$root" "$@"
+      """
+    try Data(script.utf8).write(to: wrapper)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
+    let service = RepositorySafeSyncService(
+      gitCommandRunner: GitCommandRunner(executableURL: wrapper))
+    let review = try confirmation(from: service.prepare(profile: fixture.profile))
+    XCTAssertEqual(review.snapshot.remoteChanges.count, files.count)
+    XCTAssertEqual(review.snapshot.identicalUntrackedCollisions.count, 4)
+    let calls = try content(fixture.base, path: "calls").split(separator: "\n")
+    XCTAssertEqual(calls.filter { $0 == "ls-tree" }.count, 2)
+    XCTAssertEqual(calls.filter { $0 == "check-attr" }.count, 1)
+    XCTAssertEqual(calls.filter { $0 == "hash-object" }.count, 1)
+  }
+
   func testIdenticalUntrackedCollisionFastForwardsAndPreservesOtherDirtyFile() throws {
     let fixture = try makeFixture()
     defer { try? FileManager.default.removeItem(at: fixture.base) }
@@ -275,6 +305,22 @@ final class RepositorySafeSyncServiceTests: XCTestCase {
     }
   }
 
+  func testRejectsCaseOnlyAliasOnCaseInsensitiveVolume() throws {
+    let fixture = try makeFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.base) }
+    try advanceRemote(fixture, path: "incoming.md", contents: "remote\n")
+    try write("local\n", to: fixture.worktree, path: "Incoming.md")
+    let sensitive = try fixture.worktree.resourceValues(forKeys: [
+      .volumeSupportsCaseSensitiveNamesKey
+    ])
+    if sensitive.volumeSupportsCaseSensitiveNames == true {
+      _ = try RepositorySafeSyncService().prepare(profile: fixture.profile)
+    } else {
+      XCTAssertThrowsError(try RepositorySafeSyncService().prepare(profile: fixture.profile))
+    }
+    XCTAssertEqual(try content(fixture.worktree, path: "Incoming.md"), "local\n")
+  }
+
   func testRejectsStagedChangesWithoutChangingIndex() throws {
     let fixture = try makeFixture()
     defer { try? FileManager.default.removeItem(at: fixture.base) }
@@ -377,6 +423,8 @@ final class RepositorySafeSyncServiceTests: XCTestCase {
     try advanceRemote(fixture, path: "incoming.md", contents: "same\n")
     try write("same\n", to: fixture.worktree, path: "incoming.md")
 
+    try advanceRemote(fixture, path: "second.md", contents: "more\n")
+    try write("more\n", to: fixture.worktree, path: "second.md")
     let wrapper = try makeRestoreVerificationFailingGitWrapper(in: fixture.base)
     let service = RepositorySafeSyncService(
       gitCommandRunner: GitCommandRunner(executableURL: wrapper)
@@ -395,6 +443,8 @@ final class RepositorySafeSyncServiceTests: XCTestCase {
       }
       XCTAssertTrue(message.contains("forced merge failure"))
       XCTAssertTrue(message.contains("forced restore hash failure"))
+      XCTAssertTrue(message.contains("incoming.md"))
+      XCTAssertTrue(message.contains("second.md"))
     }
   }
 
@@ -508,12 +558,16 @@ final class RepositorySafeSyncServiceTests: XCTestCase {
   }
 
   private func advanceRemote(_ fixture: Fixture, path: String, contents: String) throws {
+    try advanceRemote(fixture, files: [(path, contents)])
+  }
+
+  private func advanceRemote(_ fixture: Fixture, files: [(String, String)]) throws {
     let peer = fixture.base.appendingPathComponent("peer-\(UUID().uuidString)", isDirectory: true)
     _ = try git(["clone", fixture.remote.path, peer.path], at: fixture.base)
     _ = try git(["config", "user.email", "peer@example.com"], at: peer)
     _ = try git(["config", "user.name", "Peer"], at: peer)
-    try write(contents, to: peer, path: path)
-    _ = try git(["add", "--", path], at: peer)
+    for (path, contents) in files { try write(contents, to: peer, path: path) }
+    _ = try git(["--literal-pathspecs", "add", "--"] + files.map { $0.0 }, at: peer)
     _ = try git(["commit", "-m", "remote advance"], at: peer)
     _ = try git(["push", "origin", "main"], at: peer)
   }

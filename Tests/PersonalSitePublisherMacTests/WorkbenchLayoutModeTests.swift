@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import XCTest
 
 @testable import PersonalSitePublisherMac
@@ -138,6 +139,61 @@ final class WorkbenchLayoutModeTests: XCTestCase {
       ),
       380
     )
+  }
+
+  func testSidebarDragPreviewsLocallyAndCommitsOnlyTheFinalVisibleWidth() {
+    let resize = WorkbenchPaneResize(preferred: 380, trailing: false) { requested in
+      WorkbenchLayoutMode.sidebarWidth(
+        storedWidth: requested, workspaceWidth: 1244, centerMinimumWidth: 560,
+        inspectorPresented: true
+      )
+    }
+    XCTAssertEqual(resize.initial, 300)
+    var writes: [CGFloat] = []
+    for delta in 1...100 {
+      XCTAssertEqual(resize.width(translation: -CGFloat(delta)), max(240, 300 - CGFloat(delta)))
+    }
+    for blocked in [CGFloat.zero, 40, .infinity, .nan] {
+      resize.commit(translation: blocked) { writes.append($0) }
+    }
+    XCTAssertTrue(writes.isEmpty)
+    resize.commit(translation: -20) { writes.append($0) }
+    XCTAssertEqual(writes, [280])
+    XCTAssertEqual(resize.width(translation: 0), 300)
+  }
+
+  func testPreviewAndComparisonRespectTheDividerAndResizeFromTheVisibleEdge() {
+    let previewSpace: CGFloat = 620 - WorkbenchSpacing.control
+    let preview = WorkbenchPaneResize.split(
+      contentWidth: previewSpace, fraction: 0.68, trailing: true,
+      paneWidth: MarkdownSplitPreviewPresentationPolicy.previewWidth
+    )
+    XCTAssertEqual(preview.initial, previewSpace - 260)
+    XCTAssertEqual(preview.width(translation: 16), preview.initial - 16)
+    XCTAssertEqual(preview.width(translation: 500), 260)
+    XCTAssertEqual(preview.width(translation: -500), preview.initial)
+
+    let comparisonSpace: CGFloat = 680 - WorkbenchSpacing.control
+    let comparison = WorkbenchPaneResize.split(
+      contentWidth: comparisonSpace, fraction: 0.30, trailing: false,
+      paneWidth: WritingDualEditorLayoutPolicy.primaryWidth
+    )
+    XCTAssertEqual(comparison.initial, 300)
+    XCTAssertEqual(comparison.width(translation: 12), 312)
+    XCTAssertEqual(comparison.width(translation: 500), comparisonSpace - 300)
+    XCTAssertEqual(comparison.width(translation: -500), 300)
+
+    let tabs = WorkspaceWritingTabsState()
+    var writes = 0
+    let subscription = tabs.$splitFraction.dropFirst().sink { _ in writes += 1 }
+    for delta in 1...50 { _ = comparison.width(translation: CGFloat(delta)) }
+    XCTAssertEqual(writes, 0)
+    comparison.commit(translation: 50) { width in
+      tabs.splitFraction = Double(width / comparisonSpace)
+    }
+    XCTAssertEqual(writes, 1)
+    XCTAssertEqual(tabs.splitFraction * comparisonSpace, 350, accuracy: 0.001)
+    subscription.cancel()
   }
 
   func testSidebarNarrowsWithTheWindowWithoutInspector() {

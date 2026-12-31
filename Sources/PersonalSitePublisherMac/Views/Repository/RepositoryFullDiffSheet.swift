@@ -23,7 +23,7 @@ enum RepositoryDiffPresentation {
     let lines: [Line]
   }
 
-  static func parse(_ rawDiff: String) -> Summary {
+  static func parse(_ rawDiff: String, hunksOnly: Bool = false) -> Summary {
     guard !rawDiff.isEmpty else {
       return Summary(addedCount: 0, removedCount: 0, lines: [])
     }
@@ -38,8 +38,7 @@ enum RepositoryDiffPresentation {
         let kind: LineKind
         if line.hasPrefix("diff --git ")
           || line.hasPrefix("index ")
-          || line.hasPrefix("--- ")
-          || line.hasPrefix("+++ ")
+          || (!hunksOnly && (line.hasPrefix("--- ") || line.hasPrefix("+++ ")))
           || line.hasPrefix("new file mode ")
           || line.hasPrefix("deleted file mode ")
         {

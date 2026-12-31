@@ -619,6 +619,7 @@ final class RSSReaderPresentationState: ObservableObject {
         forceRefresh: forceRefresh,
         service: fullTextService
       )
+      try Task.checkCancellation()
       if record.status == .ready {
         guard
           let currentArticle = await persistAndConfirmCurrentFullTextRecord(
@@ -678,6 +679,9 @@ final class RSSReaderPresentationState: ObservableObject {
         articleID: articleID
       )
     } catch {
+      guard !(error is CancellationError), !Task.isCancelled,
+        (error as? URLError)?.code != .cancelled
+      else { return }
       let failedRecord = fullTextService.failureRecord(
         for: article,
         cachedRecord: cachedRecord,
@@ -800,15 +804,9 @@ final class RSSReaderPresentationState: ObservableObject {
     }
   }
 
-  private static func record(
-    _ record: RSSArticleFullTextRecord,
-    matches article: RSSArticle
-  ) -> Bool {
-    guard record.articleID == article.id,
-      let sourceURL = record.sourceURL,
-      let articleURL = article.link
-    else { return false }
-    return sourceURL.absoluteString == articleURL.absoluteString
+  static func record(_ record: RSSArticleFullTextRecord, matches article: RSSArticle) -> Bool {
+    guard record.articleID == article.id, let sourceURL = record.sourceURL else { return false }
+    return sourceURL.absoluteString == article.link?.absoluteString
   }
 
   private static func usesCurrentExtractor(_ record: RSSArticleFullTextRecord) -> Bool {

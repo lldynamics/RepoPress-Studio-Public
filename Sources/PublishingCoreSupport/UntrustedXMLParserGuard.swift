@@ -68,7 +68,14 @@ package enum UntrustedXMLParserGuard {
 
   private static func detectBOMlessUnicodeEncoding(in data: Data) -> String.Encoding? {
     let whitespace: Set<UInt8> = [0x20, 0x09, 0x0A, 0x0D]
-    let bytes = [UInt8](data.prefix(256))
+    return data.withUnsafeBytes { buffer in
+      detectWideEncoding(buffer.bindMemory(to: UInt8.self), whitespace: whitespace)
+    }
+  }
+
+  private static func detectWideEncoding(
+    _ bytes: UnsafeBufferPointer<UInt8>, whitespace: Set<UInt8>
+  ) -> String.Encoding? {
     if bytes.count >= 4 {
       var offset = 0
       var le32Matched = true
@@ -158,9 +165,10 @@ package enum UntrustedXMLParserGuard {
     return true
   }
 
-  private static func containsForbiddenDeclaration(in document: String) -> Bool {
-    document.range(of: "<!DOCTYPE", options: [.caseInsensitive]) != nil
-      || document.range(of: "<!ENTITY", options: [.caseInsensitive]) != nil
+  package static func containsForbiddenDeclaration(in document: String) -> Bool {
+    let locale = Locale(identifier: "en_US_POSIX")
+    return document.range(of: "<!DOCTYPE", options: [.caseInsensitive], locale: locale) != nil
+      || document.range(of: "<!ENTITY", options: [.caseInsensitive], locale: locale) != nil
   }
 
   private final class Monitor: NSObject, XMLParserDelegate {

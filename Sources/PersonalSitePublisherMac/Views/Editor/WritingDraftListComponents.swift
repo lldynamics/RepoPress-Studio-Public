@@ -2,11 +2,45 @@ import PublishingDomainContracts
 import PublishingWorkbenchCore
 import SwiftUI
 
+enum WritingDraftSearchToken: String, CaseIterable {
+  case category, tag, exclude, body
+
+  var label: String {
+    switch self {
+    case .category: String(localized: "分类")
+    case .tag: String(localized: "标签")
+    case .exclude: String(localized: "排除")
+    case .body: String(localized: "正文")
+    }
+  }
+
+  var prefix: String {
+    switch self {
+    case .category: DraftFullTextSearchField.categories.queryPrefix
+    case .tag: DraftFullTextSearchField.tags.queryPrefix
+    case .exclude: "-" + DraftFullTextSearchField.tags.queryPrefix
+    case .body: DraftFullTextSearchField.body.queryPrefix
+    }
+  }
+
+  func appending(to query: String) -> String {
+    var previous = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let last = previous.split(whereSeparator: \.isWhitespace).last,
+      Self.allCases.contains(where: { $0.prefix == last.lowercased() })
+    {
+      previous.removeLast(last.count)
+      previous = previous.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    return previous.isEmpty ? prefix : previous + " " + prefix
+  }
+}
+
 enum DraftListFilter: String, CaseIterable, Identifiable {
   case all
   case pendingChanges
   case attention
   case draft
+  case article
   case checkFailed
   case ready
   case published
@@ -17,7 +51,7 @@ enum DraftListFilter: String, CaseIterable, Identifiable {
 
   static let primaryFilters: [DraftListFilter] = [.all, .draft, .ready, .published]
   static let overflowFilters: [DraftListFilter] = [
-    .pendingChanges, .attention, .localOnly, .privateArticles, .checkFailed,
+    .article, .pendingChanges, .attention, .localOnly, .privateArticles, .checkFailed,
   ]
 
   var quickFilterTitle: String {
@@ -39,6 +73,8 @@ enum DraftListFilter: String, CaseIterable, Identifiable {
       return "含风险/阻断"
     case .draft:
       return "草稿"
+    case .article:
+      return "正式文章"
     case .checkFailed:
       return "检查失败"
     case .ready:
@@ -70,6 +106,8 @@ enum DraftListFilter: String, CaseIterable, Identifiable {
         hasAdditionalRisk: hasAdditionalRisk) == true
     case .draft:
       return draft.articleState == .draft
+    case .article:
+      return !draft.isGeneralDraft && !draft.draft
     case .ready:
       return draft.articleState == .ready
     case .published:
@@ -400,24 +438,31 @@ func writingDraftListDateText(
 struct WritingDraftRow: View {
   let presentation: WritingDraftRowPresentation
   var detail: ArticleDraft? = nil
+  var isCurrent = false
+  @Environment(\.workbenchAccentColor) private var accent
+  @Environment(\.controlActiveState) private var windowActivity
   @AppStorage("writing.showSummary") private var showSummary = false
   @AppStorage("writing.showCover") private var showCover = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
-      HStack {
+      HStack(alignment: .top, spacing: WorkbenchSpacing.control) {
         if showCover, let detail, let id = detail.coverAttachmentID,
           let path = detail.attachments.first(where: { $0.id == id })?.sourceFilePath,
           path.hasPrefix("/")
         {
-          WorkbenchThumbnailView(fileURL: URL(fileURLWithPath: path), maxPixelSize: 120)
-            .frame(width: 44, height: 36).clipped().accessibilityHidden(true)
+          WorkbenchThumbnailView(fileURL: URL(fileURLWithPath: path), maxPixelSize: 152)
+            .frame(width: 56, height: 44)
+            .clipShape(RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
+            .accessibilityHidden(true)
         }
-        titleText
-      }
-      if showSummary, let detail, !detail.summary.isEmpty {
-        Text(verbatim: detail.summary).font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary).lineLimit(2)
+        VStack(alignment: .leading, spacing: 3) {
+          titleText
+          if showSummary, let detail, !detail.summary.isEmpty {
+            Text(verbatim: detail.summary).font(.workbenchMetadata)
+              .foregroundStyle(.workbenchSecondary).lineLimit(2)
+          }
+        }
       }
       statusAndMetadataLine
       if let due = detail?.reviewDueAt, due <= Date() {
@@ -426,6 +471,14 @@ struct WritingDraftRow: View {
       }
     }
     .padding(.vertical, WorkbenchSpacing.control)
+    .padding(.leading, WorkbenchSpacing.control)
+    .overlay(alignment: .leading) {
+      if isCurrent {
+        Capsule().fill(windowActivity == .key ? Color.primary : accent)
+          .frame(width: 3).padding(.vertical, WorkbenchSpacing.control)
+          .allowsHitTesting(false).accessibilityHidden(true)
+      }
+    }
     .help(presentation.help)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(presentation.help)

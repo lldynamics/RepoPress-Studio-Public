@@ -23,7 +23,9 @@ struct RSSReaderView: View {
   @State var selectedArticleLoadError: String?
   @State var selectedArticleIsLoading = false
   @State var selectedArticleReloadToken = 0
-  @State var translationCache: [RSSArticleTranslationCacheKey: RSSArticleTranslationResult] = [:]
+  @State var translationCache = RSSReaderRecentValues<
+    RSSArticleTranslationCacheKey, RSSArticleTranslationResult
+  >(capacity: 32)
   @State var translationIsRunning = false
   @State var translationError: String?
   @State var translationRequestID = UUID()
@@ -479,7 +481,7 @@ struct RSSReaderView: View {
       isLoading: selectedArticleIsLoading,
       loadError: selectedArticleLoadError,
       feedTitle: selectedFeedTitle,
-      feedIconURL: selectedFeed?.iconURL,
+      feedIconURL: selectedFeed.flatMap { store.faviconURLByFeedID[$0.id] ?? $0.iconURL },
       highlights: displayedArticle.map { store.highlights(for: $0.id) } ?? [],
       hasRenderableBody: metrics?.hasRenderableBody ?? false,
       readingMinutes: metrics?.readingMinutes ?? 1,

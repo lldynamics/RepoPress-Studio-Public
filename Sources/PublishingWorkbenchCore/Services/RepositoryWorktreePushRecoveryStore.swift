@@ -102,6 +102,41 @@ struct RepositoryWorktreePushRecoveryStore: Sendable {
 }
 
 extension WorkbenchStore {
+  static var missingPushHistoryMessage: String {
+    CoreL10n.text("本地缺少核对所需的提交对象。请在仓库中执行 git fetch origin，再核对推送结果。恢复记录已保留。")
+  }
+
+  /// Revalidate the journal after asynchronous Git inspection. A different
+  /// attempt, a replaced journal or a conflicting PR must never be consumed.
+  func restoreConfirmedReceipt(
+    _ receipt: RepositoryWorktreePushRecoveryRecord, result: RepositoryWorktreePublishResult,
+    profile: SiteProfile
+  ) -> Bool {
+    guard result.commitSHA == receipt.commitSHA, result.branch == receipt.branch,
+      receipt.profileID == profile.id,
+      receipt.repositoryIdentity == DraftRepositoryIdentity(profile: profile)
+    else { return false }
+    do {
+      guard try worktreePushRecoveryStore.records(profileID: profile.id).contains(receipt) else {
+        return false
+      }
+    } catch { return false }
+    recordConfirmedWorktreePush(
+      result, profile: profile, article: receipt.article,
+      trackingRequest: receipt.articleTrackingRequest, receiptID: receipt.receiptID,
+      recordedAt: receipt.createdAt)
+    guard
+      releaseRecords.contains(where: {
+        (receipt.receiptID == nil || receipt.receiptID == $0.id)
+          && $0.siteProfileID == profile.id && $0.kind == .remoteDirectCommit
+          && $0.commitSHA == receipt.commitSHA && $0.branchName == receipt.branch
+          && $0.draftID == receipt.article?.draftID
+          && $0.sourceDocumentDigest == receipt.article?.sourceDocumentDigest
+      })
+    else { return false }
+    return finishWorktreePushRecovery(receipt)
+  }
+
   var worktreePushRecoveryStore: RepositoryWorktreePushRecoveryStore {
     RepositoryWorktreePushRecoveryStore(workbenchFileURL: persistenceStore.persistence.fileURL)
   }
@@ -152,13 +187,13 @@ extension RepositoryWorktreePushRetryService {
       ArticleDraft.repositoryDocumentDigest(try validatedPushOrigin(profile: profile, root: root))
         == record.pushOriginDigest
     else { throw RepositoryWorktreePublishError.snapshotDrift }
-    let rawOrigin = try output(["remote", "get-url", "origin"], root: root).trimmedForPublishing
-    _ = try validatedOrigin(rawOrigin, profile: profile, root: root)
+    let rawOrigin = try output(["remote", "get-url", "--all", "origin"], root: root)
+    let origin = try validatedOrigin(rawOrigin, profile: profile, root: root)
     let remote = try requiredRemoteSHA(branch: record.branch, root: root)
-    guard remote.caseInsensitiveCompare(record.commitSHA) == .orderedSame else { return nil }
-    guard
-      try output(["cat-file", "-t", record.commitSHA], root: root).trimmedForPublishing == "commit"
-    else { throw RepositoryWorktreePublishError.snapshotDrift }
+    let evidence = RepositoryRemotePublicationEvidenceService(gitCommandRunner: git)
+    guard try evidence.verifiesAncestor(record.commitSHA, of: remote, root: root) else {
+      return nil
+    }
     if let article = record.article, let digest = article.sourceDocumentDigest {
       try validateRelativePath(article.markdownPath)
       let document = try output(
@@ -167,13 +202,22 @@ extension RepositoryWorktreePushRetryService {
       guard record.committedPaths.contains(article.markdownPath),
         ArticleDraft.repositoryDocumentDigest(document) == digest
       else { throw RepositoryWorktreePublishError.snapshotDrift }
+      if let oid = article.repositoryBlobOID {
+        let actual = try output(
+          ["rev-parse", "--verify", record.commitSHA + ":" + article.markdownPath], root: root)
+        guard actual.trimmedForPublishing == oid else {
+          throw RepositoryWorktreePublishError.snapshotDrift
+        }
+      }
     }
-    guard try requiredRemoteSHA(branch: record.branch, root: root) == remote else {
-      throw RepositoryWorktreePublishError.snapshotDrift
-    }
-    return RepositoryWorktreePublishResult(
-      commitSHA: record.commitSHA, branch: record.branch, pushed: true,
-      remoteCommitSHA: remote, committedPaths: record.committedPaths)
+    guard try requiredRemoteSHA(branch: record.branch, root: root) == remote,
+      try validatedOrigin(
+        output(["remote", "get-url", "--all", "origin"], root: root), profile: profile,
+        root: root) == origin,
+      ArticleDraft.repositoryDocumentDigest(try validatedPushOrigin(profile: profile, root: root))
+        == record.pushOriginDigest
+    else { throw RepositoryWorktreePublishError.snapshotDrift }
+    return RepositoryWorktreePublishResult(confirmedReceipt: record, observedTip: remote)
   }
 
 }

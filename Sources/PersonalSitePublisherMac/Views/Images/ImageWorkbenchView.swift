@@ -13,8 +13,8 @@ struct ImageWorkbenchView: View {
   @ObservedObject var session: RepositoryImageBrowserSession
   let preferredDraftID: UUID?
   @State var activeRepositoryInventoryTaskID: UUID?
+  @State var importing = false
   @State var isPreparingSelection = false
-
   init(
     store: WorkbenchStore, stage: Binding<ImageWorkbenchContextStage>,
     session: RepositoryImageBrowserSession, preferredDraftID: UUID?
@@ -25,7 +25,7 @@ struct ImageWorkbenchView: View {
     self.session = session
     self.preferredDraftID = preferredDraftID
   }
-
+  var isBusy: Bool { imageWorkbench.isProcessingBatch || isPreparingSelection || importing }
   var body: some View {
     VStack(spacing: 0) {
       if stage == .resources {
@@ -37,10 +37,10 @@ struct ImageWorkbenchView: View {
           batchStatus.padding(WorkbenchSpacing.card)
         }
         RepositoryImageBrowserView(
-          session: session, isWorking: imageWorkbench.isProcessingBatch || isPreparingSelection,
+          session: session, isWorking: isBusy,
           onRefresh: refreshAll, onProcess: presentSelectionPreview,
           duplicates: .init(store: store, session: session),
-          onOpenRepositorySettings: { store.selectSection(.sync) }
+          onOpenRepositorySettings: { store.selectSection(.sync) }, onImport: importRepositoryImages
         )
         .accessibilityIdentifier("image-workbench-resources")
       } else {
@@ -473,30 +473,7 @@ extension ImageWorkbenchView {
         includedAttachmentIDsByDraftID: selection
       )
     case .file(let operation):
-      switch operation {
-      case .optimizeJPEG:
-        imageWorkbench.optimizeVisibleDraftJPEGImages(
-          includedAttachmentIDsByDraftID: selection
-        )
-      case .convertWebP:
-        imageWorkbench.convertVisibleDraftImagesToWebP(
-          includedAttachmentIDsByDraftID: selection
-        )
-      case .optimizeSVG:
-        imageWorkbench.optimizeVisibleDraftSVGImages(
-          includedAttachmentIDsByDraftID: selection
-        )
-      case .resizeLargeImages:
-        imageWorkbench.resizeVisibleDraftLargeImages(
-          includedAttachmentIDsByDraftID: selection
-        )
-      case .cropCover16By9:
-        break
-      case .removePrivacyMetadata:
-        imageWorkbench.sanitizeVisibleDraftImagePrivacy(
-          includedAttachmentIDsByDraftID: selection
-        )
-      }
+      imageWorkbench.processVisibleDraftImages(operation, includedAttachmentIDsByDraftID: selection)
     }
   }
 

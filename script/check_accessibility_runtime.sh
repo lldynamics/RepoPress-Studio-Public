@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_PATH="${WORKBENCH_XCUI_APP_PATH:-}"
-DERIVED_DATA_PATH="${WORKBENCH_XCUI_DERIVED_DATA_PATH:-/private/tmp/PersonalSitePublisherMac-AccessibilityUITests}"
+DERIVED_DATA_PATH="${WORKBENCH_XCUI_DERIVED_DATA_PATH:-$ROOT_DIR/.build/tmp/accessibility-derived-data}"
 RUNTIME_HOME="${PERSONAL_SITE_PUBLISHER_RUNTIME_HOME:-${HOME:?HOME is required}}"
 TEST_DIST_DIR=""
 TEST_BUNDLE_ID=""

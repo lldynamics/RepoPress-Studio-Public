@@ -28,6 +28,16 @@ struct MarkdownTextViewSyntaxPalette {
     )
     let paragraphStyle = NSMutableParagraphStyle()
     paragraphStyle.lineSpacing = CGFloat(configuration.lineSpacing)
+    paragraphStyle.paragraphSpacing = min(4, size * 0.18)
+    let codeStyle = NSMutableParagraphStyle()
+    codeStyle.setParagraphStyle(paragraphStyle)
+    codeStyle.firstLineHeadIndent = 10
+    codeStyle.headIndent = 10
+    codeStyle.paragraphSpacing = 2
+    let quoteStyle = NSMutableParagraphStyle()
+    quoteStyle.setParagraphStyle(paragraphStyle)
+    quoteStyle.headIndent = 16
+    quoteStyle.paragraphSpacing = 5
 
     func headingAttributes(
       scale: CGFloat,
@@ -74,11 +84,11 @@ struct MarkdownTextViewSyntaxPalette {
         .font: emphasizedFont,
       ],
       .heading1: headingAttributes(
-        scale: 1.70, weight: .bold, spacingBefore: 14, spacingAfter: 7),
+        scale: 1.62, weight: .bold, spacingBefore: 12, spacingAfter: 6),
       .heading2: headingAttributes(
-        scale: 1.45, weight: .bold, spacingBefore: 12, spacingAfter: 6),
+        scale: 1.36, weight: .semibold, spacingBefore: 10, spacingAfter: 5),
       .heading3: headingAttributes(
-        scale: 1.25, weight: .semibold, spacingBefore: 10, spacingAfter: 5),
+        scale: 1.20, weight: .semibold, spacingBefore: 8, spacingAfter: 4),
       .heading4: headingAttributes(
         scale: 1.12, weight: .semibold, spacingBefore: 8, spacingAfter: 4),
       .heading5: headingAttributes(
@@ -87,6 +97,7 @@ struct MarkdownTextViewSyntaxPalette {
         scale: 1.0, weight: .semibold, spacingBefore: 5, spacingAfter: 3),
       .codeBlock: [
         .font: codeFont,
+        .paragraphStyle: codeStyle,
         .foregroundColor: NSColor.labelColor,
         .backgroundColor: Self.codeBackgroundColor,
       ],
@@ -101,7 +112,8 @@ struct MarkdownTextViewSyntaxPalette {
       .quote: [
         // The drawn leading bar identifies quotes; a text-background fill was
         // indistinguishable from the editor surface.
-        .foregroundColor: NSColor.secondaryLabelColor
+        .foregroundColor: NSColor.secondaryLabelColor,
+        .paragraphStyle: quoteStyle,
       ],
       // Font traits are composed by MarkdownTextViewSemanticAttributeApplier
       // so nested emphasis preserves heading and code font sizes.

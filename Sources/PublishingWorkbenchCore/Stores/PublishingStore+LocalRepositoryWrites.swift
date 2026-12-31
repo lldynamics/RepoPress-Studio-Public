@@ -17,10 +17,11 @@ extension PublishingStore {
   }
 
   func writeDraftToLocalRepository(
-    package: PublishPackage, store: WorkbenchStore
+    package: PublishPackage, store: WorkbenchStore, reviewedPreview: LocalPublishPreview? = nil
   ) async -> LocalRepositoryWriteResult {
     let profile = store.profile(for: package)
-    let preview = localPublishPreviewService.preview(package: package, profile: profile)
+    let preview =
+      reviewedPreview ?? localPublishPreviewService.preview(package: package, profile: profile)
     let blockingIssues = blockingLocalPublishIssues(
       package: package,
       preview: preview,
@@ -51,12 +52,20 @@ extension PublishingStore {
         preview: preview,
         profile: profile
       )
+      // An image-only draft review can carry a hand-formatted Markdown source.
+      // Its existing binding already records the separate disk and render digests.
+      let preservedMarkdown =
+        reviewedPreview != nil
+        && !preview.changedFileDiffs.contains { $0.kind == .markdown }
+        && store.draft(for: package.draftID)?.repositoryBinding?.repositoryPath
+          == package.markdownPath
       guard
-        recordLocalRepositoryWriteBinding(
-          package: package,
-          profile: profile,
-          store: store
-        )
+        preservedMarkdown
+          || recordLocalRepositoryWriteBinding(
+            package: package,
+            profile: profile,
+            store: store
+          )
       else {
         let message = "文件已写入本地仓库，但无法记录文章的项目绑定。"
         setPublishingActionMessage(message, status: .failure)

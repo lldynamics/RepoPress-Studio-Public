@@ -19,6 +19,7 @@ struct MacMarkdownFormattingToolbar: View {
   var onFormatChineseTypography: (() -> Void)? = nil
   var presentation: MarkdownFormattingToolbarPresentation = .standalone
   var layout: MarkdownFormattingToolbarLayout = .automatic
+  var tools = MarkdownFormattingToolSelection()
   @EnvironmentObject private var zenModeController: ZenModeController
 
   var body: some View {
@@ -35,32 +36,7 @@ struct MacMarkdownFormattingToolbar: View {
       .accessibilityElement(children: .contain)
       .accessibilityLabel("格式工具栏")
       .accessibilityIdentifier("markdown-formatting-toolbar")
-      .onKeyPress(.tab) {
-        zenModeController.beginKeyboardNavigation()
-        return .ignored
-      }
-      .onKeyPress(.leftArrow) {
-        zenModeController.beginKeyboardNavigation()
-        return .ignored
-      }
-      .onKeyPress(.rightArrow) {
-        zenModeController.beginKeyboardNavigation()
-        return .ignored
-      }
-      .onKeyPress(.upArrow) {
-        zenModeController.beginKeyboardNavigation()
-        return .ignored
-      }
-      .onKeyPress(.downArrow) {
-        zenModeController.beginKeyboardNavigation()
-        return .ignored
-      }
-      .onExitCommand {
-        zenModeController.endKeyboardNavigation()
-      }
-      .onDisappear {
-        zenModeController.endKeyboardNavigation()
-      }
+      .zenModeKeyboardNavigation(zenModeController)
   }
 
   func withLayout(_ layout: MarkdownFormattingToolbarLayout) -> Self {
@@ -74,13 +50,13 @@ struct MacMarkdownFormattingToolbar: View {
     switch layout {
     case .automatic:
       ViewThatFits(in: .horizontal) {
-        formattingRow(items: MarkdownToolbarLayout.primaryFormattingItems)
+        formattingRow(items: tools.primary)
         scrollingFormattingRow
       }
     case .compact:
-      formattingRow(items: MarkdownToolbarLayout.primaryFormattingItems)
+      formattingRow(items: tools.primary)
     case .essential:
-      formattingRow(items: MarkdownToolbarLayout.essentialItems)
+      formattingRow(items: tools.pinned)
     case .scrollable:
       scrollingFormattingRow
     }
@@ -95,6 +71,9 @@ struct MacMarkdownFormattingToolbar: View {
   private func formattingRow(items: [MarkdownToolbarFormattingItem]) -> some View {
     HStack(spacing: WorkbenchSpacing.tight) {
       ForEach(items) { item in
+        if item != items.first && (item == .link || item == .insertMenu) {
+          Divider().frame(height: 15).accessibilityHidden(true)
+        }
         formattingItem(item, showsTitle: false)
       }
     }
@@ -105,7 +84,7 @@ struct MacMarkdownFormattingToolbar: View {
   private var scrollingFormattingRow: some View {
     ScrollView(.horizontal, showsIndicators: true) {
       HStack(spacing: WorkbenchSpacing.tight) {
-        ForEach(MarkdownToolbarLayout.primaryFormattingItems) { item in
+        ForEach(tools.primary) { item in
           formattingItem(item, showsTitle: false)
         }
       }
@@ -120,139 +99,99 @@ struct MacMarkdownFormattingToolbar: View {
     showsTitle: Bool
   ) -> some View {
     switch item {
-    case .headingMenu:
-      headingMenuButton(showsTitle: showsTitle)
-    case .bold:
-      toolbarButton(
-        title: "粗体",
-        help: "粗体（⌘B）",
-        systemName: "bold",
-        showsTitle: showsTitle
-      ) {
-        onApplyMarkdownFormatting(.bold)
-      }
-    case .italic:
-      toolbarButton(
-        title: "斜体",
-        help: "斜体（⌘I）",
-        systemName: "italic",
-        showsTitle: showsTitle
-      ) {
-        onApplyMarkdownFormatting(.italic)
-      }
-    case .listMenu:
-      listMenuButton(showsTitle: showsTitle)
-    case .link:
-      toolbarButton(
-        title: "Markdown 链接",
-        help: "插入链接（⌘K）",
-        systemName: "link",
-        showsTitle: showsTitle
-      ) {
-        onApplyMarkdownFormatting(.link)
-      }
-    case .image:
-      toolbarButton(title: "插图", systemName: "photo", showsTitle: showsTitle) {
-        onInsertImage()
-      }
     case .insertMenu:
       groupedMenu(
         title: "插入",
         systemName: "plus.square",
-        help: "插入代码块、表格、分隔线、视频、站内链接或组件",
+        help: String(localized: "插入代码块、表格、分隔线、视频、站内链接或组件"),
         identifier: "markdown-insert-menu",
-        items: MarkdownToolbarLayout.insertMenuItems, showsTitle: showsTitle
+        items: tools.insertItems, showsTitle: showsTitle
       )
     case .formatMenu:
       groupedMenu(
         title: "格式",
         systemName: "paintbrush.pointed",
-        help: "行内代码、引用、删除线与中英文排版",
+        help: String(localized: "行内代码、引用、删除线与中英文排版"),
         identifier: "markdown-format-menu",
-        items: MarkdownToolbarLayout.formatMenuItems, showsTitle: showsTitle
+        items: tools.formatItems, showsTitle: showsTitle
       )
     default:
-      secondaryFormattingItem(item, showsTitle: showsTitle)
+      individualTool(item, showsTitle: showsTitle)
     }
   }
 
   @ViewBuilder
-  private func secondaryFormattingItem(
-    _ item: MarkdownToolbarFormattingItem,
-    showsTitle: Bool
+  private func individualTool(
+    _ item: MarkdownToolbarFormattingItem, showsTitle: Bool
   ) -> some View {
     switch item {
-    case .inlineCode:
-      toolbarButton(
-        title: "行内代码",
-        help: "行内代码（⌘E）",
-        systemName: "chevron.left.forwardslash.chevron.right",
-        showsTitle: showsTitle
-      ) {
-        onApplyAdvancedFormatting(.inlineCode)
-      }
-    case .blockquote:
-      toolbarButton(title: "引用", systemName: "text.quote", showsTitle: showsTitle) {
-        onApplyAdvancedFormatting(.blockquote)
-      }
-    case .codeBlock:
-      toolbarButton(title: "代码块", systemName: "curlybraces.square", showsTitle: showsTitle) {
-        onInsertCodeBlock()
-      }
-    case .strikethrough:
-      toolbarButton(title: "删除线", systemName: "strikethrough", showsTitle: showsTitle) {
-        onApplyAdvancedFormatting(.strikethrough)
-      }
-    case .table:
-      toolbarButton(title: "表格", systemName: "tablecells", showsTitle: showsTitle) {
-        onInsertTable()
-      }
+    case .headingMenu:
+      headingMenuButton(showsTitle: showsTitle)
+    case .listMenu:
+      listMenuButton(showsTitle: showsTitle)
     case .callout:
       Menu {
         MarkdownCalloutMenuItems { kind in
           onApplyAdvancedFormatting(.callout(kind))
         }
       } label: {
-        toolbarLabel("提示块", systemName: "exclamationmark.bubble", showsTitle: showsTitle)
+        toolbarLabel(item, showsTitle: showsTitle)
       }
+      .menuStyle(.borderlessButton)
+      .menuIndicator(.hidden)
       .foregroundStyle(.workbenchSecondary)
       .help("插入或切换提示块 (Note / Tip / Important / Warning / Caution)")
       .accessibilityLabel(Text("提示块"))
-    case .horizontalRule:
-      toolbarButton(title: "分隔线", systemName: "minus", showsTitle: showsTitle) {
-        onInsertHorizontalRule()
-      }
-    case .internalLink:
-      toolbarButton(title: "站内文章链接", systemName: "doc.on.doc", showsTitle: showsTitle) {
-        onInsertInternalLink()
-      }
-    case .snippets:
-      toolbarButton(title: "组件与片段", systemName: "rectangle.3.group", showsTitle: showsTitle) {
-        onShowSnippets()
-      }
-    case .video:
-      toolbarButton(title: "插入视频", systemName: "video", showsTitle: showsTitle) {
-        onInsertVideo()
-      }
-    case .chineseTypography:
-      toolbarButton(title: "中英文排版", systemName: "character.textbox", showsTitle: showsTitle) {
-        onFormatChineseTypography?()
-      }
-    default:
+    case .insertMenu, .formatMenu:
       EmptyView()
+    default:
+      Button {
+        perform(item)
+      } label: {
+        toolbarLabel(item, showsTitle: showsTitle)
+      }
+      .disabled(item == .chineseTypography && onFormatChineseTypography == nil)
+      .foregroundStyle(.workbenchSecondary)
+      .help(item.help)
+      .accessibilityLabel(Text(verbatim: item.display.title))
+      .accessibilityIdentifier("markdown-formatting-" + item.rawValue)
+    }
+  }
+
+  private func perform(_ item: MarkdownToolbarFormattingItem) {
+    switch item {
+    case .bold: onApplyMarkdownFormatting(.bold)
+    case .italic: onApplyMarkdownFormatting(.italic)
+    case .link: onApplyMarkdownFormatting(.link)
+    case .image: onInsertImage()
+    case .inlineCode: onApplyAdvancedFormatting(.inlineCode)
+    case .blockquote: onApplyAdvancedFormatting(.blockquote)
+    case .codeBlock: onInsertCodeBlock()
+    case .strikethrough: onApplyAdvancedFormatting(.strikethrough)
+    case .table: onInsertTable()
+    case .horizontalRule: onInsertHorizontalRule()
+    case .internalLink: onInsertInternalLink()
+    case .snippets: onShowSnippets()
+    case .video: onInsertVideo()
+    case .chineseTypography: onFormatChineseTypography?()
+    case .headingMenu, .listMenu, .callout, .insertMenu, .formatMenu: break
     }
   }
 
   private func groupedMenu(
     title: LocalizedStringKey,
     systemName: String,
-    help: LocalizedStringKey,
+    help: String,
     identifier: String,
     items: [MarkdownToolbarFormattingItem], showsTitle: Bool
   ) -> some View {
-    Menu {
+    let summary =
+      tools.pinned == MarkdownToolbarLayout.essentialItems
+      ? help : items.map { $0.display.title }.joined(separator: " · ")
+    let hints = items.compactMap(\.pasteHint)
+    return Menu {
       ForEach(items) { item in
-        secondaryFormattingItem(item, showsTitle: true)
+        individualTool(item, showsTitle: true)
       }
     } label: {
       HStack(spacing: 3) {
@@ -273,7 +212,7 @@ struct MacMarkdownFormattingToolbar: View {
     .menuStyle(.borderlessButton)
     .menuIndicator(.hidden)
     .foregroundStyle(.workbenchSecondary)
-    .help(help)
+    .help(([summary] + hints).joined(separator: "\n"))
     .accessibilityLabel(Text(title))
     .accessibilityIdentifier(identifier)
   }
@@ -343,36 +282,18 @@ struct MacMarkdownFormattingToolbar: View {
     .accessibilityLabel("列表")
   }
 
-  private func toolbarButton(
-    title: LocalizedStringKey,
-    help: LocalizedStringKey? = nil,
-    systemName: String,
-    showsTitle: Bool,
-    action: @escaping () -> Void
-  ) -> some View {
-    Button(action: action) {
-      toolbarLabel(title, systemName: systemName, showsTitle: showsTitle)
-    }
-    .foregroundStyle(.workbenchSecondary)
-    .help(help ?? title)
-    .accessibilityLabel(Text(title))
-  }
-
   @ViewBuilder
-  private func toolbarLabel(
-    _ title: LocalizedStringKey,
-    systemName: String,
-    showsTitle: Bool
-  ) -> some View {
+  private func toolbarLabel(_ item: MarkdownToolbarFormattingItem, showsTitle: Bool) -> some View {
+    let display = item.display
     if showsTitle {
-      Label(title, systemImage: systemName)
+      Label(display.title, systemImage: display.systemImage)
         .labelStyle(.titleAndIcon)
         .font(.workbenchButtonLabel)
         .fixedSize(horizontal: true, vertical: false)
         .padding(.horizontal, WorkbenchSpacing.icon)
         .frame(minHeight: 28)
     } else {
-      Image(systemName: systemName)
+      Image(systemName: display.systemImage)
         .frame(width: 28, height: 28)
     }
   }

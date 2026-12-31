@@ -154,6 +154,7 @@ extension WorkbenchAIStore {
         request: request, config: authorization.config, apiKey: token, purpose: .utilityTask)
       recordNonChatUsage(
         modelID: result.rawModel?.nilIfEmpty ?? authorization.config.normalizedModel,
+        config: authorization.config,
         operationKind: .batchMaintenance,
         tokenUsage: result.tokenUsage,
         fallbackPromptMessages: messages,

@@ -14,6 +14,12 @@ enum DraftRecoveryAction: Equatable {
 
 struct DraftRecoveryPanel: View {
   @ObservedObject var store: WorkbenchStore
+  var includesRecord: ((DraftRecoveryRecord) -> Bool)? = nil
+
+  private var records: [DraftRecoveryRecord] {
+    guard let includesRecord else { return store.pendingDraftRecoveries }
+    return store.pendingDraftRecoveries.filter(includesRecord)
+  }
   @Environment(\.dismiss) private var dismiss
   @State private var discardCandidate: DraftRecoveryRecord?
   @State private var copiedRecordID: UUID?
@@ -29,7 +35,7 @@ struct DraftRecoveryPanel: View {
           .fixedSize(horizontal: false, vertical: true)
       }
 
-      if store.pendingDraftRecoveries.isEmpty {
+      if records.isEmpty {
         EmptyStateView(
           title: "没有待恢复草稿",
           message: "当前工作台没有可恢复的未保存编辑。",
@@ -37,14 +43,14 @@ struct DraftRecoveryPanel: View {
           density: .compactPane
         )
       } else {
-        List(store.pendingDraftRecoveries) { record in
+        List(records) { record in
           DraftRecoveryRow(
             record: record,
             profileName: store.profiles.first(where: { $0.id == record.siteProfileID })?.name,
             isCopied: copiedRecordID == record.id,
             restore: {
               _ = store.restoreDraftRecovery(record)
-              if store.pendingDraftRecoveries.isEmpty {
+              if records.isEmpty {
                 dismiss()
               }
             },
@@ -77,13 +83,13 @@ struct DraftRecoveryPanel: View {
 
         Spacer()
 
-        if store.pendingDraftRecoveries.count > 1 {
+        if records.count > 1 {
           Button("全部恢复") {
-            let snapshots = store.pendingDraftRecoveries
+            let snapshots = records
             for record in snapshots {
               _ = store.restoreDraftRecovery(record)
             }
-            if store.pendingDraftRecoveries.isEmpty {
+            if records.isEmpty {
               dismiss()
             }
           }
@@ -106,7 +112,7 @@ struct DraftRecoveryPanel: View {
       Button(String(localized: "丢弃恢复内容"), role: .destructive) {
         discardCandidate = nil
         store.discardDraftRecovery(record)
-        if store.pendingDraftRecoveries.isEmpty {
+        if records.isEmpty {
           dismiss()
         }
       }

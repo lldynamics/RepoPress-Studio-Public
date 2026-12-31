@@ -156,6 +156,8 @@ def test_skip_is_not_silent() -> None:
 
 
 def test_runner_reuses_build_and_stops_after_first_failure() -> None:
+    for name in ("benchmark_markdown_syntax_highlighting.sh", "benchmark_knowledge_semantic_search.sh"):
+        assert "--disable-sandbox" not in (ROOT / "script" / name).read_text(encoding="utf-8")
     calls: list[tuple[str, list[str]]] = []
     with tempfile.TemporaryDirectory(prefix="release-performance-cache-") as cache_directory, patch.object(MODULE, "metadata", metadata), patch.object(
         MODULE,
@@ -203,13 +205,13 @@ def test_runner_reuses_build_and_stops_after_first_failure() -> None:
             "markdown syntax benchmark",
             "site maintenance relation benchmark",
         ], calls
+        assert all("--disable-sandbox" not in command for _, command in calls)
         relation_command = calls[1][1]
         assert relation_command == [
             "custom-swift",
             "test",
             "--configuration",
             "release",
-            "--disable-sandbox",
             "--skip-build",
             "--filter",
             "SiteMaintenanceRelationBenchmarkTests/testGeneratedRelationScanScaleBaseline",

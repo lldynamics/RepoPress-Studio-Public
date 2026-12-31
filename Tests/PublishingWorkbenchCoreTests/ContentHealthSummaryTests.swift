@@ -30,7 +30,7 @@ final class ContentHealthSummaryTests: XCTestCase {
     profile.purpose = .repositoryBackup
     profile.localRepositoryRootPath = "/tmp/site-backup"
     store.updateActiveProfile(profile)
-    store.setRepositoryReport(repositoryReportWithDeploymentAndGitIssues())
+    store.setRepositoryReport(TestWorkbenchFactory.repositoryReportWithDeploymentAndGitIssues())
 
     let issues = store.sitePreflightIssues
 
@@ -48,7 +48,7 @@ final class ContentHealthSummaryTests: XCTestCase {
     var profile = store.activeProfile
     profile.purpose = .generalDraftBackup
     store.updateActiveProfile(profile)
-    store.setRepositoryReport(repositoryReportWithDeploymentAndGitIssues())
+    store.setRepositoryReport(TestWorkbenchFactory.repositoryReportWithDeploymentAndGitIssues())
 
     XCTAssertTrue(store.sitePreflightIssues.isEmpty)
   }
@@ -411,28 +411,6 @@ final class ContentHealthSummaryTests: XCTestCase {
         "PersonalSitePublisherMacContentHealthTests-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     return directory.appendingPathComponent("workbench.json")
-  }
-
-  private func repositoryReportWithDeploymentAndGitIssues() -> RepositoryScanReport {
-    RepositoryScanReport(
-      rootPath: "/tmp/site-backup",
-      detectedKind: .hugo,
-      expectedKind: .zola,
-      hasGitDirectory: false,
-      contentRootExists: false,
-      assetRootExists: false,
-      markdownFileCount: 0,
-      imageFileCount: 0,
-      changedFiles: [],
-      preflightIssues: [
-        .init(
-          severity: .warning, title: "站点类型可能不一致", message: "配置为 Zola，扫描到 Hugo。", field: "siteKind"),
-        .init(
-          severity: .warning, title: "未发现 .git", message: "当前目录不是 Git 工作树。", field: "repository"),
-        .init(severity: .error, title: "内容目录不存在", message: "content", field: "contentRoot"),
-        .init(severity: .warning, title: "图片目录不存在", message: "static", field: "assetRoot"),
-      ]
-    )
   }
 }
 

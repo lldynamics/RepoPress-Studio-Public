@@ -107,6 +107,31 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
     XCTAssertTrue(markdownDiff.lineDiff?.contains("+title = \"Updated\"") == true)
   }
 
+  func testPreviewShowsChangesToTheExactUnicodeSpellingOfMarkdown() throws {
+    let root = try makeRepositoryFixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    var profile = SiteProfile.defaultProfile
+    profile.rememberLocalRepositoryRoot(root)
+    profile.markdownPathPattern = "content/posts/{slug}.md"
+    let old = "Caf\u{e9}"
+    let new = "Cafe\u{301}"
+    let draft = ArticleDraft(
+      siteProfileID: profile.id, title: "Accent", slug: "existing", draft: false, bodyMarkdown: new)
+    let package = PublishPackageBuilder().build(draft: draft, profile: profile)
+    let content = try XCTUnwrap(package.files.first(where: { $0.kind == .markdown })?.content)
+    let previous = content.replacingOccurrences(of: new, with: old, options: .literal)
+    XCTAssertEqual(previous, content)
+    XCTAssertNotEqual(Data(previous.utf8), Data(content.utf8))
+    let url = root.appendingPathComponent(package.markdownPath)
+    try Data(previous.utf8).write(to: url)
+    let result = makeService().preview(package: package, profile: profile)
+    let diff = try XCTUnwrap(result.fileDiffs.first { $0.kind == .markdown })
+    XCTAssertEqual(diff.status, .modified)
+    let lines = Data(try XCTUnwrap(diff.lineDiff).utf8)
+    XCTAssertNotNil(lines.range(of: Data(("-" + old).utf8)))
+    XCTAssertNotNil(lines.range(of: Data(("+" + new).utf8)))
+  }
+
   func testPreviewBlocksUnreadableExistingMarkdownInsteadOfTreatingItAsEmpty() throws {
     let rootURL = try makeRepositoryFixture()
     defer { try? FileManager.default.removeItem(at: rootURL) }

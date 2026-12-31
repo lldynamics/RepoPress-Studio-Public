@@ -1,6 +1,6 @@
 import Foundation
-import PublishingSyncCore
 import PublishingGitCore
+import PublishingSyncCore
 
 extension RepositoryStore {
   /// Completes the currently scanned merge/rebase step. Rebase completion also
@@ -11,8 +11,9 @@ extension RepositoryStore {
     store: WorkbenchStore
   ) async -> Bool {
     let profile = store.activeProfile
-    guard let lifecycle = repositoryMergeConflictSession(for: profile, store: store)?
-      .operationLifecycle
+    guard
+      let lifecycle = repositoryMergeConflictSession(for: profile, store: store)?
+        .operationLifecycle
     else {
       store.setPublishActionMessage(
         CoreL10n.text("请先重新扫描仓库，再完成 Git 操作。"),
@@ -32,7 +33,7 @@ extension RepositoryStore {
       )
       return false
     }
-    return await withRepositorySafeSyncOperation(store: store, unavailable: { false }) { operation in
+    return await withRepositoryRecoveryOperation(store: store) { operation in
 
       await cancelAndAwaitRepositoryBackgroundWorkForSafeSync(store: store)
       let repositoryService = repositoryService
@@ -92,8 +93,9 @@ extension RepositoryStore {
   @discardableResult
   public func abortRepositoryOperation(store: WorkbenchStore) async -> Bool {
     let profile = store.activeProfile
-    guard let lifecycle = repositoryMergeConflictSession(for: profile, store: store)?
-      .operationLifecycle
+    guard
+      let lifecycle = repositoryMergeConflictSession(for: profile, store: store)?
+        .operationLifecycle
     else {
       store.setPublishActionMessage(
         CoreL10n.text("请先重新扫描仓库，再放弃 Git 操作。"),
@@ -108,7 +110,7 @@ extension RepositoryStore {
       )
       return false
     }
-    return await withRepositorySafeSyncOperation(store: store, unavailable: { false }) { operation in
+    return await withRepositoryRecoveryOperation(store: store) { operation in
 
       await cancelAndAwaitRepositoryBackgroundWorkForSafeSync(store: store)
       let repositoryService = repositoryService
@@ -162,15 +164,24 @@ extension RepositoryStore {
       store.setPublishActionMessage(CoreL10n.text("当前没有待完成的 stash 恢复。"), status: .warning)
       return false
     }
-    return await withRepositorySafeSyncOperation(store: store, unavailable: { false }) { operation in
+    return await withRepositoryRecoveryOperation(store: store) { operation in
       await cancelAndAwaitRepositoryBackgroundWorkForSafeSync(store: store)
+      guard profile.id == store.activeProfile.id,
+        repositorySafeSyncOperationIsCurrent(operation, store: store)
+      else { return false }
 
       let repositoryService = repositoryService
       let lifecycle = await Task.detached(priority: .userInitiated) {
         repositoryService.operationLifecycle(profile: profile)
       }.value
+      guard profile.id == store.activeProfile.id,
+        repositorySafeSyncOperationIsCurrent(operation, store: store)
+      else { return false }
       guard lifecycle.kind == .none else {
         await scanRepositoryAsync(store: store, autoSyncRunID: nil)
+        guard profile.id == store.activeProfile.id,
+          repositorySafeSyncOperationIsCurrent(operation, store: store)
+        else { return false }
         store.setPublishActionMessage(
           lifecycle.unresolvedConflictCount > 0
             ? CoreL10n.format("仍有 %d 个 stash 恢复冲突未解决。", lifecycle.unresolvedConflictCount)
@@ -182,6 +193,9 @@ extension RepositoryStore {
       do {
         try clearRepositoryRebaseRecovery(profile: profile, store: store)
         await scanRepositoryAsync(store: store, autoSyncRunID: nil)
+        guard profile.id == store.activeProfile.id,
+          repositorySafeSyncOperationIsCurrent(operation, store: store)
+        else { return false }
         store.setPublishActionMessage(
           recovery.phase == .completed
             ? CoreL10n.text("已清理完成的恢复记录；不会重复应用 stash。")
@@ -213,15 +227,24 @@ extension RepositoryStore {
       )
       return false
     }
-    return await withRepositorySafeSyncOperation(store: store, unavailable: { false }) { operation in
+    return await withRepositoryRecoveryOperation(store: store) { operation in
       await cancelAndAwaitRepositoryBackgroundWorkForSafeSync(store: store)
+      guard profile.id == store.activeProfile.id,
+        repositorySafeSyncOperationIsCurrent(operation, store: store)
+      else { return false }
 
       let repositoryService = repositoryService
       let lifecycle = await Task.detached(priority: .userInitiated) {
         repositoryService.operationLifecycle(profile: profile)
       }.value
+      guard profile.id == store.activeProfile.id,
+        repositorySafeSyncOperationIsCurrent(operation, store: store)
+      else { return false }
       guard lifecycle.kind == .none else {
         await scanRepositoryAsync(store: store, autoSyncRunID: nil)
+        guard profile.id == store.activeProfile.id,
+          repositorySafeSyncOperationIsCurrent(operation, store: store)
+        else { return false }
         store.setPublishActionMessage(
           CoreL10n.text("当前仍有 Git 操作，不能移除其恢复记录。"),
           status: .warning
@@ -232,6 +255,9 @@ extension RepositoryStore {
       do {
         try clearRepositoryRebaseRecovery(profile: profile, store: store)
         await scanRepositoryAsync(store: store, autoSyncRunID: nil)
+        guard profile.id == store.activeProfile.id,
+          repositorySafeSyncOperationIsCurrent(operation, store: store)
+        else { return false }
         store.setPublishActionMessage(
           CoreL10n.text("已移除软件恢复记录；Git stash 与工作区均保持不变。"),
           status: .warning
@@ -270,15 +296,24 @@ extension RepositoryStore {
       )
       return false
     }
-    return await withRepositorySafeSyncOperation(store: store, unavailable: { false }) { operation in
+    return await withRepositoryRecoveryOperation(store: store) { operation in
       await cancelAndAwaitRepositoryBackgroundWorkForSafeSync(store: store)
+      guard profile.id == store.activeProfile.id,
+        repositorySafeSyncOperationIsCurrent(operation, store: store)
+      else { return false }
 
       let repositoryService = repositoryService
       let lifecycle = await Task.detached(priority: .userInitiated) {
         repositoryService.operationLifecycle(profile: profile)
       }.value
+      guard profile.id == store.activeProfile.id,
+        repositorySafeSyncOperationIsCurrent(operation, store: store)
+      else { return false }
       guard lifecycle.kind == .none else {
         await scanRepositoryAsync(store: store, autoSyncRunID: nil)
+        guard profile.id == store.activeProfile.id,
+          repositorySafeSyncOperationIsCurrent(operation, store: store)
+        else { return false }
         store.setPublishActionMessage(
           CoreL10n.text("请先在软件内完成或放弃当前 Merge/Rebase，再恢复封存的本地改动。"),
           status: .warning
@@ -294,12 +329,17 @@ extension RepositoryStore {
         let result = try await Task.detached(priority: .userInitiated) {
           try rebaseSyncService.restoreAfterRebase(profile: profile, recovery: recovery)
         }.value
-        guard repositorySafeSyncOperationIsCurrent(operation, store: store) else { return false }
+        guard profile.id == store.activeProfile.id,
+          repositorySafeSyncOperationIsCurrent(operation, store: store)
+        else { return false }
         do {
           try removeRecoveryRecord(profile)
         } catch {
           repositoryRebaseRecoveryDiagnostic = error.localizedDescription
           await scanRepositoryAsync(store: store, autoSyncRunID: nil)
+          guard profile.id == store.activeProfile.id,
+            repositorySafeSyncOperationIsCurrent(operation, store: store)
+          else { return false }
           store.setPublishActionMessage(
             CoreL10n.format(
               "本地改动已恢复，但恢复记录清理失败：%@",
@@ -310,6 +350,9 @@ extension RepositoryStore {
           return true
         }
         await scanRepositoryAsync(store: store, autoSyncRunID: nil)
+        guard profile.id == store.activeProfile.id,
+          repositorySafeSyncOperationIsCurrent(operation, store: store)
+        else { return false }
         store.setPublishActionMessage(
           result.stashWasRetained
             ? CoreL10n.text("已恢复封存的本地改动；原 stash 作为备份保留。")
@@ -318,17 +361,29 @@ extension RepositoryStore {
         )
         return true
       } catch {
-        guard repositorySafeSyncOperationIsCurrent(operation, store: store) else { return false }
+        guard profile.id == store.activeProfile.id,
+          repositorySafeSyncOperationIsCurrent(operation, store: store)
+        else { return false }
         let recoverySaveError = recordRecoveryContext(
           from: error,
           profile: profile,
           store: store
         )
         await scanRepositoryAsync(store: store, autoSyncRunID: nil)
+        guard profile.id == store.activeProfile.id,
+          repositorySafeSyncOperationIsCurrent(operation, store: store)
+        else { return false }
         presentRepositoryOperationFailure(error, recoverySaveError: recoverySaveError, store: store)
         return false
       }
     }
+  }
+
+  private func withRepositoryRecoveryOperation(
+    store: WorkbenchStore,
+    perform: @MainActor (LocalRepositoryOperationContext) async -> Bool
+  ) async -> Bool {
+    await withRepositorySafeSyncOperation(store: store, unavailable: { false }, perform: perform)
   }
 
   private func restoreRebaseWIPIfNeeded(
@@ -348,7 +403,8 @@ extension RepositoryStore {
         "变基已完成的恢复记录不能用于放弃变基。"
       )
     }
-    let readyRecovery = afterAbort || recovery.phase == .rebaseCompleted
+    let readyRecovery =
+      afterAbort || recovery.phase == .rebaseCompleted
       ? recovery
       : recovery.changingPhase(to: .rebaseCompleted)
     try saveRepositoryRebaseRecovery(readyRecovery, profile: profile, store: store)

@@ -1,3 +1,5 @@
+import Foundation
+import PublishingAICore
 import XCTest
 
 @testable import PublishingWorkbenchCore
@@ -336,5 +338,226 @@ final class PrivacyProtectionTests: XCTestCase {
       .appendingPathComponent("PrivacyProtectionTests-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     return directory.appendingPathComponent("workbench.json")
+  }
+}
+
+@MainActor
+final class WorkbenchChatHistoryPrivacyTests: XCTestCase {
+  private let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+    UUID().uuidString)
+  private let suite = "WorkbenchChatHistoryPrivacyTests." + UUID().uuidString
+  private let remote = AIProviderConfig(
+    preset: .custom, baseURL: "https://ai.example/v1", model: "test", requiresAPIKey: false)
+  private let local = AIProviderConfig(
+    preset: .local, baseURL: "http://127.0.0.1:11434/v1", model: "test", requiresAPIKey: false)
+  private let transport = RecordingAIChatTransport(
+    data: Data(
+      #"{"choices":[{"message":{"role":"assistant","content":"Local answer"},"finish_reason":"stop"}]}"#
+        .utf8),
+    statusCode: 200,
+    streamLines: [
+      #"data: {"choices":[{"delta":{"content":"Local answer"},"finish_reason":"stop"}]}"#, "",
+    ])
+
+  override func tearDown() async throws {
+    UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+    try? FileManager.default.removeItem(at: root)
+  }
+
+  private func makeStore() throws -> WorkbenchStore {
+    var profile = SiteProfile.defaultProfile
+    profile.aiProviderConfig = remote
+    let draft = ArticleDraft(
+      siteProfileID: profile.id, title: "Visible", bodyMarkdown: "public text")
+    let snapshot = WorkbenchSnapshot(
+      profiles: [profile], activeProfileID: profile.id, drafts: [draft], releaseRecords: [])
+    let consent = AIDataSharingConsentStore(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: root.appendingPathComponent("workbench.json")),
+      initialSnapshotSource: .preloaded(WorkbenchSnapshotLoadResult(snapshot: snapshot)),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
+      aiPublishingAssistantService: AIPublishingAssistantService(
+        client: AIChatCompletionClient(transport: transport)), aiDataSharingConsentStore: consent)
+    XCTAssertFalse(store.activeAIConnectionProfile.config.isLocalEndpoint)
+    store.aiStore.grantAIDataSharingConsent(
+      for: store.activeAIConnectionProfile.config, enablingRemoteAI: true)
+    return store
+  }
+
+  private func messages(referencing id: UUID) -> [AIPublishingChatMessage] {
+    [
+      .init(
+        role: .user, content: "Summarize",
+        contextReferences: [
+          .specifiedArticle(draftID: id, title: "Reference", characterCount: 10)
+        ]),
+      .init(role: .assistant, content: "Private quotation"),
+      .init(role: .user, content: "Continue without references"),
+    ]
+  }
+
+  func testLocalPrivateTurnCannotFollowAnInPlaceEndpointChangeToCloud() async throws {
+    let store = try makeStore()
+    var draft = try XCTUnwrap(store.drafts.first)
+    draft.visibility = .private
+    store.updateDraft(draft)
+    var connection = AIConnectionProfile(name: "Local test", config: local)
+    store.aiConnectionProfiles.append(connection)
+    let ai = store.aiStore
+    let chat = try XCTUnwrap(
+      ai.startNewGeneralAIChatConversation(connectionProfileID: connection.id))
+    let reply = await ai.sendGeneralAIChatMessage(
+      "Summarize", conversationID: chat.id,
+      contextReferences: [
+        .specifiedArticle(draftID: draft.id, title: draft.title, characterCount: 11)
+      ])
+    XCTAssertEqual(reply?.content, "Local answer", store.aiChatMessage ?? "")
+    let original = try XCTUnwrap(ai.activeGeneralAIChatConversation)
+    XCTAssertTrue(original.requiresLocalModel)
+    let request = await transport.capturedRequest()
+    XCTAssertEqual(request?.url?.host, "127.0.0.1")
+    connection.config = remote
+    XCTAssertTrue(store.updateAIConnectionProfile(connection))
+    let continued = await ai.sendGeneralAIChatMessage("Follow up", conversationID: chat.id)
+    XCTAssertNil(continued)
+    XCTAssertEqual(ai.activeGeneralAIChatConversation?.messages, original.messages)
+    let count = await transport.capturedRequestCount()
+    XCTAssertEqual(count, 1)
+    await store.waitForPendingSave()
+  }
+
+  func testGeneralLocalHistorySurvivesPruningPersistenceAndPublicVisibility() async throws {
+    let store = try makeStore()
+    var draft = try XCTUnwrap(store.drafts.first)
+    draft.visibility = .private
+    store.updateDraft(draft)
+    let cloud = store.activeAIConnectionProfile
+    let localConnection = AIConnectionProfile(name: "Local test", config: local)
+    store.aiConnectionProfiles.append(localConnection)
+    let ai = store.aiStore
+    let chat = AIConversation(
+      scope: .general, connectionProfileID: localConnection.id,
+      messages: messages(referencing: draft.id))
+    ai.aiConversations = [chat]
+    XCTAssertFalse(ai.setGeneralAIChatConnectionProfile(cloud.id, conversationID: chat.id))
+    XCTAssertEqual(ai.aiConversations.first?.connectionProfileID, localConnection.id)
+    XCTAssertEqual(ai.aiConversations.first?.requiresLocalModel, true)
+    try ai.requireChatHistoryAccess(AIChatHistoryAccess(chat), config: local)
+    let marked = try XCTUnwrap(ai.aiConversations.first)
+    XCTAssertTrue(marked.requiresLocalModel)
+    let saved = try JSONEncoder().encode(marked.prepared(maxMessages: 2))
+    let restored = try JSONDecoder().decode(AIConversation.self, from: saved)
+    XCTAssertTrue(restored.requiresLocalModel)
+    XCTAssertTrue(restored.messages.allSatisfy { $0.contextReferences.isEmpty })
+    XCTAssertTrue(restored.messages.contains { $0.content == "Private quotation" })
+    draft.visibility = .public
+    store.updateDraft(draft)
+    ai.aiConversations = [restored]
+    XCTAssertFalse(ai.setGeneralAIChatConnectionProfile(cloud.id, conversationID: chat.id))
+    XCTAssertNotNil(ai.startNewGeneralAIChatConversation(connectionProfileID: cloud.id))
+    await store.waitForPendingSave()
+  }
+
+  func testDeletedOldReferenceBlocksSendRetryAndTransportWithoutMutatingTranscript() async throws {
+    let store = try makeStore()
+    let ai = store.aiStore
+    let chat = AIConversation(
+      scope: .general, connectionProfileID: store.activeAIConnectionProfile.id,
+      messages: messages(referencing: UUID()))
+    ai.aiConversations = [chat]
+    let send = await ai.sendGeneralAIChatMessage("New question", conversationID: chat.id)
+    XCTAssertNil(send)
+    XCTAssertEqual(
+      store.aiChatMessage, PrivateRemoteAIError.localHistoryRequiresLocalModel.localizedDescription)
+    ai.aiGeneralChatManualRetryState = AIGeneralChatManualRetryState(
+      conversationID: chat.id, operationID: UUID(), requiresDuplicateChargeConfirmation: false)
+    let retry = await ai.retryLastFailedGeneralAIChatReply(conversationID: chat.id)
+    XCTAssertNil(retry)
+    XCTAssertNotNil(ai.aiGeneralChatManualRetryState)
+    do {
+      _ = try await ai.authorizedGeneralAIChatAttempt(for: chat, transportConfig: remote)
+      XCTFail("A missing historical reference must fail closed")
+    } catch {
+      XCTAssertEqual(error as? PrivateRemoteAIError, .localHistoryRequiresLocalModel)
+    }
+    XCTAssertEqual(ai.aiConversations.first?.messages, chat.messages)
+    let count = await transport.capturedRequestCount()
+    XCTAssertEqual(count, 0)
+    await store.waitForPendingSave()
+  }
+
+  func testArticleBranchAndRegenerationRetainLocalProvenanceWithoutReferences() async throws {
+    let store = try makeStore()
+    let ai = store.aiStore
+    var draft = try XCTUnwrap(store.drafts.first)
+    draft.visibility = .private
+    store.updateDraft(draft)
+    let reply = AIPublishingChatMessage(role: .assistant, content: "Private quotation")
+    let chat = AIConversation(
+      draftID: draft.id, messages: [.init(role: .user, content: "Read this"), reply])
+    ai.aiConversations = [chat]
+    XCTAssertTrue(ai.selectAIChatConversation(chat.id))
+    try ai.requireChatHistoryAccess(AIChatHistoryAccess(chat), config: local)
+    draft.visibility = .public
+    store.updateDraft(draft)
+    let branch = try XCTUnwrap(ai.branchAIChatConversation(after: reply.id, draft: draft))
+    XCTAssertTrue(branch.requiresLocalModel)
+    let answer = await ai.sendAIChatMessage("Continue", draft: draft)
+    XCTAssertNil(answer)
+    let regenerated = await ai.regenerateLastAIChatReply(draft: draft)
+    XCTAssertNil(regenerated)
+    XCTAssertEqual(ai.activeAIChatConversation(for: draft.id)?.messages, branch.messages)
+    let count = await transport.capturedRequestCount()
+    XCTAssertEqual(count, 0)
+    let fresh = try XCTUnwrap(ai.startNewAIChatConversation(draft: draft))
+    XCTAssertFalse(ai.requiresLocalHistory(fresh))
+    await store.waitForPendingSave()
+  }
+
+  func testFrozenReferenceRemainsProtectedAfterLiveMessageIsPruned() async throws {
+    let store = try makeStore()
+    var draft = try XCTUnwrap(store.drafts.first)
+    let chat = AIConversation(
+      scope: .general, connectionProfileID: store.activeAIConnectionProfile.id,
+      messages: messages(referencing: draft.id))
+    let history = AIChatHistoryAccess(chat)
+    let ai = store.aiStore
+    ai.aiConversations = [chat]
+    XCTAssertNoThrow(try ai.requireChatHistoryAccess(history, config: remote))
+    ai.aiConversations = [chat.prepared(maxMessages: 2)]
+    draft.visibility = .private
+    store.updateDraft(draft)
+    XCTAssertThrowsError(try ai.requireChatHistoryAccess(history, config: remote)) {
+      XCTAssertEqual($0 as? PrivateRemoteAIError, .localHistoryRequiresLocalModel)
+    }
+    await store.waitForPendingSave()
+  }
+
+  func testBrowserHistoryExcludesLocalChatsAndRechecksAfterMacApproval() async throws {
+    let store = try makeStore()
+    let draft = try XCTUnwrap(store.drafts.first)
+    var source = ArticleDraft(siteProfileID: draft.siteProfileID, title: "Source")
+    store.setDrafts([draft, source])
+    var localChat = AIConversation(
+      draftID: draft.id, messages: [.init(role: .assistant, content: "Local only")])
+    localChat.requiresLocalModel = true
+    let becomesPrivate = AIConversation(
+      draftID: draft.id, messages: messages(referencing: source.id))
+    let shareable = AIConversation(
+      draftID: draft.id, messages: [.init(role: .user, content: "Public question")])
+    store.aiStore.aiConversations = [localChat, becomesPrivate, shareable]
+    let session = store.makeBrowserWorkbenchSession(
+      authorizeSiteAction: { _, _ in
+        source.visibility = .private
+        store.updateDraft(source)
+        return true
+      })
+    let result = try await session.handle(
+      path: "/api/ai/history", payload: ["id": draft.id.uuidString, "confirmed": true])
+    let items = try XCTUnwrap(result["items"] as? [[String: Any]])
+    XCTAssertEqual(items.compactMap { $0["id"] as? String }, [shareable.id.uuidString])
+    XCTAssertEqual(store.aiStore.aiChatConversations(for: draft.id).count, 3)
+    await store.waitForPendingSave()
   }
 }

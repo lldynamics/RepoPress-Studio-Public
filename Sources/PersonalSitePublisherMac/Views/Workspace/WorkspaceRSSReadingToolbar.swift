@@ -64,14 +64,20 @@ struct WorkspaceRSSReadingToolbar: View {
 
 struct WorkspaceImagesToolbar: View {
   @ObservedObject private var session: RepositoryImageBrowserSession
+  let profileID: UUID
   let rescanAction: () -> Void
 
-  init(session: RepositoryImageBrowserSession, rescanAction: @escaping () -> Void) {
+  init(session: RepositoryImageBrowserSession, profileID: UUID, rescanAction: @escaping () -> Void)
+  {
     _session = ObservedObject(wrappedValue: session)
+    self.profileID = profileID
     self.rescanAction = rescanAction
   }
 
   var body: some View {
+    SiteImagePresetControls(profileID: profileID)
+      .id(profileID)
+      .accessibilityIdentifier("workspace-images-import-preset")
     WorkspaceToolbarActionButton(
       title: String(localized: "重新扫描图片"),
       systemImage: session.isLoading

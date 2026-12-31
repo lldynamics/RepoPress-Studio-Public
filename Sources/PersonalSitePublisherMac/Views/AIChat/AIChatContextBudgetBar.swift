@@ -25,10 +25,6 @@ extension AIChatContextInspectorView {
     )
   }
 
-  var currentContextBudgetEstimate: AIChatContextBudgetEstimate {
-    ai.estimateChatContextBudget(currentContextInspectionParameters)
-  }
-
   @ViewBuilder
   var contextBudgetFooterBar: some View {
     if ai.chatContextMode == .general || inspectorDraft != nil {

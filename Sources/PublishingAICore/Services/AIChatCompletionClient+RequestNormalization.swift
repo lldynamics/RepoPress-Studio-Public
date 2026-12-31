@@ -9,6 +9,11 @@ extension AIChatCompletionClient {
     transformMessages: (@Sendable ([AIChatMessage]) throws -> [AIChatMessage])? = nil
   ) throws -> AIChatCompletionRequest {
     let resolvedModel = config.requestModel(resolving: request.model)
+    let isLuna = config.usesOfficialLuna(resolvedModel)
+    var capabilityConfig = config
+    if isLuna || config.usesOfficialLuna(config.normalizedModel) {
+      capabilityConfig.model = resolvedModel
+    }
     let advancedSettings = config.resolvedAdvancedSettings
     let appliesInteractiveOverrides = purpose == .interactiveChat
     let requestedTemperature =
@@ -19,17 +24,17 @@ extension AIChatCompletionClient {
       temperature: requestedTemperature,
       purpose: purpose
     )
-    let reasoningSupport = config.capabilitySupport(for: .reasoningControl)
+    let reasoningSupport = capabilityConfig.capabilitySupport(for: .reasoningControl)
     let isCapabilityProbe = purpose == .capabilityProbe
     let canSendTools =
       isCapabilityProbe
-      || config.capabilitySupport(for: .toolCalling) == .supported
+      || capabilityConfig.capabilitySupport(for: .toolCalling) == .supported
     let canSendStructuredOutput =
       isCapabilityProbe
-      || config.capabilitySupport(for: .structuredOutput) == .supported
+      || capabilityConfig.capabilitySupport(for: .structuredOutput) == .supported
     let canSendVision =
       isCapabilityProbe
-      || config.capabilitySupport(for: .visionInput) == .supported
+      || capabilityConfig.capabilitySupport(for: .visionInput) == .supported
     let canSendReasoning = reasoningSupport == .supported
     let safeRequestOptions =
       canSendReasoning
@@ -66,7 +71,7 @@ extension AIChatCompletionClient {
         : nil)
       ?? (config.usesAnthropicAPI ? 4_096 : nil)
     let tokenBudget = AIChatRequestTokenBudget(
-      model: resolvedModel,
+      model: resolvedModel, config: config,
       modelLimits: modelLimits
     )
     let additionalPromptTokens = tokenBudget.additionalPromptTokens(
@@ -107,9 +112,19 @@ extension AIChatCompletionClient {
         contextWindow: boundedRequest.contextWindow
       )
     }
-    let resolvedReasoningEffort =
+    var resolvedReasoningEffort =
       hasExplicitReasoningOptions
       ? explicitReasoningEffort : reasoningOptions.reasoningEffort
+    if isLuna {
+      // Chat Completions requires none for functions. Do not implicitly opt
+      // editing, background tasks or probes into the model's medium default.
+      let usesFunctions =
+        (canSendTools && (request.tools?.isEmpty == false || request.toolChoice != nil))
+        || boundedRequest.messages.contains(where: hasToolProtocolHistory)
+      let effort = AIKnownOpenAIChatCompatibility.documentedReasoningEffort(
+        resolvedReasoningEffort, config: config, model: resolvedModel)
+      resolvedReasoningEffort = usesFunctions ? "none" : (effort ?? "none")
+    }
     let compatibility = AIKnownOpenAIChatCompatibility.policy(
       config: config, model: resolvedModel, reasoningEffort: resolvedReasoningEffort
     )
@@ -118,11 +133,11 @@ extension AIChatCompletionClient {
       messages: boundedRequest.messages,
       temperature: compatibility.omitsTemperature ? nil : requestOptions.temperature,
       maximumOutputTokens: requestedMaximumOutputTokens != nil
-        || modelLimits != nil
+        || tokenBudget.modelLimits != nil
         ? boundedRequest.outputTokenBudget : nil,
       outputTokenParameter: compatibility.usesCompletionTokenLimit
         ? .maxCompletionTokens : .maxTokens,
-      thinking: reasoningOptions.thinking,
+      thinking: isLuna ? nil : reasoningOptions.thinking,
       reasoningEffort: resolvedReasoningEffort,
       stream: request.stream,
       streamOptions: request.streamOptions,
@@ -224,7 +239,7 @@ extension AIChatCompletionClient {
 
 /// An exact, reviewed provider contract, not an inference from a model-name prefix.
 /// Unknown names and compatible gateways retain their existing wire parameters.
-/// Evidence: OpenAI Chat create reference, reasoning/model guides, reviewed 2026-11-02.
+/// Evidence: OpenAI Chat create reference, reasoning/model guides, reviewed 2026-12-25.
 enum AIKnownOpenAIChatCompatibility {
   struct Policy: Equatable {
     var usesCompletionTokenLimit = false
@@ -232,22 +247,20 @@ enum AIKnownOpenAIChatCompatibility {
   }
 
   static func isOfficialEndpoint(_ config: AIProviderConfig) -> Bool {
-    guard !config.isRetiredAccountConnection, !config.usesAnthropicAPI,
-      let url = URLComponents(string: config.normalizedBaseURL),
-      url.scheme?.lowercased() == "https",
-      url.host?.lowercased() == "api.openai.com",
-      url.port == nil || url.port == 443,
-      url.path == "/v1" || url.path == "/v1/",
-      url.user == nil, url.password == nil, url.query == nil, url.fragment == nil
-    else { return false }
-    return true
+    guard !config.isRetiredAccountConnection, !config.usesAnthropicAPI else { return false }
+    let value = config.normalizedBaseURL
+    // Match the raw origin and case-sensitive path. Even an empty query,
+    // user info or percent-encoded path must not opt a gateway into this policy.
+    guard value.hasSuffix("/v1") || value.hasSuffix("/v1/") else { return false }
+    let origin = value.dropLast(value.hasSuffix("/") ? 4 : 3).lowercased()
+    return origin == "https://api.openai.com" || origin == "https://api.openai.com:443"
   }
 
   static func policy(
     config: AIProviderConfig, model: String, reasoningEffort: String? = nil
   ) -> Policy {
     guard isOfficialEndpoint(config) else { return Policy() }
-    if model == "gpt-6.1-terra" {
+    if model == "gpt-6.1-terra" || config.usesOfficialLuna(model) {
       // The documented default is medium. Sampling is only supported with none.
       return Policy(
         usesCompletionTokenLimit: true, omitsTemperature: reasoningEffort != "none")
@@ -266,7 +279,8 @@ enum AIKnownOpenAIChatCompatibility {
   static func documentedReasoningEffort(
     _ value: String?, config: AIProviderConfig, model: String
   ) -> String? {
-    guard isOfficialEndpoint(config), model == "gpt-6.1-terra", let value,
+    guard isOfficialEndpoint(config),
+      model == "gpt-6.1-terra" || config.usesOfficialLuna(model), let value,
       ["none", "low", "medium", "high", "xhigh", "max"].contains(value)
     else { return nil }
     return value

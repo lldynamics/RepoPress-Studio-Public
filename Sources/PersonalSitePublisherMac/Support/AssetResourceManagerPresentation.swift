@@ -51,6 +51,27 @@ struct ImageCompressionAchievement: Identifiable, Equatable {
 /// so warning composition, outcome classification, and savings calculations are
 /// directly unit-testable without instantiating SwiftUI views.
 enum AssetResourceManagerPresentation {
+  @MainActor
+  static func openDirectory(
+    repository: String, assetRoot: String, activeRoot: String, open: (URL) -> Bool
+  ) -> String? {
+    let failure = String(localized: "无法打开当前站点的资源目录。请重新扫描并检查目录权限。")
+    guard repository.hasPrefix("/"), activeRoot.hasPrefix("/"),
+      !assetRoot.isEmpty, !assetRoot.hasPrefix("/"),
+      !assetRoot.split(separator: "/").contains("..")
+    else { return failure }
+    let root = URL(fileURLWithPath: repository).standardizedFileURL.resolvingSymlinksInPath()
+    let current = URL(fileURLWithPath: activeRoot).standardizedFileURL.resolvingSymlinksInPath()
+    let url = root.appendingPathComponent(assetRoot, isDirectory: true)
+      .standardizedFileURL.resolvingSymlinksInPath()
+    var isDirectory: ObjCBool = false
+    guard root.path == current.path, url.path.hasPrefix(root.path + "/"),
+      FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+      isDirectory.boolValue, open(url)
+    else { return failure }
+    return nil
+  }
+
   struct CleanupOutcome: Equatable {
     let detail: String
     let isPartialSuccess: Bool

@@ -94,10 +94,19 @@ for workflow_path in "$WORKFLOW" "$TOOLING_WORKFLOW" "$PUBLIC_QUALITY_WORKFLOW";
     || fail "$(basename "$workflow_path") must pin actions/checkout to the approved commit"
   grep -Fq "uses: $UPLOAD_ARTIFACT_ACTION" "$workflow_path" \
     || fail "$(basename "$workflow_path") must pin actions/upload-artifact to the approved commit"
+done
+for workflow_path in "$WORKFLOW" "$TOOLING_WORKFLOW" "$PUBLIC_QUALITY_WORKFLOW" \
+  "$ROOT_DIR/.github/workflows/shared-contracts.yml" "$ROOT_DIR/.github/workflows/shared-dotnet-core.yml" \
+  "$SHARED_SWIFT_WORKFLOW"; do
+  grep -Eq '^  contents:[[:space:]]+read[[:space:]]*$' "$workflow_path" \
+    || fail "$(basename "$workflow_path") must limit repository contents to read access"
+  if grep -Eq ':[[:space:]]*write(-all)?([[:space:],}]|$)' "$workflow_path"; then
+    fail "$(basename "$workflow_path") must not grant write access"
+  fi
   while IFS= read -r uses_line; do
     [[ "$uses_line" =~ @[0-9a-f]{40}([[:space:]]+#[[:space:]]*.*)?$ ]] \
       || fail "$(basename "$workflow_path") contains an unpinned third-party action: $uses_line"
-  done < <(grep -E 'uses:[[:space:]]+[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@' "$workflow_path" || true)
+  done < <(grep -E '^[[:space:]-]*uses:[[:space:]]+[A-Za-z0-9_.-]+/' "$workflow_path" || true)
 done
 grep -Fq 'runs-on: macos-15' "$WORKFLOW" || fail "workflow must use a macOS runner"
 grep -Fq 'timeout-minutes:' "$WORKFLOW" || fail "workflow must have a job timeout"

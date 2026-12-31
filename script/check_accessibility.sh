@@ -1305,10 +1305,18 @@ require_literal \
   "struct WorkbenchFocusRingButtonStyle: ButtonStyle" \
   "custom/plain buttons must retain a visible keyboard focus ring"
 
-require_literal \
-  "Sources/PersonalSitePublisherMac/Views/Editor/MacMarkdownFormattingToolbar.swift" \
-  "formattingRow(items: MarkdownToolbarLayout.primaryFormattingItems)" \
-  "compact formatting must preserve primary actions"
+formatting_toolbar="Sources/PersonalSitePublisherMac/Views/Editor/MacMarkdownFormattingToolbar.swift"
+formatting_layout="Sources/PersonalSitePublisherMac/Support/MarkdownToolbarLayout.swift"
+require_file "$formatting_toolbar"
+# Check the compact branch itself, not a matching call in the automatic layout.
+awk '/case \.compact:/{compact=1; next} /case \./{compact=0}
+  compact && /formattingRow\(items: tools\.primary\)/{found=1}
+  END{exit !found}' "$ROOT_DIR/$formatting_toolbar" \
+  || fail "compact formatting must preserve primary actions"
+require_literal "$formatting_layout" "var primary: [Item] { pinned + MarkdownToolbarLayout.overflowMenus }" \
+  "compact formatting must retain pinned actions and both overflow menus"
+require_literal "$formatting_layout" "pinned = MarkdownToolbarLayout.essentialItems" \
+  "compact formatting must preserve the default primary actions"
 
 require_literal_count \
   "Sources/PersonalSitePublisherMac/Views/Editor/MacMarkdownFormattingToolbar.swift" \

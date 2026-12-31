@@ -1,16 +1,14 @@
 import Foundation
 
 extension WorkbenchStore {
-  private func hasCurrentSiteLinkAuditInputs(
+  func hasCurrentSiteLinkAuditInputs(
     drafts: [ArticleDraft],
     profile: SiteProfile
   ) -> Bool {
     guard profiles.contains(profile) else { return false }
-    let currentByID = Dictionary(uniqueKeysWithValues: self.drafts.map { ($0.id, $0) })
     return drafts.allSatisfy { snapshot in
-      guard let current = currentByID[snapshot.id] else { return false }
-      return DraftMarkdownSnapshot(id: current.id, markdown: current.bodyMarkdown)
-        == DraftMarkdownSnapshot(id: snapshot.id, markdown: snapshot.bodyMarkdown)
+      guard let current = draft(for: snapshot.id) else { return false }
+      return DraftMarkdownSnapshot.sameSource(current.bodyMarkdown, snapshot.bodyMarkdown)
         && current.hasSamePreflightInput(as: snapshot)
     }
   }
@@ -79,12 +77,8 @@ extension WorkbenchStore {
       let report = await reportTask.value
       guard let self,
         !Task.isCancelled,
-        self.siteLinkAuditRefreshKey == key,
-        self.siteLinkAuditKey(drafts: drafts, profile: profile) == key,
-        self.hasCurrentSiteLinkAuditInputs(drafts: drafts, profile: profile)
-      else {
-        return report
-      }
+        self.siteLinkAuditRefreshKey == key
+      else { return report }
       self.replaceSiteLinkAuditSnapshotIfCurrent(
         report, key: key, drafts: drafts, profile: profile
       )
@@ -142,6 +136,12 @@ extension WorkbenchStore {
     guard siteLinkAuditKey(drafts: drafts, profile: profile) == key,
       hasCurrentSiteLinkAuditInputs(drafts: drafts, profile: profile)
     else { return }
+    installCurrentSiteLinkAudit(report, key: key)
+  }
+
+  /// Call immediately after checking the immutable input snapshot on the main actor.
+  func installCurrentSiteLinkAudit(_ report: SiteLinkAuditReport, key: SiteLinkAuditSnapshotKey) {
+    guard siteLinkAuditSnapshotStore.inputGeneration == key.inputGeneration else { return }
     // A scoped preflight can supply the shared report too. Match the async
     // link-audit path's task notification, without rewriting a warm report
     // when another article uses the same site inputs.

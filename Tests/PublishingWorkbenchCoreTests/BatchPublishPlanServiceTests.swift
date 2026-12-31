@@ -1,6 +1,4 @@
-import CoreGraphics
 import Foundation
-import ImageIO
 import PublishingDomainContracts
 import XCTest
 
@@ -196,8 +194,8 @@ final class BatchPublishPlanServiceTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: rootURL) }
     let firstImageURL = rootURL.appendingPathComponent("first-source.png")
     let secondImageURL = rootURL.appendingPathComponent("second-source.png")
-    let firstImageData = try makePNG(red: 0.1, green: 0.4, blue: 0.8)
-    let secondImageData = try makePNG(red: 0.8, green: 0.2, blue: 0.1)
+    let firstImageData = try TestWorkbenchFactory.makePNG(red: 0.1, green: 0.4, blue: 0.8)
+    let secondImageData = try TestWorkbenchFactory.makePNG(red: 0.8, green: 0.2, blue: 0.1)
     try firstImageData.write(to: firstImageURL, options: .atomic)
     try secondImageData.write(to: secondImageURL, options: .atomic)
 
@@ -235,7 +233,7 @@ final class BatchPublishPlanServiceTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: rootURL) }
     let firstImageURL = rootURL.appendingPathComponent("first-source.png")
     let secondImageURL = rootURL.appendingPathComponent("second-source.png")
-    let sharedData = try makePNG(red: 0.1, green: 0.4, blue: 0.8)
+    let sharedData = try TestWorkbenchFactory.makePNG(red: 0.1, green: 0.4, blue: 0.8)
     try sharedData.write(to: firstImageURL, options: .atomic)
     try sharedData.write(to: secondImageURL, options: .atomic)
 
@@ -350,28 +348,6 @@ final class BatchPublishPlanServiceTests: XCTestCase {
       sourceFilePath: sourceURL.path,
       repositorySHA: repositorySHA
     )
-  }
-
-  private func makePNG(red: CGFloat, green: CGFloat, blue: CGFloat) throws -> Data {
-    let colorSpace = CGColorSpaceCreateDeviceRGB()
-    guard
-      let context = CGContext(
-        data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 0,
-        space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-      )
-    else { throw CocoaError(.fileWriteUnknown) }
-    context.setFillColor(red: red, green: green, blue: blue, alpha: 1)
-    context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
-    guard let image = context.makeImage() else { throw CocoaError(.fileWriteUnknown) }
-    let data = NSMutableData()
-    guard
-      let destination = CGImageDestinationCreateWithData(
-        data, "public.png" as CFString, 1, nil
-      )
-    else { throw CocoaError(.fileWriteUnknown) }
-    CGImageDestinationAddImage(destination, image, nil)
-    guard CGImageDestinationFinalize(destination) else { throw CocoaError(.fileWriteUnknown) }
-    return data as Data
   }
 }
 

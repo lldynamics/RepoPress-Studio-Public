@@ -18,10 +18,13 @@ public struct MarkdownRichTextPasteService: Sendable {
     fromHTML html: String,
     baseURL: URL? = nil
   ) -> MarkdownRichTextPasteConversion? {
-    guard let document = try? XMLDocument(
-      xmlString: html,
-      options: [.documentTidyHTML]
-    ), let root = document.rootElement() else {
+    guard html.utf8.count <= 2 * 1024 * 1024,
+      !UntrustedXMLParserGuard.containsForbiddenDeclaration(in: html),
+      let document = try? XMLDocument(
+        xmlString: html,
+        options: [.documentTidyHTML, .nodeLoadExternalEntitiesNever]
+      ), let root = document.rootElement(), withinRenderBudget(root)
+    else {
       return nil
     }
 
@@ -34,6 +37,18 @@ public struct MarkdownRichTextPasteService: Sendable {
     )
   }
 
+  private func withinRenderBudget(_ root: XMLElement) -> Bool {
+    var pending: [(XMLNode, Int)] = [(root, 1)]
+    var remaining = 50_000
+    while let (node, depth) = pending.popLast() {
+      guard depth <= 64, remaining > 0 else { return false }
+      remaining -= 1
+      guard node.childCount <= remaining - pending.count else { return false }
+      for child in node.children ?? [] { pending.append((child, depth + 1)) }
+    }
+    return true
+  }
+
   public func edit(
     in markdown: String,
     selectedRange: NSRange,
@@ -41,8 +56,10 @@ public struct MarkdownRichTextPasteService: Sendable {
   ) -> MarkdownSmartEdit? {
     let source = markdown as NSString
     guard selectedRange.location >= 0,
-          NSMaxRange(selectedRange) <= source.length,
-          !conversion.markdown.isEmpty else {
+      selectedRange.length >= 0, selectedRange.location <= source.length,
+      selectedRange.length <= source.length - selectedRange.location,
+      !conversion.markdown.isEmpty
+    else {
       return nil
     }
     return MarkdownSmartEdit(
@@ -228,7 +245,8 @@ private final class HTMLToMarkdownRenderer {
   private func renderList(_ list: XMLElement, depth: Int) -> String {
     let listName = elementName(list)
     let isOrdered = listName == "ol"
-    let start = Int(attribute("start", in: list) ?? "") ?? 1
+    let requested = Int(attribute("start", in: list) ?? "") ?? 1
+    let start = (0...999_949_999).contains(requested) ? requested : 1
     let items = childElements(of: list).filter { elementName($0) == "li" }
     var lines: [String] = []
 

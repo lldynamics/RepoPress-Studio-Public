@@ -107,11 +107,6 @@ struct AnthropicStreamState: Sendable {
 
   var tokenUsage: AIChatTokenUsage? {
     guard inputTokens != nil || outputTokens != nil else { return nil }
-    let total = inputTokens.flatMap { input in outputTokens.map { input + $0 } }
-    return AIChatTokenUsage(
-      promptTokens: inputTokens,
-      completionTokens: outputTokens,
-      totalTokens: total
-    )
+    return AnthropicUsage(inputTokens: inputTokens, outputTokens: outputTokens).tokenUsage
   }
 }

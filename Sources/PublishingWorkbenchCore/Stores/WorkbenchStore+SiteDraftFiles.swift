@@ -222,14 +222,15 @@ extension WorkbenchStore {
   @discardableResult
   func flushPendingSiteDraftFileWrites(
     retryKnownFailures: Bool = true,
-    targetDraftID: UUID? = nil
+    targetDraftID: UUID? = nil,
+    restoring applied: AppliedDraftPromotion? = nil
   ) -> Bool {
     let pendingIDs: Set<UUID>
     if let targetDraftID {
       // A synchronous caller must not race the serial async writer.  Keeping
       // its ownership intact is safer than clearing the in-progress marker and
       // allowing two conditional writes to reach the same file.
-      guard drafts.contains(where: { $0.id == targetDraftID }),
+      guard draft(for: targetDraftID) != nil,
         !siteDraftFileWritesInProgress.contains(targetDraftID)
       else { return false }
 
@@ -303,12 +304,14 @@ extension WorkbenchStore {
         draft.repositoryPath?.normalizedRelativePath()
         ?? profile.markdownPath(for: draft)
       do {
-        let result = try siteDraftFileStore.write(draft: draft, profile: profile)
+        let result = try siteDraftFileStore.write(
+          draft: draft, profile: profile, restoring: applied)
         applyWrittenSiteDraftRepositoryPath(
           result.repositoryPath,
           to: draftID,
           writtenDraft: draft,
-          profile: profile
+          profile: profile,
+          projectFileContentDigest: applied?.binding.projectFileContentDigest
         )
         siteDraftFileSaveStates[draftID] = .saved(
           repositoryPath: result.repositoryPath,
@@ -573,19 +576,18 @@ extension WorkbenchStore {
     _ repositoryPath: String,
     to draftID: UUID,
     writtenDraft: ArticleDraft,
-    profile: SiteProfile
+    profile: SiteProfile,
+    projectFileContentDigest: String? = nil
   ) {
-    guard let index = publishingStore.documents.draftIndex(for: draftID) else {
-      return
-    }
-    guard publishingStore.drafts[index].belongs(toSiteProfileID: profile.id) else {
-      return
-    }
+    guard let index = publishingStore.documents.draftIndex(for: draftID),
+      publishingStore.drafts[index].belongs(toSiteProfileID: profile.id)
+    else { return }
     let previousDraft = publishingStore.drafts[index]
     var updatedDraft = previousDraft
     updatedDraft.recordProjectFile(
       profile: profile, repositoryPath: repositoryPath,
-      renderedContentDigest: writtenDraft.renderedRepositoryContentDigest(profile: profile)
+      renderedContentDigest: writtenDraft.renderedRepositoryContentDigest(profile: profile),
+      projectFileContentDigest: projectFileContentDigest
     )
     // Keep the content timestamp stable: it participates in rendered Markdown.
     // Editor writes preserve the current repository state separately, so

@@ -382,3 +382,66 @@ final class WritingDraftFolderPresentationStateTests: XCTestCase {
     )
   }
 }
+
+extension WritingHomeExperienceTests {
+  func testOnlyTheLastRelatedPublicationDeterminesFailureAndIncludesBatchItems() {
+    let site = UUID()
+    let article = UUID()
+    let other = UUID()
+    let failed = ReleaseRecord(
+      kind: .remotePublishFailure, title: "Failed", summary: "", siteProfileID: site,
+      draftID: article,
+      batchItems: [
+        .init(draftID: other, draftTitle: "Second", markdownPath: "b.md", changedPaths: ["b.md"])
+      ],
+      createdAt: Date(timeIntervalSince1970: 10))
+    let saved = ReleaseRecord(
+      kind: .localWrite, title: "Saved", summary: "", siteProfileID: site,
+      draftID: article, createdAt: Date(timeIntervalSince1970: 20))
+    var success = saved
+    success.kind = .remoteDirectCommit
+    XCTAssertEqual(
+      WritingHomeAttention.failedPublications([saved, failed], site: site), [article, other])
+    XCTAssertEqual(WritingHomeAttention.failedPublications([failed, success], site: site), [other])
+    XCTAssertTrue(WritingHomeAttention.failedPublications([failed], site: UUID()).isEmpty)
+  }
+
+  func testHomeAlertsAndRecoveryUseOnlyVisibleArticlesFromTheCurrentScope() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: root.appendingPathComponent("workbench.json")),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
+    let site = store.activeProfileID
+    let save = ArticleDraft(siteProfileID: site, title: "Save", slug: "save")
+    let publish = ArticleDraft(siteProfileID: site, title: "Release", slug: "release")
+    let hidden = ArticleDraft(siteProfileID: site, title: "Secret", visibility: .private)
+    let foreign = ArticleDraft(siteProfileID: UUID(), title: "Elsewhere")
+    let local = ArticleDraft(siteProfileID: site, scope: .general, title: "Local")
+    store.setDrafts([save, publish, hidden, foreign, local])
+    store.siteDraftFileSaveStates = [
+      save.id: .failed(repositoryPath: "path", message: "Sensitive details"),
+      hidden.id: .failed(repositoryPath: "path", message: "Private"),
+    ]
+    store.setReleaseRecords([
+      .init(
+        kind: .remotePublishFailure, title: "Failed", summary: "", siteProfileID: site,
+        draftID: publish.id)
+    ])
+    let rows = WritingHomeAttention.articles(in: store)
+    XCTAssertEqual(Set(rows.map(\.id)), [save.id, publish.id])
+    XCTAssertEqual(rows.first { $0.id == save.id }?.issue, .save)
+    XCTAssertEqual(rows.first { $0.id == publish.id }?.issue, .publish)
+    let recoveries = [save, hidden, foreign, local].map {
+      DraftRecoveryRecord(draft: $0, recoveredBodyMarkdown: "Recovery")
+    }
+    XCTAssertEqual(
+      recoveries.filter { WritingHomeAttention.includes($0, in: store) }.map(\.id), [save.id])
+    store.setDraftListContentScope(.general)
+    XCTAssertEqual(WritingHomeAttention.articles(in: store).map(\.id), [local.id])
+    XCTAssertEqual(
+      recoveries.filter { WritingHomeAttention.includes($0, in: store) }.map(\.id), [local.id])
+    await store.waitForPendingSave()
+  }
+}

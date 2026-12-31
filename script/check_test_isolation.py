@@ -4,7 +4,7 @@
 A production parameter whose default is ``KeychainTokenStore(...)`` reaches the
 developer's login Keychain, so every test call of that initializer or method
 must name the parameter, and every ``KeychainTokenStore(...)`` a test builds must
-pass ``inMemory: true``. The defaulted parameters are discovered from ``Sources``.
+pass ``inMemory: true``. The defaulted parameters are discovered from each production source tree.
 """
 
 from __future__ import annotations
@@ -17,18 +17,20 @@ sys.dont_write_bytecode = True
 from collections.abc import Iterator
 from pathlib import Path
 
-from check_swift_safety import mask_comments_and_strings
+from check_swift_safety import is_production_swift, mask_comments_and_strings, swift_files
 
 
 ROOT = Path(__file__).resolve().parent.parent
 BARE_CONSTRUCTOR = re.compile(
-    r"\b(?:Workbench(?:Store|Persistence)|KnowledgeLibraryService|ManagedAttachmentFileStore|AIDataSharingConsentStore)\s*\(\s*\)"
+    r"\b(?:Workbench(?:Store|Persistence)|KnowledgeLibraryService|ManagedAttachmentFileStore|AIDataSharingConsentStore)(?:\s*\.\s*init)?\s*\(\s*\)"
 )
-WORKBENCH_STORE_CONSTRUCTOR = re.compile(r"\bWorkbenchStore\s*\(")
+WORKBENCH_STORE_CONSTRUCTOR = re.compile(r"\bWorkbenchStore(?:\s*\.\s*init)?\s*\(")
 KEYCHAIN_DEFAULT_PARAMETER = re.compile(
-    r"\b([A-Za-z_]\w*)\s*:\s*KeychainTokenStore\s*=\s*KeychainTokenStore\s*\("
+    r"\b([A-Za-z_]\w*)\s*:\s*KeychainTokenStore\s*=\s*(?:KeychainTokenStore(?:\s*\.\s*init)?|\.\s*init)\s*\("
 )
-KEYCHAIN_CONSTRUCTOR = re.compile(r"\bKeychainTokenStore\s*\(")
+KEYCHAIN_CONSTRUCTOR = re.compile(
+    r"\bKeychainTokenStore(?:\s*\.\s*init|\s*=\s*\.\s*init)?\s*\("
+)
 TYPE_DECLARATION = re.compile(r"\b(?:class|struct|actor|enum|extension)\s+([A-Za-z_]\w*)")
 INITIALIZER_HEAD = re.compile(r"\binit[?!]?\s*(?:<[^{}()]*>)?$")
 FUNCTION_HEAD = re.compile(r"\bfunc\s+([A-Za-z_]\w*)\s*(?:<[^{}()]*>)?$")
@@ -113,7 +115,9 @@ def callable_name(text: str, open_index: int) -> str | None:
 def credential_parameters(root: Path) -> dict[str, set[str]]:
     """Map each production callable to its parameters that default to a Keychain store."""
     result: dict[str, set[str]] = {}
-    for path in sorted((root / "Sources").rglob("*.swift")):
+    for path in swift_files(root):
+        if not is_production_swift(path.relative_to(root).as_posix()):
+            continue
         source = path.read_text(encoding="utf-8")
         if "KeychainTokenStore" not in source:
             continue
@@ -129,7 +133,7 @@ def credential_parameters(root: Path) -> dict[str, set[str]]:
 def call_pattern(name: str) -> re.Pattern[str]:
     if name.startswith("."):
         return re.compile(r"\.\s*" + re.escape(name[1:]) + r"\s*\(")
-    return re.compile(r"\b" + re.escape(name) + r"\s*\(")
+    return re.compile(r"\b" + re.escape(name) + r"(?:\s*\.\s*init)?\s*\(")
 
 
 def calls(
@@ -145,9 +149,12 @@ def calls(
 def violations(root: Path) -> list[str]:
     credential_callables = credential_parameters(root)
     names = ["WorkbenchStore", "WorkbenchPersistence", "KeychainTokenStore"]
+    names += ["KnowledgeLibraryService", "ManagedAttachmentFileStore", "AIDataSharingConsentStore"]
     names += [name.lstrip(".") for name in credential_callables]
     result: list[str] = []
-    for path in sorted((root / "Tests").rglob("*.swift")):
+    for path in swift_files(root):
+        if not any(part in ("Tests", "UITests") for part in path.relative_to(root).parts):
+            continue
         source = path.read_text(encoding="utf-8")
         if not any(name in source for name in names):
             continue

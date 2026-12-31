@@ -163,6 +163,7 @@ extension MacMarkdownTextView {
       textView.markdownTableContextProvider = nil
       textView.markdownTableEditingHandler = nil
       textView.slashCommandKeyHandler = nil
+      textView.partialGhostTextHandler = nil
       textView.ghostTextAcceptHandler = nil
       textView.ghostTextDismissHandler = nil
       textView.inlineAIRequestHandler = nil

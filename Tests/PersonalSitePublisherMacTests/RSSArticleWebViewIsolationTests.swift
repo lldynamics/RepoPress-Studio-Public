@@ -121,6 +121,26 @@ final class RSSArticleWebViewIsolationTests: XCTestCase {
     let selections = recorder.messages.filter { $0.name == "rssSelection" }
       .compactMap { $0.body as? String }
     XCTAssertTrue(selections.contains("Alpha beta Alpha."))
+
+    let highlighted = try await webView.evaluateJavaScript(
+      #"""
+      (() => {
+        const body = document.getElementById('rss-article-body');
+        body.innerHTML = '<p>前😀   甲<strong>乙</strong>\t  丙。后</p><p>跨段</p><p>结尾</p>';
+        rssApplyHighlight('😀 甲乙 丙', 'unicode', 'coral');
+        const mark = body.querySelector('mark.rss-highlight');
+        const original = mark?.textContent;
+        rssApplyHighlight('甲乙', 'overlap', 'violet');
+        rssApplyHighlight('ignored', 'unicode', 'emerald');
+        rssApplySpeechHighlight('甲乙');
+        const inside = mark?.querySelector('mark.rss-speech-highlight')?.textContent;
+        rssApplySpeechHighlight('跨段 结尾');
+        const speech = [...body.querySelectorAll('mark.rss-speech-highlight')];
+        return [original, mark?.dataset.highlightColor, inside, speech[0]?.textContent,
+                String(speech.length), String(body.querySelectorAll('mark.rss-highlight').length)];
+      })()
+      """#, in: nil, contentWorld: RSSArticleWebViewScripts.contentWorld)
+    XCTAssertEqual(highlighted as? [String], ["😀   甲乙\t  丙", "emerald", "甲乙", "跨段结尾", "1", "1"])
   }
 
   func testParsedTappedImageContainmentAndUnicodeCaseFoldingFindInPage() async throws {
@@ -194,13 +214,22 @@ final class RSSArticleWebViewIsolationTests: XCTestCase {
         const dottedIMarks = Array.from(document.querySelectorAll('mark.rss-find-match')).map(m => m.textContent);
         rssFindInPage('i');
         const lowerIMarks = Array.from(document.querySelectorAll('mark.rss-find-match')).map(m => m.textContent);
-        return {alphaMarks, dottedIMarks, lowerIMarks};
+        const paragraph = document.getElementById('turkish');
+        const sample = '🌍İx'.repeat(8000);
+        paragraph.textContent = sample;
+        rssFindInPage('🌍İ');
+        const longCount = paragraph.querySelectorAll('mark.rss-find-match').length;
+        rssClearFindMatches();
+        const restored = paragraph.textContent === sample && paragraph.childNodes.length === 1;
+        return {alphaMarks, dottedIMarks, lowerIMarks, longCount, restored};
       })()
       """, in: nil, contentWorld: RSSArticleWebViewScripts.contentWorld)
     let marks = try XCTUnwrap(marksRaw as? [String: Any])
     XCTAssertEqual(marks["alphaMarks"] as? [String], ["Alpha"])
     XCTAssertEqual(marks["dottedIMarks"] as? [String], ["İ", "İ"])
     XCTAssertEqual(marks["lowerIMarks"] as? [String], [])
+    XCTAssertEqual(marks["longCount"] as? Int, 500)
+    XCTAssertEqual(marks["restored"] as? Bool, true)
   }
 
   private func waitUntil(_ condition: () -> Bool) async throws {

@@ -10,23 +10,25 @@ struct OperationLogExportDocument: FileDocument {
 
   let data: Data
 
-  init(entries: [OperationLogPresentation.Entry]) {
-    data = Self.exportData(for: entries)
-  }
-
   init(data: Data) {
     self.data = data
   }
 
   init(configuration: ReadConfiguration) throws {
-    data = configuration.file.regularFileContents ?? Data()
+    guard let bytes = configuration.file.regularFileContents else {
+      throw CocoaError(.fileReadCorruptFile)
+    }
+    data = bytes
   }
 
   func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
     FileWrapper(regularFileWithContents: data)
   }
 
-  static func exportData(for entries: [OperationLogPresentation.Entry]) -> Data {
+  static func exportData(
+    for entries: [OperationLogPresentation.Entry],
+    encode: ([ExportEntry]) throws -> Data = encodeEntries
+  ) throws -> Data {
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     let payload = entries.map { entry in
@@ -41,12 +43,16 @@ struct OperationLogExportDocument: FileDocument {
         target: entry.targetLabel
       )
     }
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-    return (try? encoder.encode(payload)) ?? Data("[]".utf8)
+    return try encode(payload)
   }
 
-  private struct ExportEntry: Codable, Equatable {
+  private static func encodeEntries(_ payload: [ExportEntry]) throws -> Data {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+    return try encoder.encode(payload)
+  }
+
+  struct ExportEntry: Codable, Equatable {
     let occurredAt: String
     let source: String
     let category: String

@@ -11,6 +11,7 @@ public struct WorkbenchSnapshot: Codable, Equatable, Sendable {
   public var activeProfileID: UUID
   public var drafts: [ArticleDraft]
   public var softwareGuideSeedVersion: Int
+  public var writingPreferencesByProfileID: [UUID: SiteWritingPreferences]
   public var customMarkdownSnippets: [MarkdownSnippet]
   public var markdownEditorSessionStates: [UUID: MarkdownEditorSessionState]
   public var draftVersions: [DraftVersionSnapshot]
@@ -52,6 +53,7 @@ public struct WorkbenchSnapshot: Codable, Equatable, Sendable {
     activeProfileID: UUID,
     drafts: [ArticleDraft],
     softwareGuideSeedVersion: Int = 0,
+    writingPreferencesByProfileID: [UUID: SiteWritingPreferences] = [:],
     customMarkdownSnippets: [MarkdownSnippet] = [],
     markdownEditorSessionStates: [UUID: MarkdownEditorSessionState] = [:],
     draftVersions: [DraftVersionSnapshot] = [],
@@ -89,6 +91,10 @@ public struct WorkbenchSnapshot: Codable, Equatable, Sendable {
     self.activeProfileID = activeProfileID
     self.drafts = drafts
     self.softwareGuideSeedVersion = max(0, softwareGuideSeedVersion)
+    let siteIDs = Set(profiles.map(\.id))
+    self.writingPreferencesByProfileID = writingPreferencesByProfileID.filter {
+      siteIDs.contains($0.key) && $0.value.isValid
+    }
     self.customMarkdownSnippets = Array(
       customMarkdownSnippets.prefix(MarkdownSnippetLibraryService.maximumCustomSnippetCount)
     )
@@ -192,6 +198,7 @@ public struct WorkbenchSnapshot: Codable, Equatable, Sendable {
     case activeProfileID
     case drafts
     case softwareGuideSeedVersion
+    case writingPreferencesByProfileID
     case customMarkdownSnippets
     case markdownEditorSessionStates
     case draftVersions
@@ -255,6 +262,11 @@ public struct WorkbenchSnapshot: Codable, Equatable, Sendable {
       0,
       try container.decodeIfPresent(Int.self, forKey: .softwareGuideSeedVersion) ?? 0
     )
+    let preferenceSites = Set(profiles.map(\.id))
+    writingPreferencesByProfileID =
+      (try container.decodeIfPresent(
+        [UUID: SiteWritingPreferences].self, forKey: .writingPreferencesByProfileID) ?? [:])
+      .filter { preferenceSites.contains($0.key) && $0.value.isValid }
     customMarkdownSnippets = Array(
       (try container.decodeIfPresent([MarkdownSnippet].self, forKey: .customMarkdownSnippets) ?? [])
         .prefix(MarkdownSnippetLibraryService.maximumCustomSnippetCount)

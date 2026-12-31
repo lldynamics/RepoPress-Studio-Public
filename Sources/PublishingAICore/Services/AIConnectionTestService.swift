@@ -225,7 +225,8 @@ public struct AIConnectionTestService: Sendable {
       throw AIConnectionTestError.missingBaseURL
     }
 
-    let model = model?.trimmedForPublishing ?? config.normalizedModel
+    let model = config.resolvedOpenAISelection(
+      model?.trimmedForPublishing ?? config.normalizedModel)
     guard !model.isEmpty else {
       throw AIConnectionTestError.missingModel
     }

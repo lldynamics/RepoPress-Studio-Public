@@ -44,6 +44,7 @@ final class WorkspacePublishSession: ObservableObject {
     let confirmation: RepositoryWorktreePublishConfirmation
     /// A website draft is published by clearing its draft flag first.
     let clearedDraftFlag: Bool
+    var compactUpdate: CompactArticleUpdate? = nil
   }
 
   struct Blockers: Identifiable {
@@ -63,20 +64,13 @@ final class WorkspacePublishSession: ObservableObject {
     var diagnosis: PublishFailureDiagnosis? = nil
   }
 
-  enum Phase: Equatable {
-    case idle
-    case preparing(Target)
-    case publishing(Target)
-    case preparingPushRetry
-    case pushingRetry
-  }
-
   enum PreparationResult {
     case review(Review)
     case blockers(Blockers)
     case outcome(Outcome)
   }
 
+  let articleUpdates = WorkspaceArticleUpdateTracker()
   @Published private(set) var phase = Phase.idle
   @Published private(set) var pendingBuildAuthorization: RepositoryPublishBuildAuthorizationRequest?
   private var buildAuthorizationContinuation:
@@ -96,33 +90,11 @@ final class WorkspacePublishSession: ObservableObject {
   private var repairGeneration: UInt64 = 0
   private var observedWindowID: UUID?
   private var contextObservations: Set<AnyCancellable> = []
-  private var draftFlagRestoration = PublishDraftFlagRestoration()
-  /// Lets `cancel()` return a temporarily published draft to its draft state.
-  private weak var flagRestorationStore: WorkbenchStore?
-
-  var isBusy: Bool { phase != .idle }
   var presentsSheet: Bool {
-    (continuesAuthorizedBuild && phase != .idle) || pendingBuildAuthorization != nil
+    (continuesAuthorizedBuild && phase != .idle && !isBackgroundPublishing)
+      || pendingBuildAuthorization != nil
       || pendingReview != nil || pendingPushRetry != nil || pendingBlockers != nil || outcome != nil
   }
-  var isPublishing: Bool {
-    switch phase {
-    case .publishing, .pushingRetry: true
-    case .idle, .preparing, .preparingPushRetry: false
-    }
-  }
-
-  var progressTitle: String? {
-    switch phase {
-    case .idle: nil
-    case .preparing(.article): String(localized: "正在准备发布这篇文章…")
-    case .preparing(.all): String(localized: "正在准备发布全部变更…")
-    case .publishing: String(localized: "正在提交并推送…")
-    case .preparingPushRetry: String(localized: "正在核对未完成的推送…")
-    case .pushingRetry: String(localized: "正在重新推送…")
-    }
-  }
-
   init() {
     let id = terminationRegistrationID
     WorkspaceTerminationCoordinator.shared.registerPublishSession(
@@ -191,35 +163,48 @@ final class WorkspacePublishSession: ObservableObject {
     _ target: Target, context: Context, store: WorkbenchStore,
     currentContext: @escaping @MainActor () -> Context?
   ) {
-    flagRestorationStore = store
     prepare(
       target, context: context, currentContext: currentContext,
       operation: { [weak self] in
         await self?.preparation(for: target, store: store)
           ?? .outcome(Self.failure(String(localized: "发布已取消。")))
-      },
-      onDiscard: { [weak self] in self?.draftFlagRestoration.restore(in: store) })
+      })
   }
 
-  func confirm(_ review: Review, store: WorkbenchStore) {
-    guard phase == .idle, pendingReview?.id == review.id else { return }
-    draftFlagRestoration.commit()
+  func confirm(_ candidate: Review, store: WorkbenchStore) {
+    guard phase == .idle, let review = pendingReview, review.id == candidate.id else { return }
     let profileID = store.activeProfileID
+    if let update = review.compactUpdate, update.profileID != profileID {
+      discardReview(store: store)
+      return
+    }
+    let receiptID = review.compactUpdate == nil ? nil : review.id
     publish(review: review) {
+      guard store.activeProfileID == profileID else {
+        return Self.failure(String(localized: "文章或站点已切换，请重新发布。"))
+      }
       let result = await store.publishRepositoryWorktree(
-        review.confirmation, buildConsent: self.buildConsentHandler(store: store))
+        review.confirmation, buildConsent: self.buildConsentHandler(store: store),
+        receiptID: receiptID)
       store.refreshBatchPublishPlanInBackground()
-      if let draftID = review.target.draftID, let draft = store.draft(for: draftID) {
+      if store.activeProfileID == profileID, let draftID = review.target.draftID,
+        let draft = store.draft(for: draftID)
+      {
         store.publishing.refreshPublishPreviewInBackground(for: draft)
       }
-      return Self.outcome(result: result, profileID: profileID, store: store)
+      return Self.outcome(
+        result: result, profileID: profileID, store: store, receiptID: receiptID)
     }
+  }
+
+  func showFullReview(_ id: UUID) {
+    guard phase == .idle, pendingReview?.id == id else { return }
+    pendingReview?.compactUpdate = nil
   }
 
   func discardReview(store: WorkbenchStore) {
     guard !isPublishing else { return }
     pendingReview = nil
-    draftFlagRestoration.restore(in: store)
   }
 
   func preparePushRetry(store: WorkbenchStore) {
@@ -281,12 +266,12 @@ final class WorkspacePublishSession: ObservableObject {
       guard let draft = store.draft(for: draftID) else {
         return .outcome(Self.failure(String(localized: "文章已不存在。")))
       }
-      draftFlagRestoration.clearDraftFlag(of: draftID, in: store)
-      let cleared = draftFlagRestoration.draftID == draftID
+      let clearsDraft = draft.articleState == .draft
       return Self.result(
         await store.prepareArticleRepositoryPublish(
-          draftID: draftID, buildConsent: buildConsentHandler(store: store)), target: target,
-        title: draft.title, clearedDraftFlag: cleared, store: store)
+          draftID: draftID, publishAsReady: clearsDraft,
+          buildConsent: buildConsentHandler(store: store)), target: target,
+        title: draft.title, clearedDraftFlag: clearsDraft, store: store)
     }
   }
 
@@ -299,7 +284,9 @@ final class WorkspacePublishSession: ObservableObject {
       return .review(
         Review(
           target: target, title: title, confirmation: confirmation,
-          clearedDraftFlag: clearedDraftFlag))
+          clearedDraftFlag: clearedDraftFlag,
+          compactUpdate: RepositoryWorktreePublishConfirmationPresentationPolicy.compactUpdate(
+            for: confirmation, target: target, clearedDraftFlag: clearedDraftFlag, store: store)))
     case .blocked(let draftID, let issues):
       return .blockers(Blockers(draftID: draftID, title: title, issues: issues))
     case .unavailable(let message):
@@ -312,15 +299,25 @@ final class WorkspacePublishSession: ObservableObject {
   }
 
   private static func outcome(
-    result: RepositoryWorktreePublishResult?, profileID: UUID, store: WorkbenchStore
+    result: RepositoryWorktreePublishResult?, profileID: UUID, store: WorkbenchStore,
+    receiptID: UUID? = nil
   ) -> Outcome {
-    guard let result else {
-      return storeOutcome(store, fallback: String(localized: "发布没有完成，请稍后重试。"))
+    guard let result, result.pushed,
+      result.remoteCommitSHA?.caseInsensitiveCompare(result.commitSHA) == .orderedSame
+    else {
+      let fallback = String(localized: "发布没有完成，请稍后重试。")
+      let feedback = storeOutcome(store, fallback: fallback)
+      if receiptID != nil, feedback.status != .warning, feedback.status != .failure {
+        return failure(fallback)
+      }
+      return feedback
     }
-    let recordID = store.releaseRecords.first {
-      $0.commitSHA == result.commitSHA && $0.siteProfileID == profileID
-        && $0.kind == .remoteDirectCommit
-    }?.id
+    let recordID =
+      receiptID
+      ?? store.releaseRecords.first {
+        $0.commitSHA == result.commitSHA && $0.siteProfileID == profileID
+          && $0.kind == .remoteDirectCommit
+      }?.id
     return Outcome(
       message: store.publishActionMessage
         ?? String(localized: "已提交并推送到 \(result.branch)。"),
@@ -398,13 +395,19 @@ final class WorkspacePublishSession: ObservableObject {
     generation &+= 1
     let operationGeneration = generation
     phase = .publishing(review.target)
+    if let update = review.compactUpdate {
+      articleUpdates.begin(review.id, update: update)
+      pendingReview = nil
+    }
     operationTask = Task { @MainActor [weak self] in
       let outcome = await operation()
       guard let self, self.generation == operationGeneration else { return }
       self.operationTask = nil
       self.phase = .idle
       self.pendingReview = nil
-      self.outcome = outcome
+      if !self.articleUpdates.finish(review.id, outcome: outcome) {
+        self.outcome = outcome
+      }
     }
     return true
   }
@@ -473,6 +476,7 @@ final class WorkspacePublishSession: ObservableObject {
   func cancel() {
     cancelRepairWork()
     guard !isPublishing || pendingBuildAuthorization != nil else { return }
+    if pendingBuildAuthorization != nil { articleUpdates.cancelPendingAuthorization() }
     declineBuildAuthorization()
     generation &+= 1
     operationTask?.cancel()
@@ -481,9 +485,6 @@ final class WorkspacePublishSession: ObservableObject {
     pendingReview = nil
     pendingPushRetry = nil
     pendingBlockers = nil
-    if let store = flagRestorationStore {
-      draftFlagRestoration.restore(in: store)
-    }
   }
 
   /// The user closed the publish sheet without choosing an action.

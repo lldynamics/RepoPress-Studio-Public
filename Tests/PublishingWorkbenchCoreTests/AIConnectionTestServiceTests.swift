@@ -107,7 +107,7 @@ final class AIConnectionTestServiceTests: XCTestCase {
 
     XCTAssertEqual(report.providerName, "开放AI兼容接口")
     XCTAssertEqual(report.model, "deepseek-test")
-    XCTAssertEqual(report.requestedModel, "gpt-4.1-mini")
+    XCTAssertEqual(report.requestedModel, "gpt-6-luna")
     XCTAssertEqual(report.endpoint.absoluteString, "https://api.openai.com/v1/chat/completions")
     XCTAssertEqual(report.responsePreview, "OK")
 
@@ -118,9 +118,11 @@ final class AIConnectionTestServiceTests: XCTestCase {
     XCTAssertEqual(capturedRequest.value(forHTTPHeaderField: "Authorization"), "Bearer secret")
     let body = try XCTUnwrap(capturedRequest.httpBody)
     let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
-    XCTAssertEqual(payload["model"] as? String, "gpt-4.1-mini")
-    XCTAssertEqual(payload["temperature"] as? Double, 0)
-    XCTAssertNil(payload["reasoning_effort"])
+    XCTAssertEqual(payload["model"] as? String, "gpt-6-luna")
+    XCTAssertNil(payload["temperature"])
+    XCTAssertEqual(payload["max_completion_tokens"] as? Int, 8)
+    XCTAssertNil(payload["max_tokens"])
+    XCTAssertEqual(payload["reasoning_effort"] as? String, "none")
     let messages = try XCTUnwrap(payload["messages"] as? [[String: Any]])
     XCTAssertEqual(messages.count, 1)
     XCTAssertEqual(messages.first?["role"] as? String, "user")

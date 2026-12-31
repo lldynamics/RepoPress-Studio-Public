@@ -1,10 +1,165 @@
 import CryptoKit
+import PublishingDomainContracts
 import XCTest
 
 @testable import PublishingWorkbenchCore
 
 @MainActor
 final class DraftLifecycleServiceTests: XCTestCase {
+  func testManualVersionAtPerDraftLimitReportsAndPersistsNewContentOnce() async throws {
+    let url = try temporaryPersistenceURL(prefix: "ManualVersionRetention")
+    let store = try TestWorkbenchFactory.makeStore(fileURL: url)
+    let draft = try XCTUnwrap(store.selectedDraft)
+    let limit = DraftLifecycleService.maximumVersionsPerDraft
+    let old = (0..<limit).map { index in
+      var previous = draft
+      previous.bodyMarkdown = "Previous body \(index)"
+      return DraftVersionSnapshot(
+        draft: previous, capturedAt: Date(timeIntervalSince1970: Double(index)), reason: .manual)
+    }
+    store.publishingStore.draftVersions = old
+    XCTAssertTrue(store.saveCurrentStateSynchronously())
+
+    XCTAssertTrue(store.createManualVersion(for: draft.id))
+    let retained = store.versions(for: draft.id)
+    XCTAssertEqual(retained.count, limit)
+    XCTAssertFalse(retained.contains { $0.id == old[0].id })
+    let newest = try XCTUnwrap(retained.first)
+    XCTAssertEqual(newest.draft.bodyMarkdown, draft.bodyMarkdown)
+    XCTAssertFalse(store.createManualVersion(for: draft.id))
+    XCTAssertEqual(store.versions(for: draft.id).first?.id, newest.id)
+    await store.waitForPendingSave()
+    let saved = try XCTUnwrap(WorkbenchPersistence(fileURL: url).load())
+    XCTAssertTrue(saved.draftVersions.contains { $0.id == newest.id })
+  }
+
+  func testBrowserSnapshotAtRetentionLimitReturnsSuccessOnlyForNewContent() async throws {
+    let fixture = TestWorkbenchFixture()
+    let store = fixture.store
+    let session = store.makeBrowserWorkbenchSession()
+    let opened = try await session.handle(path: "/api/create", payload: ["title": "Snapshots"])
+    let id = try XCTUnwrap((opened["id"] as? String).flatMap(UUID.init(uuidString:)))
+    let draft = try XCTUnwrap(store.draft(for: id))
+    let limit = DraftLifecycleService.maximumVersionsPerDraft
+    store.publishingStore.draftVersions = (0..<limit).map { index in
+      var previous = draft
+      previous.bodyMarkdown = "Previous \(index)"
+      return DraftVersionSnapshot(
+        draft: previous, capturedAt: Date(timeIntervalSince1970: Double(index)), reason: .manual)
+    }
+    let response = try await session.handle(path: "/api/snapshot", payload: opened)
+    XCTAssertEqual(response["saved"] as? Bool, true)
+    let retained = store.versions(for: id)
+    XCTAssertEqual(retained.count, limit)
+    XCTAssertEqual(retained.first?.draft.bodyMarkdown, draft.bodyMarkdown)
+    do {
+      _ = try await session.handle(path: "/api/snapshot", payload: opened)
+      XCTFail("Duplicate snapshot reported success")
+    } catch let failure as BrowserWorkbenchFailure {
+      XCTAssertEqual(failure.status, 409)
+      XCTAssertTrue(failure.message.contains("未新建版本"))
+    }
+    XCTAssertEqual(store.versions(for: id).map(\.id), retained.map(\.id))
+  }
+
+  func testBatchVersionAtGlobalLimitReportsInsertionAndDoesNotCountDuplicates() throws {
+    let store = try TestWorkbenchFactory.makeStore(prefix: "BatchVersionRetention")
+    let draft = try XCTUnwrap(store.selectedDraft)
+    let limit = DraftLifecycleService.maximumTotalVersions
+    store.publishingStore.draftVersions = (0..<limit).map { index in
+      let other = ArticleDraft(
+        siteProfileID: store.activeProfileID, title: "Other \(index)", slug: "other-\(index)",
+        bodyMarkdown: "Previous content")
+      return DraftVersionSnapshot(
+        draft: other, capturedAt: Date(timeIntervalSince1970: Double(index)), reason: .manual)
+    }
+    XCTAssertEqual(store.recordVersionsBeforeBatchProcessing(draftIDs: [draft.id]), 1)
+    XCTAssertEqual(store.publishingStore.draftVersions.count, limit)
+    XCTAssertEqual(store.versions(for: draft.id).first?.reason, .beforeBatchProcessing)
+    XCTAssertEqual(store.recordVersionsBeforeBatchProcessing(draftIDs: [draft.id]), 0)
+  }
+
+  func testBrowserBatchCannotWriteWhenRetentionEvictsTheOnlyRecoveryCopy() async throws {
+    let fixture = TestWorkbenchFixture()
+    let store = fixture.store
+    let session = store.makeBrowserWorkbenchSession()
+    let created = try await session.handle(path: "/api/create", payload: ["title": "Batch"])
+    let rawID = try XCTUnwrap(created["id"] as? String)
+    let id = try XCTUnwrap(UUID(uuidString: rawID))
+    let saved = try await session.handle(
+      path: "/api/save",
+      payload: [
+        "id": rawID, "version": try XCTUnwrap(created["version"] as? String), "body": "original",
+      ])
+    let targets = [["id": rawID, "version": try XCTUnwrap(saved["version"] as? String)]]
+    let request: [String: Any] = ["query": "original", "replacement": "edited", "targets": targets]
+    let draft = try XCTUnwrap(store.draft(for: id))
+    let previous = (0..<DraftLifecycleService.maximumVersionsPerDraft).map { index in
+      var past = draft
+      past.bodyMarkdown = "History \(index)"
+      return DraftVersionSnapshot(draft: past, capturedAt: .distantFuture, reason: .manual)
+    }
+    store.publishingStore.draftVersions = previous
+    let preview = try await session.handle(path: "/api/replace-preview", payload: request)
+    XCTAssertEqual((preview["items"] as? [[String: Any]])?.count, 1)
+    do {
+      _ = try await session.handle(path: "/api/replace-confirm", payload: request)
+      XCTFail("Replacement without a recovery copy was accepted")
+    } catch let failure as BrowserWorkbenchFailure {
+      XCTAssertEqual(failure.status, 409)
+      XCTAssertTrue(failure.message.contains("恢复版本"))
+    }
+    XCTAssertEqual(store.draft(for: id)?.bodyMarkdown, "original")
+    XCTAssertEqual(store.draftVersions.map(\.id), previous.map(\.id))
+  }
+
+  func testManualSnapshotFailureDoesNotEvictPreviouslyRetainedVersions() throws {
+    let url = try temporaryPersistenceURL(prefix: "VersionSaveFailure")
+    let store = try TestWorkbenchFactory.makeStore(fileURL: url)
+    let draft = try XCTUnwrap(store.selectedDraft)
+    let previous = (0..<DraftLifecycleService.maximumVersionsPerDraft).map { index in
+      var old = draft
+      old.bodyMarkdown = "Previous \(index)"
+      return DraftVersionSnapshot(
+        draft: old, capturedAt: Date(timeIntervalSince1970: Double(index)), reason: .manual)
+    }
+    store.publishingStore.draftVersions = previous
+    XCTAssertTrue(store.saveCurrentStateSynchronously())
+    let parent = url.deletingLastPathComponent()
+    let savedDirectory = parent.appendingPathExtension("saved")
+    try FileManager.default.moveItem(at: parent, to: savedDirectory)
+    defer {
+      do {
+        try FileManager.default.removeItem(at: parent)
+        try FileManager.default.moveItem(at: savedDirectory, to: parent)
+      } catch { XCTFail("Failed to restore temporary directory: \(error)") }
+    }
+    try Data("blocked".utf8).write(to: parent)
+    XCTAssertFalse(store.createManualVersion(for: draft.id))
+    XCTAssertEqual(store.draftVersions.map(\.id), previous.map(\.id))
+  }
+
+  func testRetentionUsesInsertionOrderForDateTiesAndRejectsAlreadyEvictedAttempts() throws {
+    let store = try TestWorkbenchFactory.makeStore(prefix: "VersionTimestamps")
+    let draft = try XCTUnwrap(store.selectedDraft)
+    let later = Date.distantFuture
+    let original = (0..<DraftLifecycleService.maximumVersionsPerDraft).map { index in
+      var previous = draft
+      previous.bodyMarkdown = "History \(index)"
+      return DraftVersionSnapshot(draft: previous, capturedAt: later, reason: .manual)
+    }
+    let tied = DraftLifecycleService().recordingVersion(
+      of: draft, reason: .manual, in: original, at: later)
+    XCTAssertEqual(tied.count, original.count)
+    XCTAssertEqual(tied.first?.draft.bodyMarkdown, draft.bodyMarkdown)
+    XCTAssertFalse(tied.contains { $0.id == original.last?.id })
+    store.publishingStore.draftVersions = original
+    XCTAssertFalse(store.createManualVersion(for: draft.id))
+    XCTAssertEqual(store.recordVersionsBeforeBatchProcessing(draftIDs: [draft.id]), 0)
+    XCTAssertFalse(store.checkpointBatchRecoveryVersions(for: [draft.id]))
+    XCTAssertEqual(store.draftVersions.map(\.id), original.map(\.id))
+  }
+
   func testBatchProcessingVersionReasonCreatesRecoverableSnapshot() throws {
     let store = try TestWorkbenchFactory.makeStore(prefix: "DraftBatchVersion")
     let draft = ArticleDraft(

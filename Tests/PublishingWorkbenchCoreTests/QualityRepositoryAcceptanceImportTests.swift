@@ -100,32 +100,21 @@ final class RepositoryQualityAcceptanceImportTests: XCTestCase {
       .sink { _ in imported.fulfill() }
     defer { observation.cancel() }
 
-    let coordinator = RepositoryContentChangeMonitorCoordinator.shared(store: store)
+    let stream = RepositoryTestEventStream()
+    let coordinator = RepositoryContentChangeMonitorCoordinator(
+      store: store, streamDriver: stream.driver)
     let client = UUID()
     coordinator.start(clientID: client)
     defer { coordinator.stop(clientID: client) }
+    await fulfillment(of: [stream.started], timeout: 5)
+    try await stream.waitForDelivery(in: fixture.checkoutURL)
     try document.write(to: articleURL)
-    let repeatedWrites = Task {
-      // Stream installation is asynchronous and starts at the current event ID.
-      // Give the watcher enough time to deliver and debounce between writes.
-      for _ in 0..<8 {
-        try await Task.sleep(for: .seconds(1))
-        try Task.checkCancellation()
-        try document.write(to: articleURL)
-      }
-    }
 
     await fulfillment(of: [imported], timeout: 9)
-    repeatedWrites.cancel()
     // The draft is published before the background import records its outcome.
     coordinator.stop(clientID: client)
     await coordinator.waitForAutomaticDiscoveryTasks()
     await store.waitForPendingSave()
-    do {
-      try await repeatedWrites.value
-    } catch is CancellationError {
-      // The retry task normally exits as soon as the expected draft arrives.
-    }
 
     let draft = try XCTUnwrap(store.drafts.first { $0.repositoryPath == path })
     XCTAssertEqual(draft.title, "Watched article")

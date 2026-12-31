@@ -8,29 +8,6 @@ enum KnowledgeSemanticVectorStorage {
     values.withUnsafeBufferPointer { Data(buffer: $0) }
   }
 
-  static func decodeVector(
-    _ statement: OpaquePointer?,
-    index: Int32,
-    dimension: Int
-  ) -> [Float] {
-    guard dimension > 0,
-      sqlite3_column_bytes(statement, index) == dimension * MemoryLayout<Float>.size,
-      let pointer = sqlite3_column_blob(statement, index)
-    else {
-      return []
-    }
-    var output = [Float](repeating: 0, count: dimension)
-    output.withUnsafeMutableBytes { destination in
-      destination.copyMemory(
-        from: UnsafeRawBufferPointer(
-          start: pointer,
-          count: dimension * MemoryLayout<Float>.size
-        )
-      )
-    }
-    return output
-  }
-
   static func decodeAndValidateVector(
     _ statement: OpaquePointer?,
     index: Int32,

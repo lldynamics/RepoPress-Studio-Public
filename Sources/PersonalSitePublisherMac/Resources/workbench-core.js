@@ -3,36 +3,8 @@
 (() => {
   const identityUI = key => key;
 
-  function createSessionStore(storage) {
-    const memory = new Map();
-    const failedWrites = new Set();
-    const backing = storage === undefined
-      ? (typeof sessionStorage !== 'undefined' ? sessionStorage : null)
-      : storage;
-
-    function stored(key) {
-      if (memory.has(key)) return memory.get(key);
-      try { return backing ? backing.getItem(key) : null; } catch { return null; }
-    }
-
-    function remember(key, value) {
-      memory.set(key, value);
-      try {
-        if (!backing) {
-          if (value === null) failedWrites.delete(key);
-          else failedWrites.add(key);
-          return;
-        }
-        if (value === null) backing.removeItem(key);
-        else backing.setItem(key, value);
-        failedWrites.delete(key);
-      } catch {
-        failedWrites.add(key);
-      }
-    }
-
-    return { stored, remember, failedWrites, memory };
-  }
+  const { createSessionStore, storageFor } = typeof window !== 'undefined'
+    ? window.RepoPressPairing : require('./workbench-pairing.js');
 
   function stashDiffersFromServer(record, serverDoc) {
     if (!record) return false;
@@ -78,10 +50,11 @@
       : stashDiffersFromServer;
     const localStore = options.localStorage !== undefined
       ? options.localStorage
-      : (typeof localStorage !== 'undefined' ? localStorage : null);
+      : storageFor(globalThis, 'localStorage');
     const idb = options.indexedDB !== undefined
       ? options.indexedDB
-      : (typeof indexedDB !== 'undefined' ? indexedDB : undefined);
+      : storageFor(globalThis, 'indexedDB');
+    const capture = () => options.fence?.capture() ?? (() => true);
     let dbPromise = null;
 
     function openDB() {
@@ -123,15 +96,19 @@
     // Keep the original object store readable. Its key was the article UUID in older builds.
     // New keys add a window identifier so one editor never overwrites another editor's work.
     async function put(record) {
+      const current = capture();
+      if (!current()) return;
       try {
         if (localStore) localStore.setItem(fallbackPrefix + record.draftId, JSON.stringify(record));
       } catch {}
       const db = await openDB();
-      if (!db) return;
+      if (!db || !current()) return;
       try { db.transaction(storeName, 'readwrite').objectStore(storeName).put(record); } catch {}
     }
 
     async function copies(id) {
+      const current = capture();
+      if (!current()) return [];
       const found = new Map();
       function add(record) {
         if (record && (!found.has(record.draftId) || found.get(record.draftId).savedAt < record.savedAt)) {
@@ -148,7 +125,7 @@
         }
       } catch {}
       const db = await openDB();
-      if (db) {
+      if (db && current()) {
         try {
           const records = await new Promise(resolve => {
             const timer = setTimeout(() => resolve([]), 300);
@@ -159,11 +136,13 @@
           records.forEach(add);
         } catch {}
       }
+      if (!current()) return [];
       return Array.from(found.values()).sort((a, b) => b.savedAt - a.savedAt);
     }
 
     async function remove(checkpoint, savedCopy) {
-      if (!checkpoint) return;
+      const current = capture();
+      if (!current() || !checkpoint) return;
       const { key, savedAt } = checkpoint;
       const matches = record => record?.savedAt === savedAt &&
         (!savedCopy || !differs(record, savedCopy));
@@ -174,11 +153,11 @@
         }
       } catch {}
       const db = await openDB();
-      if (!db) return;
+      if (!db || !current()) return;
       try {
         const store = db.transaction(storeName, 'readwrite').objectStore(storeName);
         const request = store.get(key);
-        request.onsuccess = () => { if (matches(request.result)) store.delete(key); };
+        request.onsuccess = () => { if (current() && matches(request.result)) store.delete(key); };
       } catch {}
     }
 
@@ -197,7 +176,8 @@
   const allowedHTMLAttrs = new Set(['class', 'role', 'aria-label', 'aria-hidden']);
   const allowedMathAttrs = new Set('xmlns display mathvariant mathsize levels scriptlevel displaystyle fence separator stretchy symmetric maxsize minsize largeop movablelimits accent lspace rspace linethickness numalign denomalign bevelled subscriptshift superscriptshift accentunder align rowalign columnalign groupalign columnspan rowspan width height depth lquote rquote encoding notation class role aria-label aria-hidden'.split(' '));
 
-  function fallbackSafePreview(html, image, link) {
+  // Both previews rebuild only permitted nodes from the inert template document.
+  function fallbackSafePreview(html, image, link, writing) {
     const inert = document.createElement('template').content.ownerDocument;
     const range = inert.createRange();
     range.selectNodeContents(inert.createElement('div'));
@@ -205,14 +185,17 @@
     const output = document.createDocumentFragment();
     function copyAttrs(src, dest, allowSet) {
       for (const attr of src.attributes) {
-        if (allowSet.has(attr.name)) dest.setAttribute(attr.name, attr.value);
+        const name = writing ? attr.name.toLowerCase() : attr.name;
+        if (allowSet.has(name) || (writing && allowSet === allowedMathAttrs && name === 'title')) {
+          dest.setAttribute(attr.name, attr.value);
+        }
       }
     }
     function copy(node, target, depth, inMath) {
       if (node.nodeType === Node.TEXT_NODE) { target.append(node.textContent); return; }
       if (node.nodeType !== Node.ELEMENT_NODE || depth > 120) return;
       const name = node.localName;
-      if (ignoredTags.has(name)) return;
+      if (ignoredTags.has(name) || (!inMath && writing?.replace(node, target))) return;
       if (!inMath && name === 'img' && typeof image === 'function') { target.append(image(node)); return; }
       if (!inMath && name === 'a' && typeof link === 'function') { target.append(link(node)); return; }
       let next = target;
@@ -222,9 +205,10 @@
         copyAttrs(node, next, allowedMathAttrs);
         target.append(next);
         childInMath = true;
-      } else if (allowedHTMLTags.has(name)) {
+      } else if (allowedHTMLTags.has(name) || (writing && name === 'section')) {
         next = document.createElement(name);
         copyAttrs(node, next, allowedHTMLAttrs);
+        writing?.decorate(node, next);
         target.append(next);
         childInMath = false;
       }
@@ -645,6 +629,29 @@
     return { line: first + 1, column: cursor - lineStarts[first] + 1 };
   }
 
+  // History offsets and textarea selections are both UTF-16. A newline is
+  // always a word boundary, including when adjacent combining marks change.
+  function writingMetrics(text, previous, edit) {
+    if (!previous || !edit || previous.text.length + edit.added.length - edit.removed.length !== text.length) {
+      return { text, count: countWritingUnits(text), lineStarts: computeLineStarts(text) };
+    }
+    const starts = previous.lineStarts;
+    const first = findLineColumn(starts, edit.start).line - 1;
+    const resume = findLineColumn(starts, edit.start + edit.removed.length).line;
+    const from = starts[first];
+    const to = resume < starts.length ? starts[resume] - 1 : previous.text.length;
+    const shift = text.length - previous.text.length;
+    const changed = text.slice(from, to + shift);
+    const count = (from === 0 && to === previous.text.length ? 0 :
+      previous.count - countWritingUnits(previous.text.slice(from, to))) + countWritingUnits(changed);
+    const lineStarts = starts.slice(0, first + 1);
+    for (let at = changed.indexOf('\n'); at >= 0; at = changed.indexOf('\n', at + 1)) {
+      lineStarts.push(from + at + 1);
+    }
+    for (let i = resume; i < starts.length; i++) lineStarts.push(starts[i] + shift);
+    return { text, count, lineStarts };
+  }
+
   function diffLineWindow(a, b) {
     let start = 0;
     let tail = 0;
@@ -918,50 +925,19 @@
       const dropped = history.undo.shift();
       units -= dropped.added.length + dropped.removed.length;
     }
+    return step;
   }
 
   const exportsObj = {
-    formatShortDate,
-    normalizeTags,
-    recordBodyEdit,
-    createSessionStore,
-    writingHandoffRow,
-    writingHandoffTarget,
-    stashDiffersFromServer,
-    createStash,
-    fallbackSafePreview,
-    parseAuthorsInput,
-    localMonth,
-    literalPattern,
-    hitForCopy,
-    groupKeyForArticle,
-    formattedRange,
-    looksLikeDelimitedTable,
-    countWritingUnits,
-    computeLineStarts,
-    findLineColumn,
-    writingTabs,
-    moveWritingTab,
-    chapterAnchors,
-    chapterPosition,
-    comparisonChanges,
-    matchesWritingFilter,
-    compareWritingRows,
-    headingIndex,
-    headingPath,
-    diffLineWindow,
-    tableAtCursor,
-    extractHeadings,
-    escapeHTML,
-    safeExternalURLString,
-    markdownToHTML,
-    extractPairingCode,
-    buildMarkdownTable,
-    buildCodeBlock,
-    buildCalloutBlock,
-    buildDetailsBlock,
-    nextFootnoteIndex,
-    buildFootnoteInsertion
+    createSessionStore, createStash, stashDiffersFromServer, writingHandoffRow, writingHandoffTarget,
+    formatShortDate, localMonth, parseAuthorsInput, normalizeTags, groupKeyForArticle,
+    recordBodyEdit, countWritingUnits, writingMetrics, computeLineStarts, findLineColumn,
+    writingTabs, moveWritingTab, matchesWritingFilter, compareWritingRows,
+    headingIndex, headingPath, extractHeadings, fenceAfterLine, chapterAnchors, chapterPosition,
+    comparisonChanges, diffLineWindow, literalPattern, hitForCopy, extractPairingCode,
+    fallbackSafePreview, escapeHTML, safeExternalURLString, markdownToHTML,
+    formattedRange, looksLikeDelimitedTable, tableAtCursor, buildMarkdownTable,
+    buildCodeBlock, buildCalloutBlock, buildDetailsBlock, nextFootnoteIndex, buildFootnoteInsertion
   };
 
   if (typeof window !== 'undefined') window.RepoPressCore = exportsObj;

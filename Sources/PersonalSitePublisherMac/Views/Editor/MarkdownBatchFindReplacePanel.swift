@@ -6,6 +6,7 @@ struct MarkdownBatchFindReplacePanel: View {
   @Environment(\.dismiss) private var dismiss
   @ObservedObject private var publishing: WorkbenchPublishingFeatureFacade
 
+  @ObservedObject private var settings: WorkbenchSettingsFeatureFacade
   let store: WorkbenchStore
   let siteProfileID: UUID?
 
@@ -14,6 +15,7 @@ struct MarkdownBatchFindReplacePanel: View {
   @State private var isCaseSensitive = false
   @State private var isWholeWord = false
   @State private var usesRegularExpression = false
+  @State private var previewScope: MarkdownBatchReplaceScope?
   @State private var plan: MarkdownBatchReplacePlan?
   @State private var selectedDocumentIDs: Set<UUID> = []
   @State private var appliedPlan: MarkdownBatchReplacePlan?
@@ -22,9 +24,6 @@ struct MarkdownBatchFindReplacePanel: View {
   @State private var planningTask: Task<Void, Never>?
   @State private var planningRequestID = UUID()
   @State private var isPlanning = false
-  @State private var isApplyingWrites = false
-  @State private var appliedWriteCount = 0
-  @State private var totalWriteCount = 0
   @State private var previewFilterText = ""
   @State private var applicableOnly = false
   @FocusState private var isQueryFocused: Bool
@@ -41,6 +40,7 @@ struct MarkdownBatchFindReplacePanel: View {
     self.store = store
     self.siteProfileID = siteProfileID
     _publishing = ObservedObject(wrappedValue: store.publishing)
+    _settings = ObservedObject(wrappedValue: store.settings)
   }
 
   var body: some View {
@@ -61,6 +61,7 @@ struct MarkdownBatchFindReplacePanel: View {
     .onDisappear {
       cancelPlanning(showsMessage: false)
     }
+    .onChange(of: currentScope) { _, _ in invalidateScope() }
     .onChange(of: query) { _, _ in markPreviewStale() }
     .onChange(of: replacement) { _, _ in markPreviewStale() }
     .onChange(of: isCaseSensitive) { _, _ in markPreviewStale() }
@@ -105,9 +106,9 @@ struct MarkdownBatchFindReplacePanel: View {
           }
           .accessibilityIdentifier("markdown-batch-cancel-planning-button")
         } else {
-          Button("生成预览", action: generatePreview)
+          Button("生成预览") { generatePreview() }
             .keyboardShortcut(.return, modifiers: [.command])
-            .disabled(query.isEmpty || regexErrorMessage != nil || isApplyingWrites)
+            .disabled(query.isEmpty || regexErrorMessage != nil)
             .accessibilityIdentifier("markdown-batch-preview-button")
         }
       }
@@ -136,7 +137,7 @@ struct MarkdownBatchFindReplacePanel: View {
       .font(.workbenchMetadata)
       .disabled(isBusy)
 
-      if !message.isEmpty {
+      if !message.isEmpty, previewScope == nil || previewScope == currentScope {
         if isBusy {
           Label(message, systemImage: "hourglass")
             .font(.workbenchMetadata)
@@ -152,33 +153,19 @@ struct MarkdownBatchFindReplacePanel: View {
           .accessibilityIdentifier("markdown-batch-status")
         }
       }
-      if isApplyingWrites {
-        ProgressView(
-          value: Double(appliedWriteCount),
-          total: Double(max(totalWriteCount, 1))
-        ) {
-          Text("正在写入 \(appliedWriteCount) / \(totalWriteCount) 篇")
-            .font(.workbenchMetadata)
-        }
-        .accessibilityIdentifier("markdown-batch-write-progress")
-      }
     }
     .padding(WorkbenchSpacing.content)
   }
 
   @ViewBuilder
   private var previewContent: some View {
-    if let plan {
+    if let plan, previewScope == currentScope {
       if plan.previews.isEmpty {
         EmptyStateView(
           title: "没有可检查的文章", message: "当前范围内没有站点文章。",
           systemImage: "doc.text.magnifyingglass", density: .compactPane)
       } else {
-        let visiblePreviews = MarkdownBatchReplaceHelper.filteredPreviews(
-          plan.previews,
-          searchText: previewFilterText,
-          applicableOnly: applicableOnly
-        )
+        let selection = visibleSelection
         VStack(spacing: 0) {
           if plan.previews.count > 2 {
             HStack(spacing: WorkbenchSpacing.control) {
@@ -198,23 +185,24 @@ struct MarkdownBatchFindReplacePanel: View {
 
           List {
             Section {
-              ForEach(visiblePreviews, id: \.documentID) { preview in
+              ForEach(selection.previews, id: \.documentID) { preview in
                 previewRow(preview)
               }
             } header: {
               HStack {
                 Text("\(plan.applicablePreviews.count) 篇可替换，共 \(plan.totalMatchCount) 处")
                 Spacer()
-                Button(selectedAllApplicable ? "取消全选" : "选择全部") {
-                  toggleAllApplicable()
+                Button(selection.allSelected ? "取消全选" : "选择全部") {
+                  selectedDocumentIDs = selection.togglingAll(in: selectedDocumentIDs)
                 }
                 .buttonStyle(.borderless)
-                .disabled(plan.applicablePreviews.isEmpty)
+                .disabled(selection.applicableIDs.isEmpty)
               }
             }
           }
           .listStyle(.inset)
         }
+        .disabled(isBusy)
       }
     } else {
       EmptyStateView(
@@ -283,18 +271,24 @@ struct MarkdownBatchFindReplacePanel: View {
       Button("关闭") { dismiss() }
         .keyboardShortcut(.cancelAction)
 
-      if appliedPlan != nil {
+      if appliedPlan != nil, previewScope == currentScope {
         Button {
           rollbackLastApplication()
         } label: {
           Label("回滚上次替换", systemImage: "arrow.uturn.backward")
         }
+        .disabled(isBusy)
         .accessibilityIdentifier("markdown-batch-rollback-button")
       }
 
       Spacer()
 
-      Text("已选择 \(selectedDocumentIDs.count) 篇")
+      let count = visibleSelection.selected.count
+      if count < selectedDocumentIDs.count {
+        Text("仅应用筛选结果中的勾选项")
+          .font(.workbenchMetadata)
+      }
+      Text("已选择 \(count) 篇")
         .font(.workbenchMetadata.monospacedDigit())
         .foregroundStyle(.workbenchSecondary)
 
@@ -304,7 +298,7 @@ struct MarkdownBatchFindReplacePanel: View {
         Label("应用所选替换", systemImage: "checkmark.circle.fill")
       }
       .workbenchProminentActionStyle()
-      .disabled(selectedDocumentIDs.isEmpty || plan == nil)
+      .disabled(count == 0 || previewScope != currentScope)
       .disabled(isBusy)
       .accessibilityIdentifier("markdown-batch-apply-button")
     }
@@ -320,31 +314,31 @@ struct MarkdownBatchFindReplacePanel: View {
     )
   }
 
-  private var scopedDrafts: [ArticleDraft] {
-    publishing.drafts.filter { draft in
-      guard !draft.isGeneralDraft else { return false }
-      guard let siteProfileID else { return true }
-      return draft.belongs(toSiteProfileID: siteProfileID)
-    }
+  private var currentScope: MarkdownBatchReplaceScope {
+    MarkdownBatchReplaceScope(
+      drafts: publishing.drafts, siteProfileID: siteProfileID,
+      masksPrivateContent: store.privacySettings.masksPrivateContent)
   }
 
-  private var currentDocuments: [MarkdownBatchReplaceDocument] {
-    scopedDrafts.map { draft in
-      MarkdownBatchReplaceDocument(
-        id: draft.id,
-        title: draft.title.nilIfEmpty ?? String(localized: "未命名文章"),
-        markdown: store.draftBodyEditorBuffer(for: draft.id).bodyMarkdown
-      )
-    }
+  private var visibleSelection: MarkdownBatchVisibleSelection {
+    MarkdownBatchVisibleSelection(
+      plan: plan, searchText: previewFilterText, applicableOnly: applicableOnly,
+      selectedIDs: selectedDocumentIDs)
   }
 
-  private var selectedAllApplicable: Bool {
-    guard let applicable = plan?.applicablePreviews, !applicable.isEmpty else { return false }
-    return applicable.allSatisfy { selectedDocumentIDs.contains($0.documentID) }
+  private func invalidateScope() {
+    guard previewScope != nil else { return }
+    cancelPlanning(showsMessage: false)
+    previewScope = nil
+    plan = nil
+    appliedPlan = nil
+    selectedDocumentIDs = []
+    message = String(localized: "文章范围或隐私设置已变化，请重新生成预览。")
+    isFailure = true
   }
 
   private var isBusy: Bool {
-    isPlanning || isApplyingWrites
+    isPlanning
   }
 
   private func markPreviewStale() {
@@ -359,8 +353,11 @@ struct MarkdownBatchFindReplacePanel: View {
     isFailure = false
   }
 
-  private func generatePreview() {
-    let documents = currentDocuments
+  private func generatePreview(afterRollback: Bool = false) {
+    let scope = currentScope
+    if previewScope != scope { invalidateScope() }
+    previewScope = scope
+    let documents = scope.documents(in: store)
     let requestedQuery = query
     let requestedReplacement = replacement
     let requestedOptions = options
@@ -378,14 +375,21 @@ struct MarkdownBatchFindReplacePanel: View {
           options: requestedOptions
         )
         guard !Task.isCancelled, planningRequestID == requestID else { return }
+        guard scope == currentScope else {
+          invalidateScope()
+          return
+        }
         planningTask = nil
         isPlanning = false
+        previewFilterText = ""
+        applicableOnly = false
         plan = generated
         selectedDocumentIDs = Set(generated.applicablePreviews.map(\.documentID))
         message =
           generated.applicablePreviews.isEmpty
           ? String(localized: "没有找到可替换的正文内容。")
           : String(localized: "预览已生成；应用时会再次校验文章快照。")
+        if afterRollback { message = String(localized: "上次批量替换已安全回滚，并已重新生成预览。") }
         isFailure = false
       } catch is CancellationError {
         guard planningRequestID == requestID else { return }
@@ -417,24 +421,15 @@ struct MarkdownBatchFindReplacePanel: View {
     }
   }
 
-  private func toggleAllApplicable() {
-    guard let applicable = plan?.applicablePreviews else { return }
-    if selectedAllApplicable {
-      selectedDocumentIDs.subtract(applicable.map(\.documentID))
-    } else {
-      selectedDocumentIDs.formUnion(applicable.map(\.documentID))
-    }
-  }
-
   private func applySelected() {
-    guard let previewPlan = plan else { return }
-    let selectedPreviews = previewPlan.applicablePreviews.filter {
-      selectedDocumentIDs.contains($0.documentID)
+    guard !isBusy, let previewPlan = plan, let scope = previewScope, scope == currentScope else {
+      return
     }
+    let selectedPreviews = visibleSelection.selected
     guard !selectedPreviews.isEmpty else { return }
 
     let selectedIDs = Set(selectedPreviews.map(\.documentID))
-    let selectedDocuments = currentDocuments.filter { selectedIDs.contains($0.id) }
+    let selectedDocuments = scope.documents(in: store, selecting: selectedIDs)
     let requestID = UUID()
     planningRequestID = requestID
     isPlanning = true
@@ -450,6 +445,10 @@ struct MarkdownBatchFindReplacePanel: View {
           expectedOriginals: selectedPreviews.map(\.originalSnapshot)
         )
         guard !Task.isCancelled, planningRequestID == requestID else { return }
+        guard scope == currentScope else {
+          invalidateScope()
+          return
+        }
         planningTask = nil
         isPlanning = false
         guard
@@ -466,29 +465,24 @@ struct MarkdownBatchFindReplacePanel: View {
           return
         }
 
-        isApplyingWrites = true
-        message = String(localized: "复验通过，正在分批写入所选文章…")
-        appliedWriteCount = 0
-        totalWriteCount = revalidated.applicablePreviews.count
-        for (index, preview) in revalidated.applicablePreviews.enumerated() {
-          _ = store.createManualVersion(for: preview.documentID)
-          if index.isMultiple(of: 8) {
-            await Task.yield()
-          }
+        guard scope == previewScope, scope == currentScope else {
+          invalidateScope()
+          return
         }
-        guard
-          await apply(
-            previews: revalidated.applicablePreviews,
-            restoringOriginalsOnFailure: true
-          )
-        else {
-          isApplyingWrites = false
-          message = String(localized: "写入期间检测到版本变化，已撤销本次已写入的内容。")
+        let result = MarkdownBatchBodyTransaction.perform(
+          revalidated.applicablePreviews.map {
+            .init(
+              id: $0.documentID, title: $0.title, before: $0.originalSnapshot.markdown,
+              after: $0.proposedMarkdown)
+          }, in: store, scope: scope)
+        guard result.completed else {
+          let restored = result.states.contains(.restored) && !result.states.contains(.needsReview)
+          let detail = String(localized: "写入期间检测到版本变化，已撤销本次已写入的内容。")
+          message = restored ? detail + "\n" + result.report : result.report
           isFailure = true
           return
         }
 
-        isApplyingWrites = false
         appliedPlan = revalidated
         selectedDocumentIDs = []
         message = String(
@@ -506,7 +500,6 @@ struct MarkdownBatchFindReplacePanel: View {
         guard planningRequestID == requestID else { return }
         planningTask = nil
         isPlanning = false
-        isApplyingWrites = false
         message = String(localized: "替换失败：\(error.localizedDescription)")
         isFailure = true
       }
@@ -514,95 +507,35 @@ struct MarkdownBatchFindReplacePanel: View {
   }
 
   @MainActor
-  private func apply(
-    previews: [MarkdownBatchReplacePreview],
-    restoringOriginalsOnFailure: Bool
-  ) async -> Bool {
-    var applied: [MarkdownBatchReplacePreview] = []
-    // Do not suspend between the first accepted mutation and either complete
-    // success or rollback. Yielding here would let another window edit an
-    // already-replaced draft, making an otherwise atomic rollback partial.
-    for preview in previews {
-      let current = store.draftBodyEditorBuffer(for: preview.documentID)
-      guard preview.originalSnapshot.matches(current.bodyMarkdown),
-        let result = store.replaceDraftBody(
-          preview.proposedMarkdown,
-          for: preview.documentID,
-          expectedRevision: current.revision
-        ),
-        result.wasAccepted
-      else {
-        if restoringOriginalsOnFailure {
-          restoreImmediately(applied.reversed())
-        }
-        return false
-      }
-      applied.append(preview)
-      appliedWriteCount = applied.count
-    }
-    for (index, preview) in applied.enumerated() {
-      store.flushDraftBodyEditorBuffer(for: preview.documentID)
-      if index.isMultiple(of: 8) {
-        await Task.yield()
-      }
-    }
-    return true
-  }
-
-  @MainActor
-  private func restoreImmediately<S: Sequence>(_ previews: S)
-  where S.Element == MarkdownBatchReplacePreview {
-    for preview in previews {
-      let current = store.draftBodyEditorBuffer(for: preview.documentID)
-      guard current.bodyMarkdown == preview.proposedMarkdown else { continue }
-      _ = store.replaceDraftBody(
-        preview.originalSnapshot.markdown,
-        for: preview.documentID,
-        expectedRevision: current.revision
-      )
-      store.flushDraftBodyEditorBuffer(for: preview.documentID)
-    }
-  }
-
-  @MainActor
   private func rollbackLastApplication() {
-    guard let appliedPlan else { return }
+    guard !isBusy, let appliedPlan, let scope = previewScope, scope == currentScope else { return }
     let appliedIDs = Set(appliedPlan.applicablePreviews.map(\.documentID))
     let rollback = planningService.rollbackPlan(
-      currentDocuments: currentDocuments.filter { appliedIDs.contains($0.id) },
+      currentDocuments: scope.documents(in: store, selecting: appliedIDs),
       appliedPlan: appliedPlan
     )
     guard !rollback.hasConflicts else {
-      let conflictCount = rollback.previews.count { preview in
-        if case .conflict = preview.status { return true }
-        return false
+      let conflicts = rollback.previews.compactMap { preview -> String? in
+        if case .conflict = preview.status { return preview.title }
+        return nil
       }
-      message = "\(conflictCount) 篇文章在替换后又被编辑，未执行回滚，以免覆盖新内容。"
+      message =
+        String(localized: "文章在替换后又被编辑，未执行回滚，请检查版本历史。") + "\n" + conflicts.joined(separator: "\n")
       isFailure = true
       return
     }
-
-    for preview in rollback.applicablePreviews {
-      let current = store.draftBodyEditorBuffer(for: preview.documentID)
-      guard current.bodyMarkdown == preview.currentMarkdown,
-        let result = store.replaceDraftBody(
-          preview.restoredMarkdown,
-          for: preview.documentID,
-          expectedRevision: current.revision
-        ),
-        result.wasAccepted
-      else {
-        message = "回滚时检测到新的版本变化，已停止；未覆盖冲突文章。"
-        isFailure = true
-        return
-      }
-    }
-    for preview in rollback.applicablePreviews {
-      store.flushDraftBodyEditorBuffer(for: preview.documentID)
+    let result = MarkdownBatchBodyTransaction.perform(
+      rollback.applicablePreviews.map {
+        .init(
+          id: $0.documentID, title: $0.title, before: $0.currentMarkdown ?? "",
+          after: $0.restoredMarkdown)
+      }, in: store, scope: scope)
+    guard result.completed else {
+      message = result.report
+      isFailure = true
+      return
     }
     self.appliedPlan = nil
-    generatePreview()
-    message = "上次批量替换已安全回滚，并已重新生成预览。"
-    isFailure = false
+    generatePreview(afterRollback: true)
   }
 }

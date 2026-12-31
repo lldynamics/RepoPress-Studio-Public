@@ -1,5 +1,6 @@
 import Foundation
 import PublishingCoreSupport
+import RepoPressAppleSupport
 import RepoPressCore
 
 /// A deliberately small, portable YAML subset. Never feed unvalidated settings
@@ -91,16 +92,7 @@ public enum NewArticleFrontMatterPreset {
       values.sorted { $0.key < $1.key }.map { $0.key + ": " + $0.value }.joined(separator: "\n"))
   }
 
-  private static let managedKeys: Set<String> = [
-    "title", "date", "published", "publishdate", "created", "updated", "lastmod", "slug",
-    "description", "summary", "excerpt", "socialdescription", "draft", "publish", "status",
-    "visibility", "private", "permalink", "translationkey", "authors", "author", "aliases",
-    "alias", "tags", "tag", "categories", "category", "taxonomies", "extra", "cover", "image",
-    "socialimage", "ogpreviewimg", "coverimage", "pubdate", "publishedat", "publishedon",
-    "publishat", "publisheddate", "publicationdate", "datepublished", "createdat", "updatedat",
-    "isdraft", "draftflag", "ispublished", "isprivate", "ispublic", "publishstatus",
-    "publicationstatus", "hidden", "unlisted", "scheduled",
-  ]
+  private typealias Validator = RPWorkspaceExchangePresetValidator
 
   private static func fields(_ source: String) throws -> [String: String] {
     var result: [String: String] = [:]
@@ -115,88 +107,14 @@ public enum NewArticleFrontMatterPreset {
         throw issue
       }
       let key = String(line[..<colon])
-      guard !key.isEmpty,
-        key.allSatisfy({
-          $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-")
-        })
-      else { throw issue }
-      let normalized = key.lowercased().filter { $0 != "_" && $0 != "-" }
-      guard !managedKeys.contains(normalized) else { throw Issue.managedField(key) }
+      guard Validator.isValidKey(key) else { throw issue }
+      let normalized = Validator.normalizedKey(key)
+      guard !Validator.managedKeys.contains(normalized) else { throw Issue.managedField(key) }
       guard seen.insert(normalized).inserted else { throw Issue.duplicateKey(key) }
       let raw = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
-      guard let value = portableValue(raw) else { throw issue }
+      guard let value = Validator.portableValue(raw) else { throw issue }
       result[key] = value
     }
     return result
   }
-
-  /// Canonical literals valid in both YAML and TOML; arrays intentionally use
-  /// JSON syntax so nested YAML, anchors and implicit date/null coercions cannot leak through.
-  private static func portableValue(_ raw: String) -> String? {
-    guard !raw.isEmpty else { return nil }
-    if let text = try? JSONDecoder().decode(String.self, from: Data(raw.utf8)) {
-      return ImportedFrontMatter.quoted(text)
-    }
-    if raw == "true" || raw == "false" { return raw }
-    if raw.range(
-      of: #"^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$"#,
-      options: .regularExpression) != nil,
-      let number = Double(raw), number.isFinite,
-      raw.contains(".") || raw.lowercased().contains("e") || Int64(raw) != nil
-    {
-      return raw
-    }
-    if raw.hasPrefix("["), raw.hasSuffix("]"),
-      (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) is [Any]
-    {
-      let inner = String(raw.dropFirst().dropLast())
-      if inner.trimmingCharacters(in: .whitespaces).isEmpty { return "[]" }
-      var pieces: [String] = []
-      var current = ""
-      var quoted = false
-      var escaped = false
-      for character in inner {
-        if escaped {
-          current.append(character)
-          escaped = false
-          continue
-        }
-        if character == "\\", quoted {
-          current.append(character)
-          escaped = true
-          continue
-        }
-        if character == "\"" { quoted.toggle() }
-        if character == ",", !quoted {
-          pieces.append(current)
-          current = ""
-        } else {
-          current.append(character)
-        }
-      }
-      pieces.append(current)
-      var values: [String] = []
-      for piece in pieces {
-        let item = piece.trimmingCharacters(in: .whitespaces)
-        guard !item.hasPrefix("["), let value = portableValue(item) else { return nil }
-        values.append(value)
-      }
-      return "[" + values.joined(separator: ", ") + "]"
-    }
-    if raw.hasPrefix("'") && raw.hasSuffix("'") && raw.count >= 2 {
-      let inner = String(raw.dropFirst().dropLast())
-      guard !inner.replacingOccurrences(of: "''", with: "").contains("'") else { return nil }
-      return ImportedFrontMatter.quoted(inner.replacingOccurrences(of: "''", with: "'"))
-    }
-    // Plain text is always quoted rather than allowing YAML-specific implicit types.
-    guard
-      !["\"", "'", "[", "{", "|", ">", "&", "*", "!", "%", "@", "`", "#", "-", "?"].contains(
-        where: raw.hasPrefix),
-      !raw.contains(": "), !raw.contains(" #"),
-      !["null", "~", "yes", "no", "on", "off", ".nan", ".inf", "-.inf"].contains(raw.lowercased()),
-      raw.first?.isNumber != true
-    else { return nil }
-    return ImportedFrontMatter.quoted(raw)
-  }
-
 }

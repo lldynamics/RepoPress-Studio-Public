@@ -406,6 +406,118 @@ final class WorkbenchMarkdownEditorSaveCompletionTests: XCTestCase {
     await fixture.store.waitForPendingSave()
   }
 
+  func testDirtyBufferWinsOverLastProjectWriteWithoutInvalidatingOtherDrafts() throws {
+    let store = makeStore()
+    let first = makeSiteDraft(in: store, title: "first")
+    let second = ArticleDraft.emptyGeneralDraft(editingProfile: store.activeProfile)
+    store.setDrafts([first, second])
+    store.siteDraftFileSaveStates[first.id] = .saved(repositoryPath: "a.md", savedAt: Date())
+    let current = WorkbenchMarkdownEditorSaveStatusFeatureFacade(store: store, draftID: first.id)
+    let other = WorkbenchMarkdownEditorSaveStatusFeatureFacade(store: store, draftID: second.id)
+    var events = 0
+    let observation = current.objectWillChange.sink { events += 1 }
+    defer { observation.cancel() }
+    let buffer = store.draftBodyEditorBuffer(for: first.id)
+    let staged = try XCTUnwrap(
+      store.stageDraftBody(
+        "typed", for: first.id, baseRevision: buffer.revision, notifyEditorObservers: false))
+    XCTAssertTrue(staged.wasAccepted)
+    XCTAssertGreaterThan(events, 0)
+    XCTAssertTrue(current.hasUnsavedChanges)
+    XCTAssertEqual(current.shortSaveStatus, "正在保存到软件…")
+    XCTAssertEqual(other.shortSaveStatus, "已保存在软件")
+    XCTAssertFalse(other.hasUnsavedChanges)
+    store.siteDraftFileSaveStates[first.id] = .pending(repositoryPath: "a.md")
+    store.siteDraftFileSaveStates[first.id] = .saved(repositoryPath: "a.md", savedAt: Date())
+    XCTAssertEqual(current.saveCompletionRevision, 0)
+    XCTAssertTrue(current.hasUnsavedChanges)
+    store.persistenceStore.recordSuccess()
+    XCTAssertTrue(current.hasUnsavedChanges)
+    XCTAssertEqual(other.saveCompletionRevision, 0)
+    store.discardDraftBodyEditorBuffer(for: first.id)
+    store.siteDraftFileSaveStates[first.id] = nil
+    XCTAssertFalse(current.hasUnsavedChanges)
+  }
+
+  func testUnboundAndLocalDraftChangesAreTrackedIndependently() throws {
+    let store = makeStore()
+    let unbound = ArticleDraft.empty(profile: store.activeProfile)
+    var first = ArticleDraft.emptyGeneralDraft(editingProfile: store.activeProfile)
+    let other = ArticleDraft.emptyGeneralDraft(editingProfile: store.activeProfile)
+    store.setDrafts([unbound, first, other])
+    let active = WorkbenchMarkdownEditorSaveStatusFeatureFacade(store: store, draftID: first.id)
+    let inactive = WorkbenchMarkdownEditorSaveStatusFeatureFacade(store: store, draftID: other.id)
+    let site = WorkbenchMarkdownEditorSaveStatusFeatureFacade(store: store, draftID: unbound.id)
+    first.title = "Updated metadata"
+    store.updateDraft(first)
+    XCTAssertTrue(active.hasUnsavedChanges)
+    XCTAssertFalse(inactive.hasUnsavedChanges)
+    XCTAssertFalse(site.hasUnsavedChanges)
+    XCTAssertEqual(site.shortSaveStatus, "已保存在软件，尚未写入项目")
+    XCTAssertTrue(store.saveDraftImmediately(draftID: first.id))
+    XCTAssertEqual(active.saveCompletionRevision, 1)
+    XCTAssertEqual(inactive.saveCompletionRevision, 0)
+    XCTAssertFalse(active.hasUnsavedChanges)
+  }
+
+  func testCanonicalEquivalentEditReachesProjectAndPrimarySnapshotAsExactUTF8() async throws {
+    let fixture = try await makeProjectFixture(prefix: "editor-canonical")
+    let root = fixture.baseURL
+    addTeardownBlock { try FileManager.default.removeItem(at: root) }
+    let before = "Caf\u{e9}"
+    let after = "Cafe\u{301}"
+    XCTAssertEqual(before, after)
+    XCTAssertNotEqual(Data(before.utf8), Data(after.utf8))
+    let draft = try await fixture.addDraft(slug: "canonical", body: before)
+    let store = fixture.store
+    XCTAssertTrue(store.saveDraftImmediately(draftID: draft.id))
+    let staged = try XCTUnwrap(
+      store.stageDraftBody(
+        after, for: draft.id, baseRevision: store.draftBodyEditorBuffer(for: draft.id).revision))
+    XCTAssertTrue(staged.wasAccepted)
+    XCTAssertTrue(store.flushDraftRecoveryJournal())
+    let journal = try XCTUnwrap(store.draftRecoveryJournal.load().first)
+    XCTAssertTrue(journal.matchesRecoveredBody(after))
+    XCTAssertFalse(journal.matchesRecoveredBody(before))
+    let saved = await store.saveDraft(draftID: draft.id)
+    XCTAssertTrue(saved)
+    let data = try Data(contentsOf: fixture.documentURL(for: draft))
+    XCTAssertNotNil(data.range(of: Data(after.utf8)))
+    XCTAssertNil(data.range(of: Data(before.utf8)))
+    let snapshot = try XCTUnwrap(store.persistenceStore.persistence.load())
+    let stored = try XCTUnwrap(snapshot.drafts.first { $0.id == draft.id })
+    XCTAssertTrue(stored.bodyMarkdown.utf8.elementsEqual(after.utf8))
+    XCTAssertTrue(try store.draftRecoveryJournal.load().isEmpty)
+    XCTAssertEqual(
+      WorkbenchMarkdownEditorSaveStatusFeatureFacade(store: store, draftID: draft.id)
+        .shortSaveStatus, "已保存到项目")
+  }
+
+  func testRecoveryAfterRelaunchRestoresExactSourceWithoutDiscardingEquivalentRecord() throws {
+    let store = makeStore()
+    let persistence = store.persistenceStore.persistence
+    var draft = ArticleDraft.emptyGeneralDraft(editingProfile: store.activeProfile)
+    draft.bodyMarkdown = "\u{e9}"
+    store.setDrafts([draft])
+    XCTAssertTrue(store.saveCurrentStateSynchronously())
+    let expected = "e\u{301}"
+    let record = DraftRecoveryRecord(draft: draft, recoveredBodyMarkdown: expected)
+    try store.draftRecoveryJournal.save([record])
+    let reopened = WorkbenchStore(
+      persistence: persistence, safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
+    let pending = try XCTUnwrap(reopened.pendingDraftRecoveries.first)
+    let stale = DraftRecoveryRecord(
+      draft: draft, recoveredBodyMarkdown: draft.bodyMarkdown, capturedAt: pending.capturedAt)
+    XCTAssertNotEqual(stale, pending)
+    reopened.discardDraftRecovery(stale)
+    XCTAssertFalse(reopened.restoreDraftRecovery(stale))
+    XCTAssertTrue(reopened.restoreDraftRecovery(pending))
+    let saved = try XCTUnwrap(persistence.load()?.drafts.first { $0.id == draft.id })
+    XCTAssertTrue(saved.bodyMarkdown.utf8.elementsEqual(expected.utf8))
+    XCTAssertTrue(try reopened.draftRecoveryJournal.load().isEmpty)
+  }
+
   @MainActor
   private struct ProjectFixture {
     let baseURL: URL

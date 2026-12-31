@@ -98,6 +98,16 @@ final class ArticleInspectorPresentationStateTests: XCTestCase {
     XCTAssertTrue(advanced.wrappedValue)
   }
 
+  func testDateRepairOpensAdvancedMetadataOnlyForTheRequestedArticle() {
+    let state = ArticleInspectorPresentationState()
+    let draftID = UUID()
+    state.setExpanded(false, group: .metadata, for: draftID, section: .writing)
+    state.revealMetadataField("date", for: draftID, section: .writing)
+    XCTAssertTrue(state.isExpanded(.metadata, for: draftID, section: .writing))
+    XCTAssertTrue(state.advancedMetadataBinding(for: draftID, section: .writing).wrappedValue)
+    XCTAssertFalse(state.advancedMetadataBinding(for: UUID(), section: .writing).wrappedValue)
+  }
+
   func testExpansionSurvivesRebindingWithoutReopeningCollapsedSelection() {
     let state = ArticleInspectorPresentationState()
     let draftID = UUID()

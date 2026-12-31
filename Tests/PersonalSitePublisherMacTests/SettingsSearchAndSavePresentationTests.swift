@@ -18,10 +18,13 @@ final class SettingsSearchAndSavePresentationTests: XCTestCase {
         "\(query) should reach \(tab)"
       )
     }
-  }
-
-  func testBlankSearchReturnsNoIndexedResults() {
-    XCTAssertTrue(SettingsSearchIndex.search(query: "  ").isEmpty)
+    for query in ["  ", "高对比度", "界面密度", "能力检查"] {
+      XCTAssertTrue(
+        SettingsSearchIndex.search(query: query).isEmpty, "Unexpected match for '\(query)'")
+    }
+    let healthResults = SettingsSearchIndex.search(query: "健康检查")
+    XCTAssertEqual(healthResults.map(\.id), ["token.repository"])
+    XCTAssertEqual(healthResults.first?.tab, .token)
   }
 
   @MainActor
@@ -95,17 +98,5 @@ final class SettingsSearchAndSavePresentationTests: XCTestCase {
     XCTAssertEqual(DataManagementTask(section: .drafts), .drafts)
     XCTAssertEqual(DataManagementTask(section: .backup), .backup)
     XCTAssertEqual(DataManagementTask(section: .migration), .migration)
-  }
-
-  func testRetiredKeywordsAndSectionsDoNotLeaveStaleSearchEntries() {
-    for retiredQuery in ["高对比度", "界面密度", "能力检查"] {
-      XCTAssertTrue(
-        SettingsSearchIndex.search(query: retiredQuery).isEmpty,
-        "\(retiredQuery) should no longer match stale settings index entries"
-      )
-    }
-    let healthResults = SettingsSearchIndex.search(query: "健康检查")
-    XCTAssertEqual(healthResults.map(\.id), ["token.repository"])
-    XCTAssertEqual(healthResults.first?.tab, .token)
   }
 }

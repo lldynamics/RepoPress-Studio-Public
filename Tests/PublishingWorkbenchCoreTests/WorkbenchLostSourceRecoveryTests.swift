@@ -70,6 +70,86 @@ final class WorkbenchLostSourceRecoveryTests: XCTestCase {
     XCTAssertTrue(fixture.store.validatePreparedSafeTermination())
   }
 
+  func testMissingLocalSourceDoesNotReplaceOrRetireLastVerifiedBackup() async throws {
+    let fixture = try await makeFixture(withHistoricalAttachment: true)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let suite = "BackupIntegrity." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let destination = fixture.root.appendingPathComponent("backups", isDirectory: true)
+    let scheduler = WorkspaceBackupScheduler(
+      store: fixture.store, defaults: defaults, defaultDestinationFolderURL: destination)
+    scheduler.setSelectedCategories([.workbench])
+    await scheduler.performBackup(isAutomatic: true)
+    let original = try XCTUnwrap(scheduler.recentBackups.first)
+    let originalSettings = scheduler.settings
+    try FileManager.default.setAttributes(
+      [.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: original.backupURL.path)
+    let historicalURL = fixture.dataRoot.appendingPathComponent("historical-only.png")
+    try FileManager.default.removeItem(at: historicalURL)
+    await scheduler.performBackup(isAutomatic: true)
+    XCTAssertEqual(scheduler.statusLevel, .error)
+    XCTAssertTrue(scheduler.statusMessage?.contains("Synthetic historical article") == true)
+    XCTAssertTrue(scheduler.statusMessage?.contains("historical-only.png") == true)
+    XCTAssertFalse(try XCTUnwrap(scheduler.settings.lastError).contains(historicalURL.path))
+    XCTAssertEqual(scheduler.settings.lastBackupAt, originalSettings.lastBackupAt)
+    XCTAssertEqual(scheduler.settings.lastValidationAt, originalSettings.lastValidationAt)
+    XCTAssertEqual(
+      scheduler.settings.lastContentFingerprint, originalSettings.lastContentFingerprint)
+    XCTAssertEqual(scheduler.latestBackup?.url, original.backupURL)
+    XCTAssertEqual(fixture.store.operationHistory.records.first?.outcome, .failed)
+    let manual = await fixture.store.createWorkspaceBackup(
+      at: original.backupURL, selectedCategories: [.workbench])
+    XCTAssertNil(manual)
+    let verified = try WorkspaceBackupService().inspectBackup(at: original.backupURL)
+    XCTAssertEqual(verified.manifestDigest, original.manifestDigest)
+    XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: destination.path).count, 1)
+    try Data("Recovered bytes".utf8).write(to: historicalURL)
+    await scheduler.performBackup(isAutomatic: true)
+    XCTAssertEqual(scheduler.statusLevel, .success)
+    XCTAssertNil(scheduler.settings.lastError)
+    XCTAssertNotEqual(scheduler.latestBackup?.url, original.backupURL)
+  }
+
+  func testRemoteMetadataDoesNotBlockBackupAndMissingLocalFilesAreListedTogether() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let profile = SiteProfile.defaultProfile
+    var draft = ArticleDraft.empty(profile: profile)
+    draft.title = "Synthetic local source"
+    draft.attachments = [
+      DraftAttachment(
+        originalFilename: "remote.jpg", relativePublishPath: "remote.jpg",
+        repositoryPath: "static/remote.jpg", remoteURL: "https://example.test/remote.jpg")
+    ]
+    var snapshot = WorkbenchSnapshot(
+      profiles: [profile], activeProfileID: profile.id, drafts: [draft], releaseRecords: [])
+    let package = root.appendingPathComponent("remote.psworkspacebackup")
+    let preview = try WorkspaceBackupService().createBackup(
+      at: package, snapshot: snapshot, knowledgeRootURL: root, applicationVersion: "test",
+      selectedCategories: [.workbench])
+    XCTAssertEqual(preview.unresolvedAttachmentCount, 1)
+    for file in ["missing-one.png", "missing-two.png"] {
+      draft.attachments.append(
+        DraftAttachment(
+          originalFilename: file, relativePublishPath: file, repositoryPath: "static/" + file,
+          sourceFilePath: root.appendingPathComponent(file).path))
+    }
+    snapshot.drafts = [draft]
+    snapshot.draftVersions = [DraftVersionSnapshot(draft: draft, reason: .manual)]
+    XCTAssertThrowsError(try WorkspaceBackupService().prepareAttachmentSnapshot(snapshot)) {
+      error in
+      guard case WorkspaceBackupError.attachmentSourceUnavailable(let report) = error else {
+        return XCTFail("Unexpected error: \(error)")
+      }
+      XCTAssertTrue(report.contains("2"))
+      XCTAssertTrue(report.contains(draft.title))
+      XCTAssertEqual(report.components(separatedBy: "missing-one.png").count, 2)
+      XCTAssertEqual(report.components(separatedBy: "missing-two.png").count, 2)
+      XCTAssertFalse(report.contains("remote.jpg"))
+    }
+  }
+
   func testManualBackupAllowsMissingHistoricalAttachmentWhenRequested() async throws {
     let fixture = try await makeFixture(withHistoricalAttachment: true)
     defer { try? FileManager.default.removeItem(at: fixture.root) }
@@ -111,6 +191,7 @@ final class WorkbenchLostSourceRecoveryTests: XCTestCase {
       let file = dataRoot.appendingPathComponent("historical-only.png")
       try Data("Synthetic attachment bytes".utf8).write(to: file)
       var history = draft
+      history.title = "Synthetic historical article"
       history.attachments = [
         DraftAttachment(
           originalFilename: file.lastPathComponent,

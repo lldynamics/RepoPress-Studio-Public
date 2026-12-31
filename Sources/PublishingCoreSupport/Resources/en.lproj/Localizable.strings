@@ -1082,7 +1082,6 @@
 "封面裁剪" = "Cover crop";
 "封面路径无法对应交换包中的附件" = "The cover path cannot be matched to an attachment in the exchange package";
 "封面附件丢失" = "Cover attachment missing";
-"尚未写入项目" = "Not Yet Saved to Project";
 "尚未确认" = "Not confirmed yet";
 "尚未选择项目目录" = "No project folder selected";
 "尺寸偏大" = "Large dimensions";
@@ -2801,3 +2800,19 @@
 "已撤销本次引用更新。文章地址保持不变，旧地址已恢复为待处理。" = "Reference updates undone. The article keeps its new URL. The previous URLs are pending review again.";
 "文章或站点状态已变化，或无法保存完整恢复版本。未修改引用，请检查后重试。" = "Article or site data changed, or recovery versions could not be saved. No references were changed. Check the articles and try again.";
 "已核对上次引用更新。可查看受影响的文章及恢复版本，或撤销整批更新。" = "Last reference update verified. Review the affected articles and recovery versions, or undo the entire batch.";
+"发布记录对应的站点配置已不存在，无法撤回审核。" = "The original site profile no longer exists. The review cannot be withdrawn.";
+"AI API Key 已保存，但旧站点凭据清理失败。" = "The AI API key was saved, but the previous site credential could not be removed.";
+"无法确认旧备份计划的归属。自动备份已关闭，请在当前工作区重新选择保存位置并开启。" = "The old backup schedule could not be matched to this workspace. Automatic backups are off. Choose a destination and enable them for this workspace.";
+"%d 个本地文件不可用，原备份已保留。请恢复文件后重试。" = "%d local files are unavailable. Existing backups were kept. Restore the files and try again.";
+"此对话含私密文章或已失效的引用，请使用本机模型，或新建对话后使用远端服务。" = "This conversation contains private articles or references that can no longer be verified. Use a local model or start a new conversation to use a remote service.";
+"已保存在软件，尚未写入项目" = "Saved in the app, not yet written to the project";
+"本地缺少核对所需的提交对象。请在仓库中执行 git fetch origin，再核对推送结果。恢复记录已保留。" = "The commits needed for verification are missing locally. Run git fetch origin in the repository, then check the push again. The recovery receipt has been kept.";
+"已核实此提交在远端分支历史中。分支已有更新，网站部署与页面版本仍需单独验证。" = "This commit is in the remote branch history. The branch has advanced. Deployment and the live page still need separate verification.";
+"原图超过 32 MB 的导入上限。" = "The original image exceeds the 32 MB import limit.";
+"无法读取原图，请检查文件和访问权限。" = "Could not read the original image. Check the file and access permissions.";
+"请复核待发布图片的隐私" = "Review Image Privacy Before Publishing";
+"%d 个图片路径含可能泄露位置、设备或作者的元数据，%d 个路径有版本无法完整检查。请复核图片及待推送历史，发布不会自动清理。示例：%@" = "Metadata could reveal a location, device, or author at %d image paths. Versions at %d paths could not be fully checked. Review the images and outgoing commits. Publishing keeps metadata intact. Examples: %@";
+"版本历史中有较晚的时间记录，未能保留新版本。请检查系统时间。" = "The version history contains future timestamps. Check the system clock before saving another version.";
+"未能安全恢复草稿状态，请核对文章和仓库。%@" = "The draft state could not be restored safely. Review the article and repository. %@";
+"版本保存失败。历史记录未变，请检查保存状态后重试。" = "The version could not be saved. History is unchanged. Check the save status and try again.";
+"未能保存恢复版本，旧地址仍待处理。请检查版本历史和保存状态。" = "The recovery version could not be saved. The old address is still pending. Check version history and save status.";

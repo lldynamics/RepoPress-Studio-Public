@@ -5,13 +5,13 @@ let languagePreference = '';
 try { languagePreference = localStorage.getItem('repopress.language') || ''; } catch {}
 const preferredLanguage = languagePreference || navigator.language || 'zh-Hans';
 document.documentElement.lang = /^zh\b/i.test(preferredLanguage) ? 'zh-Hans' : 'en';
-const workbenchHost = document.documentElement.dataset.workbenchHost || 'mac';
-const workbenchIsLinux = workbenchHost === 'linux';
+const workbenchIsLinux = document.documentElement.dataset.workbenchHost === 'linux';
 const workbenchIsNAS = workbenchIsLinux && document.documentElement.dataset.workbenchEdition === 'nas';
 const workbenchSourceOnly = document.documentElement.dataset.workbenchMode === 'source-only' ||
   (workbenchIsLinux && !document.documentElement.dataset.workbenchMode);
 
 function ui(key) {
+  if (workbenchIsLinux && document.documentElement.dataset.workbenchEdition === 'desktop') key = window.RepoPressPairing.desktopPrompt(key);
   const english = document.documentElement.lang === 'en';
   const label = english && Object.hasOwn(window.RepoPressEnglish || {}, key) ? window.RepoPressEnglish[key] : key;
   if (!workbenchIsLinux) return label;
@@ -74,6 +74,7 @@ window.RepoPressAreas = (() => {
     mounts.set(name, mount);
   }
 
+  const capturePairing = () => window.RepoPressPairingFence?.capture() ?? (() => true);
   function connect({ api, notice, canNavigate, onWriting, onLeaveWriting, onSessionStatus, readState, saveState, openWriting, hasEdits, recoveryScope }) {
     const workspace = document.getElementById('workspace');
     const panel = document.getElementById('area-panel');
@@ -204,8 +205,13 @@ window.RepoPressAreas = (() => {
       }
     }
 
-    function reset() {
-      recoverEdits();
+    function reset(explicit = false) {
+      if (explicit) {
+        clearRecovery();
+        recovery.querySelector('textarea').value = '';
+        recovery.hidden = true;
+        recovery.open = false;
+      } else recoverEdits();
       resetMount();
       generation++;
       refreshEpoch++;
@@ -224,7 +230,8 @@ window.RepoPressAreas = (() => {
         if (name === 'writing') onWriting?.(false);
         return;
       }
-      if (!await leaveAllowed()) return;
+      const paired = capturePairing();
+      if (!await leaveAllowed() || !paired()) return;
       if (active === 'writing') onLeaveWriting();
       recordPosition();
       resetMount();
@@ -256,7 +263,7 @@ window.RepoPressAreas = (() => {
       root.className = 'area-content';
       panel.append(back, root);
       const scope = recoveryScope?.();
-      const isCurrent = () => current === generation && (!scope || scope === recoveryScope?.());
+      const isCurrent = () => paired() && current === generation && (!scope || scope === recoveryScope?.());
       const checkpointKey = key => scope && isCurrent() ? checkpointPrefix + JSON.stringify([scope, name, key]) : null;
       const context = {
         root, isCurrent, openWriting, hasEdits, documentID, section,
@@ -341,6 +348,7 @@ window.RepoPressAreas = (() => {
       recovery.hidden = true;
     });
     function checkpointReader() {
+      if (window.RepoPressPairingFence?.active() === false) return;
       saveState('workspace', 'reader', active === 'reading' || active === 'library' ? active : null);
       recordPosition();
     }
@@ -490,7 +498,9 @@ window.RepoPressAreas = (() => {
     }
   }
 
-  function createOfflineReaderStore({ storage = (typeof localStorage !== 'undefined' ? localStorage : null), indexedDBImpl = (typeof indexedDB !== 'undefined' ? indexedDB : null) } = {}) {
+  function createOfflineReaderStore({ storage, indexedDBImpl } = {}) {
+    if (storage === undefined) try { storage = globalThis.localStorage; } catch {}
+    if (indexedDBImpl === undefined) try { indexedDBImpl = globalThis.indexedDB; } catch {}
     const DB_NAME = 'repopress-offline-reader-v1';
     const STORE_NAME = 'docs';
     const QUEUE_KEY = 'repopress.offline.readingActions';
@@ -511,7 +521,7 @@ window.RepoPressAreas = (() => {
             }
           };
           req.onsuccess = () => resolve(req.result);
-          req.onerror = () => resolve(null);
+          req.onblocked = req.onerror = () => resolve(null);
         } catch {
           resolve(null);
         }
@@ -549,75 +559,58 @@ window.RepoPressAreas = (() => {
       };
     }
 
-    async function readAllRaw() {
+    async function read(key) {
+      const current = capturePairing(), empty = key ? null : [];
+      if (!current()) return empty;
+      const fallback = () => key ? memoryDocs.get(key) || null : [...memoryDocs.values()];
       const db = await openDB();
-      if (!db) return [...memoryDocs.values()];
-      return new Promise(resolve => {
+      if (!current()) return empty;
+      if (!db) return fallback();
+      const result = await new Promise(resolve => {
         try {
-          const tx = db.transaction(STORE_NAME, 'readonly');
-          const req = tx.objectStore(STORE_NAME).getAll();
-          req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
-          req.onerror = () => resolve([...memoryDocs.values()]);
-        } catch {
-          resolve([...memoryDocs.values()]);
-        }
+          const store = db.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME);
+          const req = key ? store.get(key) : store.getAll();
+          req.onsuccess = () => resolve(req.result ?? fallback());
+          req.onerror = () => resolve(fallback());
+        } catch { resolve(fallback()); }
+      });
+      return current() ? result : empty;
+    }
+
+    function mutate(db, apply, strict = false) {
+      return new Promise((resolve, reject) => {
+        try {
+          const tx = db.transaction(STORE_NAME, 'readwrite');
+          tx.oncomplete = () => resolve();
+          tx.onabort = tx.onerror = strict ? reject : resolve;
+          apply(tx.objectStore(STORE_NAME));
+        } catch (error) { if (strict) reject(error); else resolve(); }
       });
     }
 
     async function put(area, doc) {
-      const entry = sanitizeDoc(area, doc);
-      if (!entry) return null;
+      const current = capturePairing(), entry = sanitizeDoc(area, doc);
+      if (!entry || !current()) return null;
       memoryDocs.set(entry.key, entry);
       const db = await openDB();
-      if (db) {
-        await new Promise(resolve => {
-          try {
-            const tx = db.transaction(STORE_NAME, 'readwrite');
-            tx.objectStore(STORE_NAME).put(entry);
-            tx.oncomplete = () => resolve();
-            tx.onerror = () => resolve();
-          } catch { resolve(); }
-        });
-      }
-      const all = await readAllRaw();
+      if (!current()) return null;
+      if (db) await mutate(db, store => store.put(entry));
+      if (!current()) return null;
+      const all = await read();
+      if (!current()) return null;
       if (all.length > MAX_DOCS) {
         all.sort((a, b) => (a.cachedAt || 0) - (b.cachedAt || 0));
         const evict = all.slice(0, all.length - MAX_DOCS);
         for (const item of evict) memoryDocs.delete(item.key);
-        if (db) {
-          await new Promise(resolve => {
-            try {
-              const tx = db.transaction(STORE_NAME, 'readwrite');
-              const store = tx.objectStore(STORE_NAME);
-              for (const item of evict) store.delete(item.key);
-              tx.oncomplete = () => resolve();
-              tx.onerror = () => resolve();
-            } catch { resolve(); }
-          });
-        }
+        if (db) await mutate(db, store => { for (const item of evict) store.delete(item.key); });
       }
-      return entry;
+      return current() ? entry : null;
     }
 
-    async function get(area, id) {
-      const key = area + ':' + id;
-      const db = await openDB();
-      if (!db) return memoryDocs.get(key) || null;
-      return new Promise(resolve => {
-        try {
-          const tx = db.transaction(STORE_NAME, 'readonly');
-          const req = tx.objectStore(STORE_NAME).get(key);
-          req.onsuccess = () => resolve(req.result || memoryDocs.get(key) || null);
-          req.onerror = () => resolve(memoryDocs.get(key) || null);
-        } catch {
-          resolve(memoryDocs.get(key) || null);
-        }
-      });
-    }
-
+    const get = (area, id) => read(area + ':' + id);
     async function list(area, { query = '' } = {}) {
       const q = String(query || '').trim().toLowerCase();
-      const all = await readAllRaw();
+      const all = await read();
       return all
         .filter(item => item && item.area === area && (!q ||
           (item.title || '').toLowerCase().includes(q) ||
@@ -631,29 +624,21 @@ window.RepoPressAreas = (() => {
       return items.length;
     }
 
-    async function clearArea(area) {
-      for (const [k, v] of memoryDocs) {
-        if (!area || v.area === area) memoryDocs.delete(k);
-      }
+    async function clearArea(area, strict = false) {
+      const current = capturePairing();
+      for (const [k, v] of memoryDocs) if (!area || v.area === area) memoryDocs.delete(k);
       const db = await openDB();
-      if (db) {
-        const all = await readAllRaw();
-        await new Promise(resolve => {
-          try {
-            const tx = db.transaction(STORE_NAME, 'readwrite');
-            const store = tx.objectStore(STORE_NAME);
-            if (!area) store.clear();
-            else {
-              for (const item of all) if (item.area === area) store.delete(item.key);
-            }
-            tx.oncomplete = () => resolve();
-            tx.onerror = () => resolve();
-          } catch { resolve(); }
-        });
-      }
+      if (strict && indexedDBImpl && !db) throw new Error("Reader storage unavailable");
+      if (!db) return;
+      const all = area ? await read() : [];
+      if (!strict && !current()) return;
+      await mutate(db, store => {
+        if (!area) store.clear();
+        else for (const item of all) if (item.area === area) store.delete(item.key);
+      }, strict);
     }
-
     function readQueue() {
+      if (window.RepoPressPairingFence?.active() === false) return [];
       try {
         const raw = storage?.getItem(QUEUE_KEY);
         const parsed = raw ? JSON.parse(raw) : [];
@@ -670,6 +655,8 @@ window.RepoPressAreas = (() => {
     }
 
     async function queueReadingState(id, patch) {
+      const current = capturePairing();
+      if (!current()) return null;
       const listNow = readQueue().filter(x => x && x.id !== id);
       const prev = readQueue().find(x => x && x.id === id) || {};
       const merged = {
@@ -681,7 +668,7 @@ window.RepoPressAreas = (() => {
       listNow.push(merged);
       writeQueue(listNow);
       const cached = await get('reading', id);
-      if (cached) {
+      if (cached && current()) {
         if (typeof merged.read === 'boolean') cached.read = merged.read;
         if (typeof merged.starred === 'boolean') cached.starred = merged.starred;
         await put('reading', cached);
@@ -692,10 +679,12 @@ window.RepoPressAreas = (() => {
     let flushing;
     async function flushReadingStates(applyFn) {
       if (flushing) return flushing;
+      const current = capturePairing();
       flushing = (async () => {
         const pending = readQueue();
         let flushed = 0;
         for (const item of pending) {
+          if (!current()) break;
           if (!readQueue().some(x => x.id === item.id && x.queuedAt === item.queuedAt)) continue;
           try {
             await applyFn({
@@ -703,6 +692,7 @@ window.RepoPressAreas = (() => {
               ...(typeof item.read === 'boolean' ? { read: item.read } : {}),
               ...(typeof item.starred === 'boolean' ? { starred: item.starred } : {})
             });
+            if (!current()) break;
             writeQueue(readQueue().filter(x => x.id !== item.id || JSON.stringify(x) !== JSON.stringify(item)));
             flushed++;
           } catch { /* Keep rejected changes available for retry. */ }
@@ -713,16 +703,19 @@ window.RepoPressAreas = (() => {
     }
 
     async function clearAll() {
-      await clearArea('');
       writeQueue([]);
+      await clearArea('', true);
     }
 
-    return { put, get, list, count, clearArea, clearAll, queueReadingState, pendingReadingStates: readQueue, flushReadingStates };
+    return { put, get, list, count, clearArea, clearAll, forget: () => memoryDocs.clear(), queueReadingState, pendingReadingStates: readQueue, flushReadingStates };
   }
 
   const offlineReader = createOfflineReaderStore();
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener('workbench-disconnect', () => { void offlineReader.clearAll(); });
+    window.addEventListener('workbench-disconnect', event => {
+      if (event?.detail?.explicit) offlineReader.forget();
+      else void offlineReader.clearArea('');
+    });
   }
 
   return {

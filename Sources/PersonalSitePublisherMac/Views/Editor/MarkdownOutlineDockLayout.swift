@@ -39,6 +39,7 @@ struct MarkdownOutlineDockLayout<Editor: View, Outline: View>: View {
   let editor: Editor
   let outline: (CGFloat) -> Outline
   @Binding var isCompactExpanded: Bool
+  @GestureState private var outlineTranslation: CGFloat = 0
 
   init(
     isPresented: Bool,
@@ -62,8 +63,14 @@ struct MarkdownOutlineDockLayout<Editor: View, Outline: View>: View {
     GeometryReader { geometry in
       let isDocked = MarkdownOutlinePresentationPolicy.usesDockedLayout(
         isPresented: isPresented, availableWidth: geometry.size.width)
-      let width = MarkdownOutlinePresentationPolicy.dockedWidth(
-        availableWidth: geometry.size.width, preferredWidth: CGFloat(preferredWidth))
+      let availableWidth = geometry.size.width
+      let resize = WorkbenchPaneResize(
+        preferred: CGFloat(preferredWidth), trailing: side == .right
+      ) {
+        MarkdownOutlinePresentationPolicy.dockedWidth(
+          availableWidth: availableWidth, preferredWidth: $0)
+      }
+      let width = resize.width(translation: outlineTranslation)
 
       VStack(spacing: 0) {
         if isPresented && !isDocked {
@@ -80,7 +87,7 @@ struct MarkdownOutlineDockLayout<Editor: View, Outline: View>: View {
         HStack(spacing: 0) {
           if isDocked && side == .left {
             dockedOutline(width: width)
-            resizeHandle(width: width, availableWidth: geometry.size.width)
+            resizeHandle(resize, width: width)
           }
 
           editor
@@ -89,7 +96,7 @@ struct MarkdownOutlineDockLayout<Editor: View, Outline: View>: View {
             .accessibilityIdentifier("markdown-outline-editor-area")
 
           if isDocked && side == .right {
-            resizeHandle(width: width, availableWidth: geometry.size.width)
+            resizeHandle(resize, width: width)
             dockedOutline(width: width)
           }
         }
@@ -136,77 +143,14 @@ struct MarkdownOutlineDockLayout<Editor: View, Outline: View>: View {
       .accessibilityIdentifier("markdown-outline-dock")
   }
 
-  private func resizeHandle(width: CGFloat, availableWidth: CGFloat) -> some View {
-    MarkdownOutlineResizeHandle(
-      width: width, side: side, availableWidth: availableWidth,
-      onResize: { preferredWidth = Double($0) }
-    )
-  }
-}
-
-struct MarkdownOutlineResizeHandle: View {
-  let width: CGFloat
-  let side: MarkdownOutlineDockSide
-  let availableWidth: CGFloat
-  let onResize: (CGFloat) -> Void
-  @GestureState private var startingWidth: CGFloat? = nil
-
-  var body: some View {
-    Rectangle()
-      .fill(Color.primary.opacity(0.04))
-      .overlay {
-        Capsule()
-          .fill(Color.primary.opacity(0.28))
-          .frame(width: 2, height: 28)
-      }
-      .frame(width: MarkdownOutlinePresentationPolicy.resizeHandleWidth)
-      .contentShape(Rectangle())
-      .gesture(
-        DragGesture(minimumDistance: 0)
-          .updating($startingWidth) { _, startingWidth, _ in
-            if startingWidth == nil { startingWidth = width }
-          }
-          .onChanged { value in
-            resize(from: startingWidth ?? width, translation: value.translation.width)
-          }
-      )
-      .focusable()
-      .onMoveCommand { direction in
-        switch direction {
-        case .left: resize(from: width, translation: -16)
-        case .right: resize(from: width, translation: 16)
-        default: break
-        }
-      }
-      .help(String(localized: "拖动调整大纲宽度"))
-      .accessibilityElement()
-      .accessibilityLabel("调整大纲宽度")
-      .accessibilityValue(Text(width, format: .number.precision(.fractionLength(0))))
-      .accessibilityHint("使用左右方向键调整宽度")
-      .accessibilityAdjustableAction { direction in
-        switch direction {
-        case .increment: setWidth(width + 16)
-        case .decrement: setWidth(width - 16)
-        @unknown default: break
-        }
-      }
-      .accessibilityIdentifier("markdown-outline-resize-handle")
-  }
-
-  private func resize(from startingWidth: CGFloat, translation: CGFloat) {
-    onResize(
-      MarkdownOutlinePresentationPolicy.resizedWidth(
-        startingWidth: startingWidth, translation: translation,
-        side: side, availableWidth: availableWidth
-      )
-    )
-  }
-
-  private func setWidth(_ proposed: CGFloat) {
-    onResize(
-      MarkdownOutlinePresentationPolicy.dockedWidth(
-        availableWidth: availableWidth, preferredWidth: proposed
-      )
-    )
+  private func resizeHandle(_ resize: WorkbenchPaneResize, width: CGFloat) -> some View {
+    WorkbenchPaneDivider(
+      resize: resize, translation: $outlineTranslation, step: 16,
+      handleWidth: MarkdownOutlinePresentationPolicy.resizeHandleWidth
+    ) { preferredWidth = Double($0) }
+    .help(String(localized: "拖动调整大纲宽度"))
+    .accessibilityLabel("调整大纲宽度")
+    .accessibilityValue(Text(width, format: .number.precision(.fractionLength(0))))
+    .accessibilityIdentifier("markdown-outline-resize-handle")
   }
 }

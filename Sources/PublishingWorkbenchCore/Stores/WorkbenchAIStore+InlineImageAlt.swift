@@ -87,6 +87,7 @@ extension WorkbenchAIStore {
       let result = try await client.complete(request: request, config: config, apiKey: token)
       recordNonChatUsage(
         modelID: result.rawModel?.nilIfEmpty ?? config.normalizedModel,
+        config: config,
         operationKind: .other,
         tokenUsage: result.tokenUsage,
         fallbackPromptText: "alt-text",

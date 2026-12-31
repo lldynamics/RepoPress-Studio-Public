@@ -44,18 +44,56 @@ function pendingRows(db, key, limit) {
     ORDER BY i.updated_at DESC LIMIT ?`).all(key, limit);
 }
 
-function scoreVectors(db, key, queryVector, minScore = 0.25) {
+// Check eligibility in SQLite on every query. Retain a bounded set of
+// decoded rows from the latest scan, including the exact stored representation.
+const decodedByDatabase = new WeakMap();
+function scoreVectors(db, key, queryVector) {
   const matches = [];
-  for (const row of db.prepare(`SELECT e.id,e.vector FROM library_embeddings e JOIN library_items i ON i.id=e.id
+  const previous = decodedByDatabase.get(db);
+  const current = new Map();
+  let remaining = 8 * 1024 * 1024;
+  for (const row of db.prepare(`SELECT e.id,e.version,e.vector FROM library_embeddings e JOIN library_items i ON i.id=e.id
     WHERE e.model=? AND i.version=e.version AND i.deleted_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM library_archived_notes a WHERE a.item_id = i.id)`).iterate(key)) {
-    const v = JSON.parse(row.vector);
-    if (v.length !== queryVector.length) continue;
-    const score = v.reduce((sum, x, i) => sum + x * queryVector[i], 0);
-    if (score >= minScore) matches.push({ id: row.id, score });
+    const cached = previous?.key === key ? previous.rows.get(row.id) : null;
+    const vector = cached && cached.version === row.version && cached.raw === row.vector
+      ? cached.vector : JSON.parse(row.vector);
+    if (vector.length !== queryVector.length) continue;
+    const cost = (row.vector.length + row.id.length + row.version.length) * 2 + vector.length * 8 + 256;
+    if (cost <= remaining && current.size < 4096) {
+      current.set(row.id, {version:row.version, raw:row.vector, vector});
+      remaining -= cost;
+    }
+    let score = 0;
+    for (let i = 0; i < vector.length; i++) score += vector[i] * queryVector[i];
+    if (score >= 0.25) matches.push({ id: row.id, score });
   }
+  decodedByDatabase.set(db, {key, rows:current});
   matches.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
   return matches;
+}
+
+function embeddingText(item) {
+  return [item.title, item.tags_json, item.body].join('\n');
+}
+
+function storeVectors(db, key, batch, vectors) {
+  if (!batch.length) return;
+  const write = db.prepare('INSERT OR REPLACE INTO library_embeddings(id,version,model,vector) SELECT id,version,?,? FROM library_items WHERE id=? AND version=? AND deleted_at IS NULL');
+  batch.forEach((row, i) => write.run(key, JSON.stringify(vectors[i]), row.id, row.version));
+}
+
+async function searchVectors(store, q) {
+  const { embeddingURL, embeddingModel } = store.tools;
+  const db = store.ensureDB();
+  const key = modelKey(embeddingURL, embeddingModel);
+  const pending = pendingRows(db, key, 13);
+  const batch = pending.slice(0, 12);
+  const [query, ...vectors] = await embeddings(embeddingURL, embeddingModel, [
+    q.slice(0, 512), ...batch.map(embeddingText)
+  ]);
+  storeVectors(db, key, batch, vectors);
+  return {matches:scoreVectors(db, key, query), indexing:pending.length > batch.length};
 }
 
 export async function backfillEmbeddings(store, { batchSize = 24, maxBatches = 1 } = {}) {
@@ -65,7 +103,6 @@ export async function backfillEmbeddings(store, { batchSize = 24, maxBatches = 1
   }
   const db = store.ensureDB();
   const key = modelKey(embeddingURL, embeddingModel);
-  const write = db.prepare('INSERT OR REPLACE INTO library_embeddings(id,version,model,vector) SELECT id,version,?,? FROM library_items WHERE id=? AND version=? AND deleted_at IS NULL');
   let indexed = 0;
   let remaining = 0;
   const capBatch = Math.max(1, Math.min(Number(batchSize) || 24, 48));
@@ -75,8 +112,8 @@ export async function backfillEmbeddings(store, { batchSize = 24, maxBatches = 1
     const batch = rows.slice(0, capBatch);
     remaining = Math.max(0, rows.length - batch.length);
     if (!batch.length) break;
-    const vectors = await embeddings(embeddingURL, embeddingModel, batch.map(i => [i.title, i.tags_json, i.body].join('\n')));
-    batch.forEach((row, i) => write.run(key, JSON.stringify(vectors[i]), row.id, row.version));
+    const vectors = await embeddings(embeddingURL, embeddingModel, batch.map(embeddingText));
+    storeVectors(db, key, batch, vectors);
     indexed += batch.length;
     if (!remaining) break;
   }
@@ -97,25 +134,16 @@ export async function semanticPage(store, payload) {
   }
   // Hybrid Reciprocal Rank Fusion (0.62 FTS5 + 0.38 semantic) in 'related' mode when local embeddings are configured.
   if (payload.mode === 'related' && enabled) {
-    const db = store.ensureDB();
-    const key = modelKey(embeddingURL, embeddingModel);
     const ftsIDs = store.rankedFullTextIDs(q, -1);
     try {
-      const pending = pendingRows(db, key, 13);
-      const batch = pending.slice(0, 12);
-      const [queryVec, ...vectors] = await embeddings(embeddingURL, embeddingModel, [
-        q.slice(0, 512), ...batch.map(i => [i.title, i.tags_json, i.body].join('\n'))
-      ]);
-      const write = db.prepare('INSERT OR REPLACE INTO library_embeddings(id,version,model,vector) SELECT id,version,?,? FROM library_items WHERE id=? AND version=? AND deleted_at IS NULL');
-      batch.forEach((row, i) => write.run(key, JSON.stringify(vectors[i]), row.id, row.version));
-      const semanticHits = scoreVectors(db, key, queryVec, 0.25);
+      const {matches:semanticHits, indexing} = await searchVectors(store, q);
       const rrf = new Map();
       const k = 60;
       ftsIDs.forEach((id, rank) => rrf.set(id, (rrf.get(id) || 0) + 0.62 / (k + rank + 1)));
       semanticHits.forEach((hit, rank) => rrf.set(hit.id, (rrf.get(hit.id) || 0) + 0.38 / (k + rank + 1)));
       const fused = [...rrf.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([id]) => id);
       if (fused.length) {
-        return { ...store.list(payload, fused), semanticAvailable: true, hybrid: true, indexing: pending.length > batch.length };
+        return { ...store.list(payload, fused), semanticAvailable: true, hybrid: true, indexing };
       }
     } catch {
       // Gracefully fall back to FTS5-only when local embedding service is temporarily offline.
@@ -126,14 +154,6 @@ export async function semanticPage(store, payload) {
     return { ...store.list(payload), semanticAvailable: enabled };
   }
   if (!enabled) throw new WorkbenchError(422, 'Configure a local embedding model first.');
-  const db = store.ensureDB();
-  const key = modelKey(embeddingURL, embeddingModel);
-  const pending = pendingRows(db, key, 13);
-  const batch = pending.slice(0, 12);
-  const [query, ...vectors] = await embeddings(embeddingURL, embeddingModel, [
-    q.slice(0, 512), ...batch.map(i => [i.title, i.tags_json, i.body].join('\n'))]);
-  const write = db.prepare('INSERT OR REPLACE INTO library_embeddings(id,version,model,vector) SELECT id,version,?,? FROM library_items WHERE id=? AND version=? AND deleted_at IS NULL');
-  batch.forEach((row, i) => write.run(key, JSON.stringify(vectors[i]), row.id, row.version));
-  const matches = scoreVectors(db, key, query, 0.25);
-  return { ...store.list(payload, matches.map(r => r.id)), semanticAvailable: true, indexing: pending.length > batch.length };
+  const {matches, indexing} = await searchVectors(store, q);
+  return { ...store.list(payload, matches.map(r => r.id)), semanticAvailable: true, indexing };
 }

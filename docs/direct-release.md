@@ -2,9 +2,12 @@
 
 > 文档类型：当前操作指南。来源与冲突处理见[文档来源与维护规则](README.md)。
 
-本文记录 RepoPress Studio 的 Developer ID 签名、公证和 Sparkle 更新产物流程。权威执行语义来自 [`script/package_direct_release.sh`](../script/package_direct_release.sh)；默认签名权限来自 [`Packaging/DirectDistribution.entitlements`](../Packaging/DirectDistribution.entitlements)，启用 iCloud 时使用 [`Packaging/CloudDirectDistribution.entitlements`](../Packaging/CloudDirectDistribution.entitlements)，版本来自 [`Packaging/BuildVersion.xcconfig`](../Packaging/BuildVersion.xcconfig)。正式参数以打包脚本的 `--help` 和环境变量读取项为准。
+本文记录 RepoPress Studio 的 Developer ID 签名、公证和 Sparkle 更新产物流程。权威执行语义来自 [`script/package_direct_release.sh`](../script/package_direct_release.sh)；默认签名权限来自 [`Packaging/DirectDistribution.entitlements`](../Packaging/DirectDistribution.entitlements)，启用 iCloud 时使用 [`Packaging/CloudDirectDistribution.entitlements`](../Packaging/CloudDirectDistribution.entitlements)，版本来自 [`Packaging/BuildVersion.xcconfig`](../Packaging/BuildVersion.xcconfig)。主应用及两个扩展的签名权限必须与所选权限文件的键、类型和值完全一致。云签名同时校验环境和描述文件授权。正式参数以打包脚本的 `--help` 和环境变量读取项为准。
 
 本地验签依赖 Xcode 所选工具链中的 Swift 与 CryptoKit。脚本以内存映射读取归档，并使用 Sparkle 公钥验证 Ed25519 签名。构建和直发共用 `release_artifact_manifest.py` 的应用摘要与 BlockPreview 资源检查，缺失资源、校验值不符或缺少要求的许可文件均阻断相应步骤。
+
+直发检查会逐项比对 [第三方许可清单](../Packaging/ThirdPartyNotices/NOTICE-MANIFEST.txt) 和 [SwiftPM 锁文件](../Package.resolved)。
+SwiftTreeSitter 只允许完整的提交标识，分支、缩写和额外的版本字段都会被拒绝。其余按版本固定的依赖仍需同时提供版本和提交标识。
 
 脚本和门禁可以证明本地产物满足既定约束，但不能证明官网已经部署、下载链接在线或某个版本正在对外发布。
 
@@ -37,12 +40,15 @@ Git 历史。准备更新已有公开仓时，传入它的独立 checkout，先�
 本地跟踪命名空间。它不修改远端、当前分支或本地标签。无法拉取完整历史或发现私有路径
 时返回非零，导出器不会创建快照。只清理当前主分支的文件不足以通过此检查。
 
+工作台内置的封面、技术插图和空状态插画按文件名与 SHA-256 逐张登记在公开边界检查器中。
+导出时校验完整路径和文件内容。新增、缺失或替换图片均须重新核对。界面截图、录屏和验收材料不属于内置素材。
+
 不传公开 checkout 的导出用于离线审阅，不提供远端历史证明。历史问题须单独处理后
 重新检查；快照生成、远端推送与 GitHub CI 的结果仍分别验收。
 
 ## 一次性凭据配置
 
-公开稳定渠道由打包脚本固定 Sparkle 公钥。先在发行机钥匙串中找到或恢复与当前公钥匹配的私钥；打包与 appcast 脚本默认读取钥匙串账户 `ed25519`（可通过 `REPOPRESS_SPARKLE_KEY_ACCOUNT` 覆盖），`generate_keys --account "RepoPress" -p` 可查询对应账户公钥。正式打包会核对密钥是否匹配。下面的生成密钥命令仅用于建立全新渠道。Apple 公证凭据可在发行机上单独配置：
+公开稳定渠道由打包脚本固定 Sparkle 公钥。先在发行机钥匙串中找到或恢复与当前公钥匹配的私钥；普通打包与单独生成 appcast 时默认读取钥匙串账户 `ed25519`，打包时加 `--github-releases` 则默认读取 `RepoPress`（均可通过 `REPOPRESS_SPARKLE_KEY_ACCOUNT` 覆盖），`generate_keys --account "RepoPress" -p` 可查询对应账户公钥。正式打包会核对密钥是否匹配。下面的生成密钥命令仅用于建立全新渠道。Apple 公证凭据可在发行机上单独配置：
 
 ```bash
 .build/artifacts/sparkle/Sparkle/bin/generate_keys --account "RepoPress"
@@ -60,7 +66,7 @@ xcrun notarytool store-credentials "RepoPress-Notary"
 ```bash
 export DIRECT_DISTRIBUTION_APPLICATION_IDENTITY="Developer ID Application: ..."
 export DIRECT_DISTRIBUTION_NOTARY_PROFILE="RepoPress-Notary"
-export REPOPRESS_SPARKLE_KEY_ACCOUNT="RepoPress" # 若钥匙串使用默认账户 ed25519 则可省略
+export REPOPRESS_SPARKLE_KEY_ACCOUNT="RepoPress" # 使用 --github-releases 的默认账户时可省略
 ./script/package_direct_release.sh --github-releases --dry-run
 ./script/package_direct_release.sh --github-releases --release
 ```

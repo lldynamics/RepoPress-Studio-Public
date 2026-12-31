@@ -90,13 +90,26 @@ extension Font {
   static var workbenchCardTitle: Font { workbenchBody.weight(.semibold) }
   static var workbenchMetricValue: Font { workbenchTitle3.weight(.semibold) }
 
+  // Cover lettering uses the same scale as the editor. The canvas keeps its
+  // pixel dimensions, so the inset panel starts with a smaller title.
+  static var workbenchCoverSite: Font { workbenchLevel(baseSize: 30, weight: .medium) }
+  static func workbenchCoverTitle(for theme: StudioCoverTheme) -> Font {
+    switch theme {
+    case .lake: workbenchLevel(baseSize: 68, weight: .bold, design: .serif)
+    case .journal: workbenchLevel(baseSize: 60, weight: .bold, design: .serif)
+    case .paper: workbenchLevel(baseSize: 66, weight: .bold)
+    case .camp: workbenchLevel(baseSize: 66, weight: .bold, design: .rounded)
+    }
+  }
+
   private static func workbenchLevel(
-    _ textStyle: Font,
+    _ textStyle: Font? = nil,
     baseSize: CGFloat,
-    weight: Font.Weight = .regular
+    weight: Font.Weight = .regular,
+    design: Font.Design = .default
   ) -> Font {
     let scale = WorkbenchTextScale.current
-    guard scale != WorkbenchTextScale.standard else { return textStyle }
-    return .system(size: (baseSize * scale).rounded(), weight: weight)
+    if let textStyle, scale == WorkbenchTextScale.standard { return textStyle }
+    return .system(size: (baseSize * scale).rounded(), weight: weight, design: design)
   }
 }

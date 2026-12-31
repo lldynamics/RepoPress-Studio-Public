@@ -2,8 +2,7 @@ import SwiftUI
 
 /// Application-wide editor preferences.
 ///
-/// The single complete editor appearance surface. The Aa toolbar button opens
-/// this page, while writing modes remain in the editor's focus menu.
+/// The toolbar popover shares these preferences and links here for the full set.
 struct EditorSettingsView: View {
   var openSiteFrontMatter: (() -> Void)? = nil
   @AppStorage(MarkdownEditorComfortPreferences.liveBlockPreviewsEnabledKey)

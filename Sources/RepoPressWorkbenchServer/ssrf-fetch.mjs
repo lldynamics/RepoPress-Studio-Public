@@ -354,6 +354,9 @@ export async function safeRemoteFetch(rawURL, {
       } catch {
         throw new WorkbenchError(502, 'Invalid redirect target.');
       }
+      if (target.url.protocol === 'https:' && next.protocol !== 'https:') {
+        throw new WorkbenchError(502, 'An HTTPS redirect must remain HTTPS.');
+      }
       if (next.origin !== initialOrigin && currentHeaders) {
         for (const key of Object.keys(currentHeaders)) {
           if (sensitiveRedirectHeaders.has(key.toLowerCase())) {

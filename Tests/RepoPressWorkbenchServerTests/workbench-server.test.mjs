@@ -24,6 +24,10 @@ import { parseMarkdownDocument, serializeMarkdownDocument } from '../../Sources/
 import { eventWriter } from '../../Sources/RepoPressWorkbenchServer/http-transport.mjs';
 import { GitService } from '../../Sources/RepoPressWorkbenchServer/git-service.mjs';
 import { LibraryStore } from '../../Sources/RepoPressWorkbenchServer/library-store.mjs';
+import './desktop-session.test.mjs';
+import './library-note-creation.test.mjs';
+import './article-integrity.test.mjs';
+import './scoped-search.test.mjs';
 import { fileID, MarkdownStore } from '../../Sources/RepoPressWorkbenchServer/markdown-store.mjs';
 import { renderMarkdownPreview, renderRichTextHTML, renderStandaloneHTML } from '../../Sources/RepoPressWorkbenchServer/markdown-preview.mjs';
 import { probeRasterDimensions, validateStaticSVG } from '../../Sources/RepoPressWorkbenchServer/media-store.mjs';
@@ -54,6 +58,78 @@ async function fixture(t) {
   await mkdir(content);
   return { root, content };
 }
+
+test('inventory scans read each file once and never open attachments or construct editor documents', async t => {
+  const {content} = await fixture(t);
+  const database = openWorkbenchDatabase(null);
+  t.after(() => database.close());
+  const store = new MarkdownStore(content, 'Fixture', {structured:true, database});
+  const local = store.create('Local needle', randomUUID(), {localDraft:true});
+  await writeFile(join(content, 'a.md'), '\uFEFF---\r\ntitle: First\r\nslug: needle\r\n---\r\n\r\n![alt](./large.png)\r\n');
+  await writeFile(join(content, 'b.md'), '+++\ntitle = "Second"\n+++\n\n[[First]] 中文 needle');
+  await writeFile(join(content, 'c.md'), '---\ntitle: "invalid\n---\n\nneedle');
+  const docs = store.paths().map(path => store.open(fileID(path)));
+  const read = store.read.bind(store);
+  let reads = 0, opened = 0;
+  store.read = (...args) => { reads++; return read(...args); };
+  store.document = store.localDraftDocument = () => { opened++; throw Error('unexpected editor read'); };
+  const {hits} = store.search('needle', {includeTitle:true});
+  assert.equal(reads,3);
+  assert.deepEqual(hits.map(h=>h.title), docs.map(d=>d.title));
+  assert.equal(hits.find(h=>h.id===fileID('a.md')).field,'slug');
+  assert.equal(hits.find(h=>h.id===fileID('b.md')).start,docs.find(d=>d.id===fileID('b.md')).body.indexOf('needle'));
+  reads = 0;
+  const localHits = store.search('needle',{includeLocal:true}).hits;
+  assert.equal(reads,3);
+  assert.equal(localHits.length,4);
+  assert.equal(localHits.at(-1).id,local.id);
+  assert.ok(localHits.every(hit => !('title' in hit)));
+  reads = 0;
+  const links = store.articleBacklinks(fileID('a.md'));
+  assert.deepEqual(links.incoming.map(row=>row.title),['Second']);
+  assert.equal(reads,3);
+  reads = 0;
+  const stats = store.writingStats();
+  assert.equal(stats.summary.totalArticles,3);
+  assert.equal(stats.summary.localDraftCount,1);
+  assert.equal(reads,3);
+  assert.equal(opened,0);
+});
+
+test('lightweight search still enforces the cumulative body budget even for unmatched articles', async t => {
+  const {content} = await fixture(t);
+  const store = new MarkdownStore(content, 'Fixture', {structured:true});
+  const bytes = Buffer.alloc(1024 * 1024, 'a');
+  store.paths = () => Array.from({length:17}, (_,i) => i + '.md');
+  store.read = id => ({relative:Buffer.from(id,'base64url').toString(), bytes});
+  assert.throws(() => store.search('missing phrase'), {status:413});
+});
+
+test('article search scopes categories, tags, exclusions and quoted body text to their fields', async t => {
+  const { content } = await fixture(t);
+  for (const [name, category, tags, body] of [
+    ['match', '读书', '速记', '📖 A+B phrase'],
+    ['excluded', '读书', '速记, 旧版', '📖 A+B phrase'],
+    ['other', '日常', '速记', '读书 A+B phrase'],
+    ['title', '读书', '速记', 'Only the title matches']
+  ]) {
+    await writeFile(join(content, name + '.md'),
+      '---\ntitle: A+B phrase\ncategories: [' + category + ']\ntags: [' + tags + ']\n---\n\n' + body);
+  }
+  const store = new MarkdownStore(content, 'Search', {structured:true});
+  const {hits} = store.search('category:读书 tag:速记 -tag:旧版 body:"a+b phrase"');
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].id, fileID('match.md'));
+  assert.equal(hits[0].field, 'body');
+  assert.equal(hits[0].match, 'A+B phrase');
+  assert.equal(hits[0].start, store.open(hits[0].id).body.indexOf('A+B phrase'));
+  assert.equal(store.search('-tag:旧版').hits.length, 3);
+  assert.equal(store.search('A+B phrase').hits.length, 4);
+  assert.equal(store.search('category:').hits.length, 0);
+  const raw = new MarkdownStore(content, 'Source');
+  assert.equal(raw.search('body:"Only the title"').hits.length, 1);
+  assert.equal(raw.search('tag:速记').hits.length, 0);
+});
 
 test('writing status compares the full Markdown file and invalidates cached Git blob hashes', async t => {
   const { content } = await fixture(t);
@@ -163,6 +239,17 @@ test('review filters reuse unchanged text but recheck changed files and independ
   assert.deepEqual(await check(),[fileID('one.md'),fileID('two.md')].sort());
 });
 
+function pairedApi(origin, token) {
+  return async (route, body = {}) => {
+    const r = await fetch(origin + '/api/' + route, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: origin, Authorization: `Bearer ${token}` },
+      body: JSON.stringify(body)
+    });
+    return { status: r.status, json: await r.json() };
+  };
+}
+
 async function listen(t, content, options = {}) {
   const app = createWorkbenchServer({ store: new MarkdownStore(content, 'Fixture site'), ...options });
   await once(app.listen(0), 'listening');
@@ -199,6 +286,55 @@ async function listen(t, content, options = {}) {
   }
   return { app, api, pair, origin };
 }
+
+test('isolated matching enforces a deadline, releases capacity and preserves rule order', async () => {
+  const { withRegexWorker } = await import('../../Sources/RepoPressWorkbenchServer/regex-work.mjs');
+  const { applyFeedRules } = await import('../../Sources/RepoPressWorkbenchServer/reading-extensions.mjs');
+  const job = { kind: 'feed', items: [], rules: [], feedTitle: '' };
+  await assert.rejects(withRegexWorker(run => run(job), 0), error => error.status === 408);
+  const result = await applyFeedRules([
+    { enabled: 1, field: 'title', operator: 'regex', pattern: '^news', action: 'addTag', action_value: 'topic' },
+    { enabled: 1, field: 'tag', operator: 'equals', pattern: 'topic', action: 'star' }
+  ], [{ title: 'News item', body: '', tags: [] }], 'feed', '');
+  assert.deepEqual(result, [{ read: 0, starred: 1, tags: ['topic'] }]);
+});
+
+test('local drafts retain legacy content on migration and private status on restart', async t => {
+  const { content } = await fixture(t);
+  const dir = await mkdtemp(join(tmpdir(), 'draft-privacy-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const open = () => openWorkbenchDatabase(dir);
+  const make = database => new MarkdownStore(content, 'Fixture', { structured: true, database });
+  let database = open();
+  try {
+    const legacy = make(database).create('Existing draft', randomUUID(), { localDraft: true });
+    database.db.exec('ALTER TABLE local_drafts DROP COLUMN is_private');
+    database.close();
+    database = open();
+    const store = make(database);
+    assert.equal(store.open(legacy.id).title, legacy.title);
+    assert.equal(store.open(legacy.id).isPrivate, false);
+    store.save({ id: legacy.id, version: legacy.version, body: 'Content', isPrivate: true });
+    database.close();
+    database = open();
+    assert.equal(make(database).open(legacy.id).isPrivate, true);
+  } finally { database.close(); }
+});
+
+test('local drafts retain privacy across save, translation and site transfer', async t => {
+  const { content } = await fixture(t);
+  const database = openWorkbenchDatabase(null);
+  t.after(() => database.close());
+  const store = new MarkdownStore(content, 'Fixture', { structured: true, database });
+  const draft = store.create('Private', randomUUID(), { localDraft: true });
+  const first = store.save({ id: draft.id, version: draft.version, isPrivate: true, body: 'Draft' });
+  const saved = store.save({ id: draft.id, version: first.version, body: 'Changed' });
+  assert.equal(store.open(saved.id).isPrivate, true);
+  assert.equal(store.createTranslation({ id: saved.id }).draft.isPrivate, true);
+  const site = store.transferToSite({ id: draft.id, version: saved.version, siteID: store.siteID, confirmed: true });
+  assert.equal(site.isPrivate, true);
+  assert.equal(store.createTranslation({ id: site.id }).draft.isPrivate, true);
+});
 
 test('a failed activity write rolls back the local draft so the same revision can be retried', async t => {
   const { content } = await fixture(t);
@@ -1168,9 +1304,18 @@ test('Darwin bulk inventory preserves file identity, traversal ties and per-entr
 }, async t => {
   const { content, root } = await fixture(t);
   const source = fileURLToPath(new URL('../../Sources/RepoPressWorkbenchServer/', import.meta.url));
-  const modulePath = join(root, 'markdown-store.mjs');
+  // Keep the installed relative layout so both the shared browser modules
+  // and the Node dependencies resolve, but build the native addon in isolation.
+  const server = join(root, 'RepoPressWorkbenchServer');
+  const app = join(root, 'PersonalSitePublisherMac');
+  await mkdir(server);
+  await mkdir(app);
+  await symlink(join(source, '..', 'PersonalSitePublisherMac', 'Resources'), join(app, 'Resources'));
+  const modulePath = join(server, 'markdown-store.mjs');
   fs.copyFileSync(join(source, 'markdown-store.mjs'), modulePath);
-  for (const name of ['front-matter.mjs', 'editor-helpers.mjs', 'article-history.mjs', 'errors.mjs']) await symlink(join(source, name), join(root, name));
+  for (const name of fs.readdirSync(source)) {
+    if (name.endsWith('.mjs') && name !== 'markdown-store.mjs') await symlink(join(source, name), join(server, name));
+  }
   const path = join(content, 'éclair.md');
   const nested = join(content, 'sub');
   await mkdir(nested);
@@ -1189,7 +1334,7 @@ test('Darwin bulk inventory preserves file identity, traversal ties and per-entr
   await rm(join(root, 'extra-link'));
   const expected = reference.list().drafts.map(({ title, route, folder }) => ({ title, route, folder }));
 
-  const native = join(root, 'native');
+  const native = join(server, 'native');
   await mkdir(native);
   for (const file of ['Makefile', 'directory-attributes.c', 'open-batch.c', 'checked-header.c']) fs.copyFileSync(join(source, 'native', file), join(native, file));
   execFileSync('make', ['-C', native, 'NODE=' + process.execPath]);
@@ -4302,6 +4447,22 @@ test('NAS local semantic search caches vectors and applies folder filters and ch
   store.saveNote({...note,title:'tree',body:'fruit'});
   assert.deepEqual((await semanticPage(store,search)).items,[]);
   assert.deepEqual(sizes,[3,1,2]);
+  // A repaired vector can have the same document version. Changes to either
+  // the bytes or the model must invalidate the decoded cache.
+  db.db.prepare("UPDATE library_embeddings SET vector = '[1,0]' WHERE id = ?").run(note.id);
+  assert.deepEqual((await semanticPage(store,search)).items.map(i=>i.id),[note.id]);
+  assert.deepEqual((await semanticPage(store,{...search,mode:'related'})).items.map(i=>i.id),[note.id]);
+  store.tools.embeddingModel = 'other-fixture';
+  assert.deepEqual((await semanticPage(store,search)).items,[]);
+  assert.deepEqual(sizes,[3,1,2,1,1,3]);
+  // The in-scope note has a nonmatching vector. Only the lexical side of
+  // rank fusion can find its CJK substring, even with a global exact match.
+  const folder = store.createFolder({ name: '中文工具' }).folder.id;
+  const compound = store.createNote({ title: 'car', body: '中文编辑器指南', folderID: folder });
+  store.createNote({ title: '编辑器', body: '编辑器' });
+  const mixed = await semanticPage(store, { mode: 'related', query: '编辑器', scope: folder });
+  assert.equal(mixed.hybrid, true);
+  assert.deepEqual(mixed.items.map(row => row.id), [compound.id]);
 });
 
 test('NAS OCR and transcription use bounded local files and expose engine output',async t => {
@@ -4741,6 +4902,11 @@ test('NAS alignment Track 1b: JSON Feed, auto-discovery, nested OPML, boolean FT
   reading.updateState({ id: mf.id, read: true, starred: false });
   await assert.rejects(reading.syncExternal(), err => err.status === 502);
   assert.equal(minifluxRead, true);
+  // A lost bookmark acknowledgement leaves an explicit zero in the outbox.
+  db.db.prepare('UPDATE reading_entries SET published_at = ? WHERE id = ?').run('2000-01-01', mf.id);
+  reading.pruneOldEntries({ confirmed: true });
+  assert.equal(db.db.prepare('SELECT pending_external_starred FROM reading_entries WHERE id = ?')
+    .get(mf.id)?.pending_external_starred, 0);
   assert.equal((await reading.syncExternal()).statesPushed, 1);
   assert.equal(bookmarkWrites, 1);
   assert.equal(minifluxStarred, false);
@@ -4830,9 +4996,9 @@ test('NAS alignment Track 2: preview extensions, Pangu typography, diagnostics, 
   assert.equal(store.open(rawID).isPrivate, true);
 
   // Regex replace with capture group + atomic rollback
-  const rPrev = store.replacePreview({ query: 'foo-(\\d+)', replacement: 'bar-$1', regex: true, targets: [{ id: s1.id }, { id: s2.id }] });
+  const rPrev = await store.replacePreview({ query: 'foo-(\\d+)', replacement: 'bar-$1', regex: true, targets: [{ id: s1.id }, { id: s2.id }] });
   assert.equal(rPrev.items.length, 2);
-  const rConf = store.replaceConfirm({
+  const rConf = await store.replaceConfirm({
     query: 'foo-(\\d+)', replacement: 'bar-$1', regex: true,
     targets: rPrev.items.map(i => ({ id: i.id, version: i.version }))
   });
@@ -4850,11 +5016,11 @@ test('NAS alignment Track 2: preview extensions, Pangu typography, diagnostics, 
   });
   db.db.exec(`CREATE TEMP TRIGGER reject_second_edit BEFORE INSERT ON edit_activity
     WHEN NEW.article_id = '${s2.id}' BEGIN SELECT RAISE(ABORT, 'test failure'); END`);
-  assert.throws(replaceBoth, /test failure/u);
+  await assert.rejects(replaceBoth, /test failure/u);
   assert.deepEqual([s1.id, s2.id].map(id => store.open(id).body), originalBodies);
   assert.equal(store.listReplaceRollbacks().rollbacks.length, 0);
   db.db.exec('DROP TRIGGER reject_second_edit');
-  const retry = replaceBoth();
+  const retry = await replaceBoth();
   const changed = store.open(s2.id);
   store.save({ id: s2.id, version: changed.version, body: changed.body + ' later' });
   const blocked = store.replaceRollback({ rollbackID: retry.rollbackID });
@@ -5313,6 +5479,29 @@ test('related search pages and scoped matches extend past the first 200 global h
   assert.equal(new Set(ids).size, 211);
 });
 
+test('RSS pruning keeps pending read and unstar changes until acknowledged, including their search index', async t => {
+  const { database } = await reviewWorkspace(t);
+  const reading = new ReadingStore({ database, externalSyncConfig: { pushStates: true } });
+  const db = database.db;
+  const old = '2001-01-01T00:00:00Z';
+  db.prepare("INSERT INTO reading_feeds(id,url,title,created_at) VALUES ('feed','https://example.invalid','Feed',?)").run(old);
+  const insert = db.prepare("INSERT INTO reading_entries (id,feed_id,guid,title,published_at,read,starred,external_account,external_id,version,created_at,updated_at) VALUES (?,'feed',?,'needle',?,?,?,'external',?,'1',?,?)");
+  for (const [id, read, starred] of [['read', 0, 0], ['unstar', 1, 1], ['done', 1, 0]]) {
+    insert.run(id, id, old, read, starred, id, old, old);
+    reading.syncFTS({ id, title: 'needle' });
+  }
+  reading.updateState({ id: 'read', read: true });
+  reading.updateState({ id: 'unstar', starred: false });
+  reading.externalSyncConfig.pushStates = false;
+  assert.deepEqual(reading.pruneOldEntries({ confirmed: true }), { pruned: 1 });
+  assert.deepEqual(reading.list({ query: 'needle' }).items.map(row => row.id).sort(), ['read', 'unstar']);
+  assert.equal(db.prepare("SELECT pending_external_read FROM reading_entries WHERE id = 'read'").get().pending_external_read, 1);
+  assert.equal(db.prepare("SELECT pending_external_starred FROM reading_entries WHERE id = 'unstar'").get().pending_external_starred, 0);
+  db.exec('UPDATE reading_entries SET pending_external_read = NULL, pending_external_starred = NULL');
+  assert.deepEqual(reading.pruneOldEntries({ confirmed: true }), { pruned: 2 });
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM reading_fts').get().n, 0);
+});
+
 test('reading mass actions honor custom views and search filters', async t => {
   const { database } = await reviewWorkspace(t);
   const reading = new ReadingStore({ database });
@@ -5502,7 +5691,7 @@ test('integrity: moving a draft preserves batch undo but does not reauthorize la
   const other = store.open(fileID('other.md'));
   const d = store.create('Local', undefined, { localDraft: true });
   const draft = store.save({ id: d.id, version: d.version, body: 'old draft', localDraft: true });
-  const { rollbackID } = store.replaceConfirm({ query: 'old', replacement: 'new', targets: [draft, other], includeLocal: true });
+  const { rollbackID } = await store.replaceConfirm({ query: 'old', replacement: 'new', targets: [draft, other], includeLocal: true });
   const moved = store.transferToSite({ id: d.id, version: store.open(d.id, { localDraft: true }).version,
     siteID: store.siteID, confirmed: true });
   assert.equal(store.replaceRollback({ rollbackID }).restored, 2);
@@ -5511,7 +5700,7 @@ test('integrity: moving a draft preserves batch undo but does not reauthorize la
 
   const next = store.create('Another', undefined, { localDraft: true });
   const second = store.save({ id: next.id, version: next.version, body: 'old text', localDraft: true });
-  const batch = store.replaceConfirm({ query: 'old', replacement: 'new', targets: [second], includeLocal: true });
+  const batch = await store.replaceConfirm({ query: 'old', replacement: 'new', targets: [second], includeLocal: true });
   const edited = store.save({ id: next.id, version: store.open(next.id, { localDraft: true }).version,
     body: 'later edit', localDraft: true });
   const transferred = store.transferToSite({ id: next.id, version: edited.version, siteID: store.siteID, confirmed: true });
@@ -5524,7 +5713,7 @@ test('integrity: forced rollback cannot write a new article at a recycled path',
   const path = join(content, 'occupant.md');
   await writeFile(path, 'old');
   const first = store.open(fileID('occupant.md'));
-  const { rollbackID } = store.replaceConfirm({ query: 'old', replacement: 'new', targets: [first] });
+  const { rollbackID } = await store.replaceConfirm({ query: 'old', replacement: 'new', targets: [first] });
   store.trashArticle({ ...store.open(first.id), confirmed: true });
   await writeFile(path, 'different article');
   assert.equal(store.replaceRollback({ rollbackID, force: true }).conflicts[0].reasonCode, 'missing');
@@ -5964,6 +6153,9 @@ printf '1\\n00:00:00,000 --> 00:00:02,000\\n灵感来自地铁语音速记。\\n
     assert.match(swText, /repopress-shell-/u);
     assert.match(swText, /url\.pathname\.startsWith\('\/api\/'\)/u);
     assert.match(swText, /repopress-pending-share-v1/u);
+    assert.doesNotMatch(html, /<script[^>]*katex\.min\.js/u);
+    assert.match(swText, /\/katex\.min\.js/u);
+    assert.equal((await fetch(origin + '/katex.min.js')).status, 200);
 
     // Pair and test /api/word-goal persistence
     const pairRes = await fetch(origin + '/api/pair', {
@@ -6067,14 +6259,7 @@ test('Wave 2 NAS parity: partial version restore, unpublish/slug impact & aliase
       headers: { 'Content-Type': 'application/json', Origin: origin },
       body: JSON.stringify({ code, name: 'MacBook' })
     })).json();
-    const api = async (route, body = {}) => {
-      const r = await fetch(origin + '/api/' + route, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Origin: origin, Authorization: `Bearer ${token}` },
-        body: JSON.stringify(body)
-      });
-      return { status: r.status, json: await r.json() };
-    };
+    const api = pairedApi(origin, token);
 
     const guideID = fileID('posts/guide.md');
     const refID = fileID('posts/referrer.md');
@@ -6125,14 +6310,25 @@ test('Wave 2 NAS parity: partial version restore, unpublish/slug impact & aliase
     assert.equal(slugImp.newRoute, '/posts/new-guide');
     assert.equal(slugImp.impactedArticles.length, 1);
 
-    const slugApplied = await api('slug-apply', {
+    const request = {
       id: guideID,
       version: partial.json.version,
+      expected: slugImp.digest,
       slug: 'new-guide',
       addAlias: true,
       updateArticleIDs: [refID],
       confirmed: true
-    });
+    };
+    const refPath = join(siteDir, 'content', 'posts', 'referrer.md');
+    const concurrent = await readFile(refPath, 'utf8') + '\nConcurrent edit.\n';
+    await writeFile(refPath, concurrent);
+    const staleSlug = await api('slug-apply', request);
+    assert.equal(staleSlug.status, 409);
+    assert.equal((await api('open', { id: guideID })).json.version, partial.json.version);
+    assert.equal(await readFile(refPath, 'utf8'), concurrent);
+    const fresh = (await api('slug-impact', { id: guideID, slug: 'new-guide' })).json;
+    assert.ok(fresh.digest && fresh.digest !== slugImp.digest);
+    const slugApplied = await api('slug-apply', { ...request, expected: fresh.digest });
     assert.equal(slugApplied.status, 200);
     assert.equal(slugApplied.json.aliasAdded, true);
     assert.equal(slugApplied.json.updatedReferences.length, 1);
@@ -6140,6 +6336,7 @@ test('Wave 2 NAS parity: partial version restore, unpublish/slug impact & aliase
     assert.equal(updatedGuide.slug, 'new-guide');
     assert.ok(updatedGuide.aliases.some(a => a.replace(/\/+$/u, '') === '/posts/old-guide'));
     const updatedRef = (await api('open', { id: refID })).json;
+    assert.match(updatedRef.body, /Concurrent edit\./u);
     assert.match(updatedRef.body, /\[Guide\]\(\/posts\/new-guide\/\)/u);
     assert.match(updatedRef.body, /```md\n\[Keep Code\]\(\/posts\/old-guide\/\)\n```/u);
 
@@ -6473,14 +6670,7 @@ test('Wave 3 NAS parity: AI terminology & internal-links review, writing stats h
     headers: { 'Content-Type': 'application/json', Origin: origin },
     body: JSON.stringify({ code, name: 'Mac' })
   })).json();
-  const api = async (route, body = {}) => {
-    const r = await fetch(origin + '/api/' + route, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Origin: origin, Authorization: `Bearer ${token}` },
-      body: JSON.stringify(body)
-    });
-    return { status: r.status, json: await r.json() };
-  };
+  const api = pairedApi(origin, token);
 
   const guideID = fileID('posts/nas-guide.md');
   const secretID = fileID('posts/secret-vault.md');
@@ -6530,6 +6720,11 @@ test('Wave 3 NAS parity: AI terminology & internal-links review, writing stats h
   assert.equal(decoded.payload.drafts.every(d => d.id === d.id.toUpperCase()), true);
   assert.equal(decoded.payload.drafts.some(d => d.slug === 'nas-guide' && d.targetWordCount === 5), true);
 
+  for (const key of ['"payload"', '"pay\\u006coad"', '"manifest"']) {
+    const duplicate = '{' + key + ':{},' + exported.json.content.trim().slice(1);
+    assert.throws(() => decodeWorkspaceExchange(duplicate), /Duplicate workspace exchange field/u);
+  }
+  assert.throws(() => decodeWorkspaceExchange('{"a":' + '['.repeat(65) + ']'.repeat(65) + '}'), /too deep/u);
   // Tampered payload hash is rejected
   const tampered = JSON.parse(exported.json.content);
   tampered.payload.drafts[0].title = 'Tampered Title';
@@ -6542,6 +6737,12 @@ test('Wave 3 NAS parity: AI terminology & internal-links review, writing stats h
   assert.equal(preview.json.summary.identicalCount, 3);
   assert.equal(preview.json.items.find(i => i.slug === 'secret-vault').privateMasked, true);
 
+  const different = JSON.stringify(JSON.parse(exported.json.content), null, 2);
+  assert.equal((await api('site/exchange-import', {
+    data: different, previewSHA256: preview.json.previewSHA256, confirmed: true
+  })).status, 409);
+  assert.equal((await api('site/exchange-import', { data: exported.json.content, confirmed: true })).status, 409);
+
   // Import selected draft as localDraft preserves wordGoal and leaves site file intact
   const guideExchangeItem = preview.json.items.find(i => i.slug === 'nas-guide');
   assert.equal((await api('site/exchange-import', {
@@ -6552,6 +6753,7 @@ test('Wave 3 NAS parity: AI terminology & internal-links review, writing stats h
   })).status, 400);
 
   const imported = await api('site/exchange-import', {
+    previewSHA256: preview.json.previewSHA256,
     data: exported.json.content,
     selectedDraftIDs: [guideExchangeItem.id],
     destination: 'localDraft',
@@ -6562,6 +6764,17 @@ test('Wave 3 NAS parity: AI terminology & internal-links review, writing stats h
   const importedLocal = (await api('open', { id: imported.json.imported[0].id, localDraft: true })).json;
   assert.equal(importedLocal.title, 'NAS Writing Guide');
   assert.equal(importedLocal.wordGoal, 5);
+
+  const secret = await api('site/exchange-import', {
+    previewSHA256: preview.json.previewSHA256,
+    data: exported.json.content, destination: 'localDraft', confirmed: true,
+    selectedDraftIDs: [preview.json.items.find(i => i.slug === 'secret-vault').id]
+  });
+  const secretLocal = (await api('open', { id: secret.json.imported[0].id, localDraft: true })).json;
+  assert.equal(secretLocal.isPrivate, true);
+  const again = await api('site/exchange-export', { includeLocal: true, includeSite: false });
+  assert.equal(decodeWorkspaceExchange(again.json.content).payload.drafts
+    .find(d => d.title === secretLocal.title).visibility, 'private');
 
   // 4. RSS Smart Views CRUD round-trip
   const sv = await api('reading/smart-view-save', {
@@ -6590,6 +6803,14 @@ test('Cross-language .rpworkspaceexchange interop: Node decodes, previews and im
   assert.equal(v1.payload.drafts[0].coverAttachmentID, v1.payload.drafts[0].attachments[0].id);
 
   const v2 = decodeWorkspaceExchange(v2Raw);
+  // v3 may use the exact serialized payload when numeric presentation differs.
+  const rawPayload = JSON.stringify(v2.payload, null, 1);
+  const manifest = { ...v2.manifest, version: 3, payloadSHA256: createHash('sha256').update(rawPayload).digest('hex') };
+  const v3Text = '{"pay\\u006coad":' + rawPayload + ',"manifest":' + JSON.stringify(manifest) + '}';
+  assert.deepEqual(decodeWorkspaceExchange(v3Text).payload, v2.payload);
+  assert.throws(() => decodeWorkspaceExchange(v3Text.slice(0, -1) + ',"payload":{}}'), /Duplicate/u);
+  assert.throws(() => decodeWorkspaceExchange(v3Text.replace('跨设备备份示例', '内容已变更')), /integrity/u);
+  assert.throws(() => decodeWorkspaceExchange(Buffer.from([0x7b, 0xff, 0x7d])), /UTF-8/u);
   assert.equal(v2.manifest.version, 2);
   assert.equal(
     v2.manifest.payloadSHA256,
@@ -6631,14 +6852,7 @@ test('Cross-language .rpworkspaceexchange interop: Node decodes, previews and im
     headers: { 'Content-Type': 'application/json', Origin: origin },
     body: JSON.stringify({ code, name: 'InteropTester' })
   })).json();
-  const api = async (route, body = {}) => {
-    const r = await fetch(origin + '/api/' + route, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Origin: origin, Authorization: `Bearer ${token}` },
-      body: JSON.stringify(body)
-    });
-    return { status: r.status, json: await r.json() };
-  };
+  const api = pairedApi(origin, token);
 
   const preview = await api('site/exchange-preview', { data: v2Raw });
   assert.equal(preview.status, 200);
@@ -6648,6 +6862,7 @@ test('Cross-language .rpworkspaceexchange interop: Node decodes, previews and im
   assert.equal(preview.json.items[0].targetWordCount, 2400);
 
   const imported = await api('site/exchange-import', {
+    previewSHA256: preview.json.previewSHA256,
     data: v2Raw,
     selectedDraftIDs: [v2.payload.drafts[0].id],
     destination: 'siteDraft',
@@ -6714,4 +6929,48 @@ test('shared SVG examples', async () => {
     if (item.valid) assert.doesNotThrow(check);
     else assert.throws(check, { status: 422 });
   }
+});
+
+test('Git local configuration policy declines named drivers and includes before operations', async t => {
+  const { git, service } = await publicationWorkspace(t);
+  git('config', 'filter.fixture.clean', 'fixture');
+  assert.ok((await service.inspectGitConfigSafety()).length);
+  await assert.rejects(service.runGit(['status', '--porcelain']), { status: 409 });
+  git('config', '--unset', 'filter.fixture.clean');
+  git('config', 'include.path', 'unused-fixture');
+  await assert.rejects(service.runGit(['status', '--porcelain']), { status: 409 });
+});
+
+test('AI upstream HTTP error bodies never cross the provider boundary', async t => {
+  const service = new AIService({ profiles: [] });
+  t.mock.method(service, 'postToProfile', async () => new Response('private-provider-message', { status: 403 }));
+  for (const provider of ['openai-compatible', 'anthropic', 'gemini']) {
+    const profile = { provider, isLocal: true, model: 'fixture', baseURL: 'https://fixture.invalid' };
+    await assert.rejects(service.invokeProvider({ profile, messages: [{ role: 'user', content: 'ok' }] }),
+      error => error.status === 502 && error.message.includes('403') && !error.message.includes('private-provider-message'));
+  }
+});
+
+test('reading URL policy keeps citations and exports safe for legacy entries', async () => {
+  const { readingArticleURL, readingMarkdownReference } = await import('../../Sources/RepoPressWorkbenchServer/reading-extensions.mjs');
+  for (const url of ['javascript:void(0)', 'data:text/plain,fixture', 'https://user@host.example/a', '/relative']) {
+    assert.equal(readingArticleURL(url), '');
+    assert.equal(readingMarkdownReference('label', url), 'label');
+  }
+  assert.equal(readingMarkdownReference('[a]', 'https://host.example/a(b)'),
+    '[\\[a\\]](https://host.example/a%28b%29)');
+});
+
+test('markdown preview bounds unfinished links, images, wiki labels and emphasis on a long line', () => {
+  const longLine = '[[!['.repeat(131072) + ' [a](u'.repeat(65000) + ' **x'.repeat(32000);
+  const start = performance.now();
+  const result = renderMarkdownPreview(longLine);
+  assert.ok(result.html.includes('[[!['));
+  assert.ok(performance.now() - start < 2000, 'Long unfinished inline markup took too long');
+  const ordinary = renderMarkdownPreview('[[/site]] [[//example.org]] [link](https://[::1]/a "title") **strong** ![photo](ok.jpg)');
+  assert.doesNotMatch(ordinary.html, /href="\/\//u);
+  assert.match(ordinary.html, /href="\/site"/u);
+  assert.match(ordinary.html, /<strong>strong<\/strong>/u);
+  assert.ok(ordinary.html.includes('href="https://[::1]/a" title="title"'));
+  assert.ok(ordinary.html.includes('src="ok.jpg"'));
 });

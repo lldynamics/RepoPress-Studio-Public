@@ -390,6 +390,19 @@ final class MarkdownFrontMatterEditingServiceTests: XCTestCase {
 }
 
 final class NewArticleFrontMatterPresetTests: XCTestCase {
+  func testSharedPresetValidationRetainsLineNumbersAndNormalizedKeyDiagnostics() {
+    XCTAssertEqual(
+      NewArticleFrontMatterPreset.validationIssue("# note\r\n\r\nok: true\r\nfoo: [1, [2]]"),
+      .unsupportedLine(4))
+    XCTAssertEqual(
+      NewArticleFrontMatterPreset.validationIssue("my_field: true\nMy-Field: false"),
+      .duplicateKey("My-Field"))
+    XCTAssertEqual(
+      NewArticleFrontMatterPreset.validationIssue("publish_Date: true"),
+      .managedField("publish_Date"))
+    XCTAssertNil(NewArticleFrontMatterPreset.validationIssue("foo: [1, true, \"plain\"]"))
+  }
+
   func testPresetConvertsToEverySiteSyntaxAndPreservesStructuredDefaults() throws {
     for kind in SiteKind.allCases {
       for style in [FrontMatterStyle.yaml, .toml] {

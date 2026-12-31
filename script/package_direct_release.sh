@@ -172,6 +172,7 @@ validate_notice_manifest_dependency_pins() {
   "$PYTHON_TOOL" - "$notice_manifest" "$PACKAGE_RESOLVED_PATH" <<'PY'
 import json
 from pathlib import Path
+import re
 import sys
 
 manifest_path = Path(sys.argv[1])
@@ -202,11 +203,16 @@ for identity, notice_name in requirements:
         )
     version = state.get("version")
     revision = state.get("revision")
-    if not version or not revision:
+    if identity == "swift-tree-sitter":
+        if set(state) != {"revision"} or not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+            raise SystemExit("direct release: swift-tree-sitter requires a full revision-only pin")
+        declaration = f"{notice_name} ({revision})"
+    elif version and revision:
+        declaration = f"{notice_name} {version} ({revision})"
+    else:
         raise SystemExit(
             f"direct release: Package.resolved lacks version or revision for third-party notice dependency: {identity}"
         )
-    declaration = f"{notice_name} {version} ({revision})"
     normalized_manifest = " ".join(manifest.split())
     if declaration not in normalized_manifest:
         raise SystemExit(
@@ -394,8 +400,13 @@ actual = load(sys.argv[2])
 label = sys.argv[3]
 check_host = sys.argv[4] == "1"
 
+if not isinstance(actual, dict) or not isinstance(expected, dict):
+    raise SystemExit(f"direct release: {label} entitlements must be dictionaries")
+if actual.keys() != expected.keys():
+    difference = sorted(actual.keys() ^ expected.keys())
+    raise SystemExit(f"direct release: {label} entitlement key mismatch: {difference}")
 for key, value in expected.items():
-    if actual.get(key) != value:
+    if type(actual[key]) is not type(value) or actual[key] != value:
         raise SystemExit(f"direct release: {label} entitlement mismatch: {key}")
 
 if check_host:
@@ -564,7 +575,11 @@ build_direct_app() {
   local build_dir="${3:-${PERSONAL_SITE_PUBLISHER_DIST_DIR:-$ROOT_DIR/dist}}"
   local built_app="$build_dir/$APP_BUNDLE_NAME.app"
 
-  CODE_SIGN_IDENTITY="-" \
+  local build_identity="-"
+  if [[ -n "${PERSONAL_SITE_PUBLISHER_CLOUD_PROVISIONING_PROFILE:-}" ]]; then
+    build_identity="$APPLICATION_IDENTITY"
+  fi
+  CODE_SIGN_IDENTITY="$build_identity" \
     PERSONAL_SITE_PUBLISHER_DIST_DIR="$build_dir" \
     REPOPRESS_UPDATE_FEED_URL="$UPDATE_FEED_URL" \
     REPOPRESS_UPDATE_PUBLIC_ED_KEY="$UPDATE_PUBLIC_ED_KEY" \
@@ -1148,6 +1163,7 @@ ROOT_DIR="$(canonical_path "$ROOT_DIR")"
 OUTPUT_DIR="$(canonical_path "$OUTPUT_DIR")"
 DIRECT_ENTITLEMENTS="$ROOT_DIR/Packaging/DirectDistribution.entitlements"
 if [[ -n "${PERSONAL_SITE_PUBLISHER_CLOUD_PROVISIONING_PROFILE:-}" ]]; then
+  [[ "$MODE" != "prepare" ]] || fail "CloudKit requires a signed release build, not --prepare"
   DIRECT_ENTITLEMENTS="$ROOT_DIR/Packaging/CloudDirectDistribution.entitlements"
 fi
 case "$OUTPUT_DIR" in
@@ -1231,6 +1247,18 @@ if [[ "$MODE" == "dry-run" ]]; then
   exit 0
 fi
 
+source "$ROOT_DIR/script/bundle_output_lock.sh"
+output_lock_target="$OUTPUT_DIR/.repopress-direct"
+if [[ "$MODE" != "validate" || -w "$OUTPUT_DIR" ]]; then
+  acquire_bundle_output_lock "$output_lock_target"
+elif [[ -e "$(bundle_output_lock_path "$output_lock_target")" ]]; then
+  fail "direct release output is locked by another process"
+fi
+for retained_stage in "$OUTPUT_DIR"/.repopress-release-build*; do
+  [[ ! -d "$retained_stage/.previous" ]] \
+    || fail "interrupted promotion requires inspection before reusing this output: $retained_stage"
+done
+
 if [[ "$MODE" == "prepare" ]]; then
   prepared_root="$OUTPUT_DIR/prepared-$artifact_base"
   prepared_app="$prepared_root/$APP_DISPLAY_NAME.app"
@@ -1244,18 +1272,6 @@ if [[ "$MODE" == "prepare" ]]; then
   fi
   exit 0
 fi
-
-source "$ROOT_DIR/script/bundle_output_lock.sh"
-output_lock_target="$OUTPUT_DIR/.repopress-direct"
-if [[ "$MODE" == "release" || -w "$OUTPUT_DIR" ]]; then
-  acquire_bundle_output_lock "$output_lock_target"
-elif [[ -e "$(bundle_output_lock_path "$output_lock_target")" ]]; then
-  fail "direct release output is locked by another process"
-fi
-for retained_stage in "$OUTPUT_DIR"/.repopress-release-build*; do
-  [[ ! -d "$retained_stage/.previous" ]] \
-    || fail "interrupted promotion requires inspection before reusing this output: $retained_stage"
-done
 
 if [[ "$MODE" == "validate" ]]; then
   [[ -n "$APP_BUNDLE_INPUT" ]] || fail "--validate requires --app-bundle or DIRECT_DISTRIBUTION_APP_BUNDLE_PATH"

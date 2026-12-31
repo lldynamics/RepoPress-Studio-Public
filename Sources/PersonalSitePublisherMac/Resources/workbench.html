@@ -15,8 +15,14 @@
   <link rel="stylesheet" href="/workbench.css">
   <link rel="stylesheet" href="/workbench-layout.css">
   <script defer src="/workbench-locale.js"></script>
-  <script defer src="/katex.min.js"></script>
+  <script defer src="/workbench-pairing.js"></script>
+  <script defer src="/workbench-offline.js"></script>
   <script defer src="/workbench-flow.js"></script>
+  <script defer src="/workbench-input.js"></script>
+  <script defer src="/workbench-session.js"></script>
+  <script defer src="/workbench-events.js"></script>
+  <script defer src="/workbench-blocks.js"></script>
+  <script defer src="/workbench-versions.js"></script>
   <script defer src="/workbench-areas.js"></script>
   <script defer src="/workbench-library.js"></script>
   <script defer src="/workbench-media.js"></script>
@@ -90,7 +96,11 @@
     <button type="button" id="review-return" hidden></button>
     <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
     <div id="mobile-remember-banner" class="mobile-remember-banner" hidden>
-      <span>建议勾选“记住此设备”，避免手机后台清理标签页后需要重新配对。</span>
+      <div class="pairing-result" role="status" aria-live="polite">
+        <strong id="pairing-result-title">设备配对成功</strong>
+        <span id="pairing-result-detail"></span>
+        <span id="pairing-home-hint" hidden>在浏览器的分享或菜单中选择“添加到主屏幕”。首次从主屏幕打开时，可能需要重新配对。</span>
+      </div>
       <div class="button-row">
         <button id="mobile-remember-now" class="primary" type="button">记住此设备</button>
         <button id="mobile-remember-dismiss" type="button" aria-label="忽略提示">稍后</button>
@@ -113,7 +123,7 @@
         <label for="pair-code">配对码</label>
         <div class="button-row"><input id="pair-code" maxlength="512" required autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="粘贴配对链接或配对码"><button class="primary" type="submit">连接</button></div>
       </form>
-      <p id="pair-standalone-hint" class="muted" hidden>主屏幕模式与 Safari 存储相互独立，请直接粘贴完整配对链接或配对码完成本次配对，随后点击“记住此设备”。</p>
+      <p id="pair-standalone-hint" class="muted" hidden>主屏幕应用可能需要单独配对。请粘贴新的配对链接或配对码。</p>
     </section>
     <div id="workspace" class="workspace" hidden>
       <nav class="rail" aria-label="工作区导航">
@@ -169,6 +179,12 @@
             </select>
           </div>
           <label class="search-field" for="search"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span class="sr">搜索文章</span><input id="search" type="search" enterkeyhint="search" placeholder="搜索文章"></label>
+          <div id="article-query-tokens" role="group" aria-label="搜索语法" hidden>
+            <button type="button" data-prefix="category:" title="category:">分类</button>
+            <button type="button" data-prefix="tag:" title="tag:">标签</button>
+            <button type="button" data-prefix="-tag:" title="-tag:" aria-label="排除标签">排除</button>
+            <button type="button" data-prefix="body:" title='body:"…"'>正文</button>
+          </div>
         </div>
         <div class="article-list-menus" hidden>
           <details id="compact-article-filters"><summary>筛选</summary></details>
@@ -180,7 +196,7 @@
         <ul id="drafts"></ul><p id="empty-list" class="muted" role="status" hidden>还没有文章。</p>
         <button id="search-retry" class="text-button" type="button" hidden>重试</button>
         <div class="writing-sidebar-footer">
-          <button type="button" id="studio-home-button">写作首页</button>
+          <button type="button" id="studio-home-button" aria-controls="empty-editor">写作首页</button>
           <button type="button" id="saved-views">常用筛选</button>
           <button type="button" id="show-calendar">写作日历</button>
           <details id="recycled-drafts"><summary>回收站</summary><div id="recycled-list"></div></details>
@@ -191,7 +207,15 @@
         <button id="exit-focus" type="button">退出专注</button>
         <button id="back-to-list" class="text-button back-to-list" type="button"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m15 5-7 7 7 7"/></svg><span>文章列表</span></button>
         <nav id="pinned-tabs" aria-label="文章标签栏" hidden></nav>
-        <div id="empty-editor" class="empty-editor"><p>选择一篇文章，或新建草稿开始写作。</p><button id="empty-new" type="button">新建站点文章</button></div>
+        <section id="empty-editor" class="empty-editor" aria-labelledby="studio-title" hidden>
+          <div id="studio-home">
+            <header class="studio-heading">
+              <h1 id="studio-title" tabindex="-1">写作首页</h1>
+              <button id="empty-new" type="button" class="primary">新建站点文章</button>
+            </header>
+            <div id="studio-content"></div>
+          </div>
+        </section>
         <article id="editor" hidden aria-labelledby="article-title">
           <header class="document-heading">
             <div class="document-title-row">
@@ -283,7 +307,7 @@
               <span id="editor-find-count" class="library-find-count muted" role="status"></span>
               <button type="button" id="editor-find-prev">上一处</button>
               <button type="button" id="editor-find-next">下一处</button>
-              <button type="button" id="editor-find-replace-toggle" aria-expanded="false">替换</button>
+              <button type="button" id="editor-find-replace-toggle" aria-controls="editor-replace-row" aria-expanded="false">替换</button>
               <button type="button" id="editor-find-close">关闭</button>
             </div>
             <div id="editor-replace-row" class="editor-find-row" hidden>
@@ -312,7 +336,7 @@
               <button type="button" data-table-cmd="format">对齐表格</button>
             </div>
             <div class="source-editor"><pre id="source-colors" aria-hidden="true"></pre>
-            <textarea id="body" spellcheck="true" placeholder="写下正文…" aria-describedby="save-state" aria-controls="completionPopover" aria-expanded="false"></textarea></div>
+            <textarea id="body" spellcheck="true" placeholder="输入 / 插入块" aria-describedby="save-state" aria-controls="completionPopover" aria-expanded="false"></textarea></div>
             <div id="editorSplitter" class="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整编辑与预览分栏"></div>
             <section id="comparison" aria-labelledby="comparison-title" hidden>
               <div class="comparison-heading">
@@ -320,11 +344,12 @@
                 <span id="compare-version" class="muted" role="status">已保存版本 · 只读</span>
                 <button type="button" id="compare-refresh">刷新对照</button>
                 <button type="button" id="compare-diff" aria-pressed="false">差异</button>
-                <button type="button" id="compare-chapters" aria-pressed="false">按章节</button>
-                <button type="button" id="compare-sync" aria-pressed="false">同步滚动</button>
+                <button type="button" id="compare-chapters" aria-pressed="false" aria-describedby="compare-scroll-hint" title="按同名、同级标题对齐两篇文章">按章节</button>
+                <button type="button" id="compare-sync" aria-pressed="false" aria-describedby="compare-scroll-hint" title="滚动任一篇文章，另一篇会跟随滚动">同步滚动</button>
                 <button type="button" id="compare-swap">交换</button>
                 <button type="button" id="compare-close">关闭对照</button>
               </div>
+              <div id="compare-scroll-hint" class="muted" role="status"></div>
               <div id="compare-changes" hidden tabindex="0" aria-label="正文差异"></div>
               <textarea id="compare-body" aria-labelledby="comparison-title" readonly spellcheck="false"></textarea>
             </section>
@@ -346,6 +371,7 @@
             <span id="save-dot" class="save-dot" aria-hidden="true"></span><span id="save-state" role="status" aria-live="polite"></span><time id="save-time" hidden></time><button type="button" id="offline-copies" hidden>离线副本</button><span id="project-save-state" role="status" hidden>项目文件待写入</span>
             <button id="review-copy" type="button" hidden>对比离线修改</button><button id="save" type="button">保存</button>
             <button id="current-heading" type="button" aria-haspopup="menu" hidden></button>
+            <span class="paste-hint-space"><span id="smart-paste-hint"></span></span>
             <span class="writing-statistics"><span id="word-count"></span><span id="reading-time" class="reading-time"></span><span id="cursor-position"></span></span>
           </footer>
         </article>
@@ -403,11 +429,11 @@
                 <label>正文字号<select id="editor-size"><option>14</option><option selected>16</option><option>18</option><option>20</option></select></label>
                 <label>正文行距<select id="editor-leading"><option>1.5</option><option selected>1.75</option><option>2</option></select></label>
               </div></details>
-              <details data-section="replace"><summary>查找与替换</summary><div class="area-form">
+              <details data-section="batch"><summary>跨文章替换</summary><div class="area-form">
                 <label>查找<input id="find-text"></label><label>替换为<input id="replace-text"></label>
-                <button type="button" id="replace-all">替换本文中的全部匹配</button>
-                <details data-section="batch"><summary>跨文章替换</summary><div id="replace-targets"></div>
-                  <button id="replace-batch" type="button">预览所选文章的替换</button></details></div></details>
+                <div id="replace-targets"></div>
+                <button id="replace-batch" type="button">预览所选文章的替换</button>
+              </div></details>
               <details id="version-panel"><summary>本文版本历史</summary>
                 <div class="inspector-btn-grid">
                   <button type="button" id="load-versions">查看 Mac 已保存版本</button>
@@ -548,8 +574,9 @@
     <div class="button-row"><button id="merge-apply" class="primary" type="button">载入合并结果</button>
       <button id="merge-cancel" type="button">返回编辑</button></div>
   </dialog>
-  <dialog id="compare-dialog" aria-labelledby="compare-title">
+  <dialog id="compare-dialog" aria-labelledby="compare-title" aria-describedby="compare-guide">
     <div class="section-heading"><h2 id="compare-title">选择对照文章</h2><button type="button" id="compare-cancel">取消</button></div>
+    <p class="muted" id="compare-guide">选好文章后，开启“同步滚动”即可联动两篇文章。标题相同时可选“按章节”。</p>
     <input type="search" id="compare-query" enterkeyhint="search" placeholder="搜索标题或路径" aria-label="搜索标题或路径">
     <div id="compare-results"></div>
   </dialog>

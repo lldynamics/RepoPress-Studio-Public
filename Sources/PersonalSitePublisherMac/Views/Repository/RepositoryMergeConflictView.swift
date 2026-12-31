@@ -29,10 +29,11 @@ enum DualColumnSource: String, CaseIterable, Identifiable {
 extension RepositoryMergeConflictDraftPolicy {
   static func reconciledSheetConflict(
     _ current: RepositoryMergeConflict?,
-    in session: RepositoryMergeConflictSession
+    in session: RepositoryMergeConflictSession, advanceIfResolved: Bool = false
   ) -> RepositoryMergeConflict? {
     guard let path = current?.repositoryPath else { return nil }
     return session.conflicts.first { $0.repositoryPath == path }
+      ?? (advanceIfResolved ? session.conflicts.first : nil)
   }
 }
 
@@ -340,7 +341,7 @@ struct RepositoryMergeConflictView: View {
     presentedBaseConflict = RepositoryMergeConflictDraftPolicy.reconciledSheetConflict(
       presentedBaseConflict, in: updatedSession)
     maximizedConflict = RepositoryMergeConflictDraftPolicy.reconciledSheetConflict(
-      maximizedConflict, in: updatedSession)
+      maximizedConflict, in: updatedSession, advanceIfResolved: true)
   }
 
   private var selectedPathBinding: Binding<String?> {
@@ -742,13 +743,6 @@ struct RepositoryMergeConflictView: View {
         try await resolveAction(request)
         await MainActor.run {
           resolvingPath = nil
-          if maximizedConflict?.repositoryPath == path {
-            let nextConflict = session.conflicts.first { $0.repositoryPath != path }
-            maximizedConflict = nextConflict
-            if let nextPath = nextConflict?.repositoryPath {
-              selectedPath = nextPath
-            }
-          }
           feedbackMessage =
             isDeletion
             ? String(format: String(localized: "已删除并暂存 %@，正在刷新冲突列表。"), path)

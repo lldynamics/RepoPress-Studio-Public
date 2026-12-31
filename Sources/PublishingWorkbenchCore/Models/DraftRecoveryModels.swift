@@ -22,6 +22,24 @@ public struct DraftRecoveryRecord: Codable, Hashable, Identifiable, Sendable {
 
   public var id: UUID { draftID }
 
+  /// Swift String equality folds canonically equivalent spellings. The journal
+  /// is a source record, so even two visually identical entries may differ.
+  func matchesRecoveredBody(_ body: String?) -> Bool {
+    guard let body else { return false }
+    return DraftMarkdownSnapshot.sameSource(body, recoveredBodyMarkdown)
+  }
+
+  public static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.draftID == rhs.draftID && lhs.capturedAt == rhs.capturedAt
+      && lhs.siteProfileID == rhs.siteProfileID && lhs.scope == rhs.scope
+      && lhs.title == rhs.title && lhs.slug == rhs.slug && lhs.tags == rhs.tags
+      && lhs.categories == rhs.categories && lhs.authors == rhs.authors
+      && lhs.draft == rhs.draft && lhs.visibility == rhs.visibility && lhs.summary == rhs.summary
+      && lhs.targetWordCount == rhs.targetWordCount && lhs.repositoryPath == rhs.repositoryPath
+      && lhs.matchesRecoveredBody(rhs.recoveredBodyMarkdown)
+      && DraftMarkdownSnapshot.sameSource(lhs.baselineBodyMarkdown, rhs.baselineBodyMarkdown)
+  }
+
   public init(
     draftID: UUID,
     siteProfileID: UUID,

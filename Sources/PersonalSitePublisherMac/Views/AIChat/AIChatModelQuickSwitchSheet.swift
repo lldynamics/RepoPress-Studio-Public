@@ -178,10 +178,12 @@ struct AIChatModelQuickSwitchSheet: View {
   }
 
   var currentSelectedModel: String {
-    if isGeneralMode {
-      return displayedGeneralConversation?.selectedModel ?? chatState.chatSelectedModel
-    }
-    return draft.map { ai.chatSelectedModel(for: $0) } ?? chatState.chatSelectedModel
+    let selected =
+      isGeneralMode
+      ? displayedGeneralConversation?.selectedModel ?? chatState.chatSelectedModel
+      : draft.map { ai.chatSelectedModel(for: $0) } ?? chatState.chatSelectedModel
+    guard selected.nilIfEmpty != nil else { return selected }
+    return AIChatModelCatalog.model(for: .custom, config: currentConfig, currentModel: selected)
   }
 
   var currentSelection: AIChatModelSelectionPresentation? {

@@ -21,7 +21,6 @@ final class ExternalKnowledgeImportCoordinator: NSObject, ObservableObject {
   static let notificationName = Notification.Name("com.jinfang.repopress.intake.ready")
   static let maximumFileByteCount = WorkbenchIntakeContract.maximumFileBytes
   static let maximumTextByteCount = WorkbenchIntakeContract.maximumTextBytes
-  static let maximumURLByteCount = WorkbenchIntakeContract.maximumURLBytes
   static let maximumManifestByteCount = maximumTextByteCount * 6 + 16_384
 
   typealias WebImportPreviewLoader =

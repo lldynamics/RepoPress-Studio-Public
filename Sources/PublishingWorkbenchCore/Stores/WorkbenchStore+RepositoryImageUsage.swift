@@ -254,13 +254,12 @@ extension WorkbenchStore {
     }
     try await plan.verifyFiles()
     guard valid() else { throw AssetReferenceRepairError.stalePreview }
-    guard prepareRetainedBatchRecoveryVersions(for: selected) != nil,
-      saveCurrentStateSynchronously()
-    else { throw AssetReferenceRepairError.recoveryUnavailable }
-    guard valid(),
-      applyImageBatchDraftUpdates(
-        Dictionary(uniqueKeysWithValues: edits.map { ($0.id, $0.updated) }))
-    else { throw AssetReferenceRepairError.stalePreview }
+    guard flushPendingChanges() else { throw AssetReferenceRepairError.recoveryUnavailable }
+    let updates = Dictionary(uniqueKeysWithValues: edits.map { ($0.id, $0.updated) })
+    let applied = try applyReviewedDraftBatch(updates) {
+      guard valid() else { throw AssetReferenceRepairError.stalePreview }
+    }
+    guard applied else { throw AssetReferenceRepairError.recoveryUnavailable }
     return flushPendingChanges()
   }
 }

@@ -657,16 +657,11 @@ extension MacMarkdownTextView.Coordinator {
       markerApplicationRanges.compactMap { range -> MarkdownSyntaxMarker? in
         let intersection = NSIntersectionRange(marker.range, range)
         guard intersection.length > 0 else { return nil }
-        return MarkdownSyntaxMarker(
-          range: intersection,
-          presentation: marker.presentation
-        )
+        return MarkdownSyntaxMarker(range: intersection, presentation: marker.presentation)
       }
     }
     let applicationRangeResolver = MarkdownTextKit2RangeAdapter.rangeResolver(
-      for: applicationRange,
-      in: textView
-    )
+      for: applicationRange, in: textView)
     let textStorage = textView.textStorage
     textStorage?.beginEditing()
     if let textStorage {
@@ -689,6 +684,10 @@ extension MacMarkdownTextView.Coordinator {
       }
     }
     for marker in markersToApply {
+      guard
+        MarkdownTextKit2RangeAdapter.documentRange(
+          marker.range, length: textStorage?.length ?? 0) != nil
+      else { continue }
       if let applicationRangeResolver {
         MarkdownTextKit2RangeAdapter.addRenderingAttributes(
           syntaxHighlightPalette.inactiveMarkerAttributes,
@@ -697,18 +696,12 @@ extension MacMarkdownTextView.Coordinator {
         )
       }
       switch marker.presentation {
-      case .hidden:
-        textStorage?.addAttribute(
-          .font,
-          value: syntaxHighlightPalette.inactiveMarkerLayoutFont,
-          range: marker.range
-        )
-      case .taskList:
-        textStorage?.addAttribute(
-          .font,
-          value: syntaxHighlightPalette.inactiveTaskMarkerLayoutFont,
-          range: marker.range
-        )
+      case .hidden, .taskList:
+        let font =
+          marker.presentation == .hidden
+          ? syntaxHighlightPalette.inactiveMarkerLayoutFont
+          : syntaxHighlightPalette.inactiveTaskMarkerLayoutFont
+        textStorage?.addAttribute(.font, value: font, range: marker.range)
       case .unorderedList, .orderedList, .quote:
         break
       }
@@ -1132,9 +1125,13 @@ extension MacMarkdownTextView.Coordinator {
     {
       return cachedDocumentDiagnosticOverlays
     }
-    let documentDiagnostics = diagnostics.map { diagnostic in
+    let documentDiagnostics = diagnostics.compactMap { diagnostic -> MarkdownInlineDiagnostic? in
+      guard
+        let range = MarkdownTextKit2RangeAdapter.documentRange(
+          diagnostic.range, offset: bodyUTF16Offset, length: documentLength)
+      else { return nil }
       var updated = diagnostic
-      updated.range.location += bodyUTF16Offset
+      updated.range = range
       return updated
     }
     let overlays = MarkdownEditorOverlayService.diagnosticOverlays(

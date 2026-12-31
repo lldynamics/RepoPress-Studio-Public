@@ -103,13 +103,14 @@ public enum AIPublishingChatTranslationDraftService {
       let response = try parse(message.content)
       let sourceDraft = request.unredactedBaselineDraft ?? request.draft
       let redactionMap = request.outboundRedactionState?.map
-      let rehydrate: (String) -> String = { value in
-        redactionMap?.rehydrate(value) ?? value
+      func rehydrate(_ value: String, _ key: KeyPath<ArticleDraft, String>) -> String {
+        redactionMap?.rehydrate(
+          value, from: request.draft[keyPath: key], original: sourceDraft[keyPath: key]) ?? value
       }
-      let translatedTitle = rehydrate(response.title)
-      let translatedSummary = rehydrate(response.summary)
-      let translatedBody = rehydrate(response.bodyMarkdown)
-      let translatedSlug = response.slug.map(rehydrate)
+      let translatedTitle = rehydrate(response.title, \.title)
+      let translatedSummary = rehydrate(response.summary, \.summary)
+      let translatedBody = rehydrate(response.bodyMarkdown, \.bodyMarkdown)
+      let translatedSlug = response.slug.map { rehydrate($0, \.slug) }
       let hasLeakedPlaceholder =
         AIPublishingChatDirectEditService.containsIntroducedPrivacyPlaceholder(
           translatedTitle, relativeTo: sourceDraft.title, redactionMap: redactionMap)

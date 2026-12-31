@@ -5,6 +5,7 @@ import PublishingMarkdownCore
 import PublishingWorkbenchCore
 
 struct WorkbenchRuntimePaths: Sendable {
+  let workspaceID: UUID?
   let persistence: WorkbenchPersistence
   let knowledgeLibraryService: KnowledgeLibraryService
   let rssReaderFileURL: URL
@@ -12,12 +13,14 @@ struct WorkbenchRuntimePaths: Sendable {
   let workspaceBackupDirectoryURL: URL
 
   init(
+    workspaceID: UUID? = nil,
     persistence: WorkbenchPersistence,
     knowledgeLibraryService: KnowledgeLibraryService,
     rssReaderFileURL: URL,
     managedAttachmentFileStore: ManagedAttachmentFileStore,
     workspaceBackupDirectoryURL: URL
   ) {
+    self.workspaceID = workspaceID
     self.persistence = persistence
     self.knowledgeLibraryService = knowledgeLibraryService
     self.rssReaderFileURL = rssReaderFileURL
@@ -25,10 +28,12 @@ struct WorkbenchRuntimePaths: Sendable {
     self.workspaceBackupDirectoryURL = workspaceBackupDirectoryURL
   }
 
-  init(layout: WorkbenchDataRootLayout) {
+  init(layout: WorkbenchDataRootLayout, workspaceID: UUID? = nil) {
     self.init(
+      workspaceID: workspaceID,
       persistence: WorkbenchPersistence(fileURL: layout.workbenchFileURL),
-      knowledgeLibraryService: KnowledgeLibraryService(rootURL: layout.knowledgeLibraryURL),
+      knowledgeLibraryService: KnowledgeLibraryService(
+        rootURL: layout.knowledgeLibraryURL, allowsCloudTransfers: true, workspaceID: workspaceID),
       rssReaderFileURL: layout.rssReaderDatabaseURL,
       managedAttachmentFileStore: ManagedAttachmentFileStore(
         rootDirectoryURL: layout.managedAttachmentsURL
@@ -155,6 +160,21 @@ extension WorkbenchLaunchCoordinator {
     try pathStore.rememberRoot(target, dataID: manifest.dataID)
   }
 
+  nonisolated static var recommendedDataRootParentURL: URL? {
+    guard
+      let applicationSupportURL = FileManager.default.urls(
+        for: .applicationSupportDirectory,
+        in: .userDomainMask
+      ).first
+    else {
+      return nil
+    }
+    return applicationSupportURL.appendingPathComponent(
+      "RepoPress Studio",
+      isDirectory: true
+    )
+  }
+
   nonisolated static func availableDataRootURL(
     in parentURL: URL,
     reuseEmptyExistingRoot: Bool
@@ -181,8 +201,7 @@ extension WorkbenchLaunchCoordinator {
     for rssStore: RSSReaderStore,
     defaults: UserDefaults = .standard
   ) {
-    // Restore the full-text policy before any refresh/retry timer can run.
-    // Opening the RSS reader or its settings must not be required after launch.
+    // Apply the full-text policy before starting refresh timers.
     rssStore.isOfflineCacheFullTextEnabled =
       RSSReaderUserPreferences.offlineCacheFullTextOnRefreshEnabled(defaults: defaults)
     configureRSSEcosystem(for: rssStore)
@@ -230,12 +249,13 @@ extension WorkbenchLaunchCoordinator {
     WorkbenchLaunchCoordinator(firstLaunchDataRootParentURL: recommendedDataRootParentURL)
   }
 
-  /// Reopen a healthy existing default. With no workspace, offer recovery before creation.
+  /// Reopen a healthy default. Only a new workspace can skip the storage picker.
   func prepareFirstLaunchDataRoot() async {
     guard pathStore != nil, let parentURL = firstLaunchDataRootParentURL, !legacyDataAvailability()
     else {
       showDataRootSetup(
-        message: String(localized: "打开以前的工作区、从备份恢复，或新建工作区。")
+        message: String(localized: "打开以前的工作区、从备份恢复，或新建工作区。"),
+        offersWritingStart: pathStore != nil && firstLaunchDataRootParentURL != nil
       )
       return
     }
@@ -254,13 +274,11 @@ extension WorkbenchLaunchCoordinator {
     case .incompatible(let reason):
       showDataRootSetup(message: friendlyMessage(for: reason), severity: .error)
     case .new:
-      showDataRootSetup(message: String(localized: "打开以前的工作区、从备份恢复，或新建工作区。"))
+      showDataRootSetup(message: nil, offersWritingStart: true)
     }
   }
 
-  /// Remembers another existing data folder chosen in Settings. The current
-  /// workspace is saved first and stays unchanged; the chosen folder opens on
-  /// the next launch, so nothing is copied or merged.
+  /// Save now and open the selected folder next launch without copying or merging.
   func switchToExistingDataRoot(at selectedURL: URL) async -> URL? {
     guard let pathStore, let store, let rssStore else {
       dataRootMessage = String(localized: "当前数据文件夹尚未准备完成，无法更改位置。")
@@ -503,7 +521,6 @@ extension CandidateWorkspaceIsolation {
       throw IsolationError.invalidConfiguration
     #endif
   }
-
 }
 
 extension WorkbenchRuntimePaths {
@@ -514,6 +531,7 @@ extension WorkbenchRuntimePaths {
     let credentials = WorkbenchLaunchDemoSupport.credentialStores()
     return WorkbenchStore(
       persistence: self.persistence,
+      workspaceDataID: workspaceID,
       initialSnapshotSource: snapshotSource,
       safeMode: safeMode,
       freshWorkspaceSeedPolicy: (safeMode || CandidateWorkspaceIsolation.isActive)
@@ -564,33 +582,4 @@ extension WorkbenchLaunchCoordinator {
       return WorkbenchLaunchCoordinator.production()
     #endif
   }
-
-  #if DEBUG || SCREENSHOT_CAPTURE_BUILD
-    // App.init resolves paths only. Build the isolated fixture after the
-    // launch view appears, under the same lease as the rest of startup.
-    static func demo(
-      fileURL: URL, knowledgeRoot: URL?, isUITest: Bool,
-      sessionRecovery: WorkbenchSessionRecovery? = nil
-    ) -> WorkbenchLaunchCoordinator {
-      let root = fileURL.deletingLastPathComponent()
-      let library =
-        knowledgeRoot ?? root.appendingPathComponent("KnowledgeLibrary", isDirectory: true)
-      return WorkbenchLaunchCoordinator(
-        persistence: WorkbenchPersistence(fileURL: fileURL),
-        knowledgeLibraryService: KnowledgeLibraryService(rootURL: library),
-        rssReaderFileURL: root.appendingPathComponent("RSSReader/reader.sqlite"),
-        managedAttachmentFileStore: ManagedAttachmentFileStore(
-          rootDirectoryURL: root.appendingPathComponent("ManagedAttachments", isDirectory: true)
-        ),
-        workspaceBackupDirectoryURL: root.appendingPathComponent(
-          WorkspaceBackupService.automaticBackupDirectoryName, isDirectory: true),
-        sessionRecovery: sessionRecovery,
-        prepareExplicitFiles: { paths in
-          try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
-          try ScreenshotDemoDataService.preparePersistence(
-            paths.persistence, resetsDraftRecovery: isUITest, discardsUnreadableFixture: isUITest)
-        }
-      )
-    }
-  #endif
 }

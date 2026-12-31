@@ -23,6 +23,8 @@ struct MarkdownComposerDraftAccess {
 
 @MainActor
 final class MarkdownComposerEditorSessionState: ObservableObject {
+  // Only the formatting toolbar observes whole-document statistics.
+  let statistics = MarkdownComposerStatisticsState()
   var completionInsertionState = MarkdownCompletionInsertionState()
   let commandTarget = MarkdownEditorCommandTarget()
   let liveEditingController = MacLiveEditingController()
@@ -186,7 +188,7 @@ struct MarkdownComposerSelectionActionState {
   var selectionAIActionTask: Task<Void, Never>?
   var selectionAIActionRequestID: UUID?
   var isInlineSelectionAIAction = false
-  var inlineGhostText = ""
+  var inlineGhostSuggestion: MarkdownGhostSuggestion?
   var inlineGhostTask: Task<Void, Never>?
   var inlineGhostRequestID: UUID?
   var aiPromptClipboardTask: Task<Void, Never>?
@@ -467,10 +469,7 @@ extension MacMarkdownComposerView {
     nonmutating set { selectionActionState.isInlineSelectionAIAction = newValue }
   }
 
-  var inlineGhostText: String {
-    get { selectionActionState.inlineGhostText }
-    nonmutating set { selectionActionState.inlineGhostText = newValue }
-  }
+  var inlineGhostText: String { selectionActionState.inlineGhostSuggestion?.text ?? "" }
 
   var inlineGhostTask: Task<Void, Never>? {
     get { selectionActionState.inlineGhostTask }

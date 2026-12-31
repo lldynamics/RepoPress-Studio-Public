@@ -4,6 +4,16 @@ import XCTest
 @testable import PublishingAICore
 
 final class AIChatCompletionAnthropicTests: XCTestCase {
+  func testUsageOverflowKeepsIndividualCountsForBothResponseModes() {
+    let usage = AnthropicUsage(inputTokens: .max, outputTokens: 1)
+    var stream = AnthropicStreamState()
+    stream.apply(usage: usage)
+    XCTAssertNil(usage.tokenUsage.totalTokens)
+    XCTAssertEqual(stream.tokenUsage?.promptTokens, Int.max)
+    XCTAssertEqual(stream.tokenUsage?.completionTokens, 1)
+    XCTAssertNil(stream.tokenUsage?.totalTokens)
+  }
+
   func testAnthropicCompleteUsesNativeMessagesHeadersAndCanonicalBody() async throws {
     let response = Data(
       #"{"id":"msg_1","model":"claude-test","content":[{"type":"text","text":"done"}],"usage":{"input_tokens":3,"output_tokens":5}}"#

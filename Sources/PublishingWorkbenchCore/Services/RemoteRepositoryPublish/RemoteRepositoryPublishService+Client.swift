@@ -364,7 +364,10 @@ extension RemoteRepositoryPublishService {
   func contentData(for file: PublishPackageFile) throws -> Data {
     switch file.kind {
     case .markdown:
-      return Data((file.content ?? "").utf8)
+      guard let content = file.content else {
+        throw RemoteRepositoryPublishError.missingSourceFile(file.repositoryPath)
+      }
+      return Data(content.utf8)
     case .image, .video:
       guard let sourceFilePath = file.sourceFilePath else {
         throw RemoteRepositoryPublishError.missingSourceFile(file.repositoryPath)

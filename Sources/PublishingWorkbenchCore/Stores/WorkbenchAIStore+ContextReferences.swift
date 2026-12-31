@@ -6,10 +6,10 @@ extension WorkbenchAIStore {
   /// are only choices; none of them is attached to a request until the user
   /// explicitly selects it.
   public func availableGeneralAIChatContextReferences(
-    windowID: UUID? = nil
+    windowID: UUID? = nil, localEndpoint: Bool = false
   ) -> [AIContextReference] {
     var references: [AIContextReference] = []
-    if let draft = store.selectedDraft {
+    if let draft = store.selectedDraft, localEndpoint || !draft.isPrivate {
       if let selection = store.activeEditorSelection,
         selection.draftID == draft.id,
         windowID == nil || selection.windowID == windowID,
@@ -42,7 +42,7 @@ extension WorkbenchAIStore {
       )
     }
     references.append(
-      contentsOf: store.visibleDrafts.prefix(30).map {
+      contentsOf: store.visibleDrafts.filter { localEndpoint || !$0.isPrivate }.prefix(30).map {
         .specifiedArticle(
           draftID: $0.id,
           title: $0.title,
@@ -73,17 +73,19 @@ extension WorkbenchAIStore {
         }
     )
     references.append(contentsOf: rssChatContextReferences())
-    return references
+    return references.filter { permitsChatReference($0, localEndpoint: localEndpoint) }
   }
 
   func approvedGeneralAIChatContextReferences(
-    _ references: [AIContextReference]
+    _ references: [AIContextReference], localEndpoint: Bool = false
   ) -> [AIContextReference] {
     var seen = Set<String>()
     return references.prefix(8).filter { reference in
       let rangeKey = reference.sourceRange.map { "\($0.location):\($0.length)" } ?? ""
       let key = "\(reference.kind.rawValue)|\(reference.resourceID ?? "")|\(rangeKey)"
-      guard seen.insert(key).inserted else { return false }
+      guard seen.insert(key).inserted,
+        permitsChatReference(reference, localEndpoint: localEndpoint)
+      else { return false }
 
       switch reference.kind {
       case .currentSelection:
@@ -128,9 +130,10 @@ extension WorkbenchAIStore {
 
   func explicitGeneralAIChatContextPromptSnapshot(
     references: [AIContextReference],
-    query: String? = nil
+    query: String? = nil, localEndpoint: Bool = false
   ) async -> AIContextPromptSnapshot? {
-    let approved = approvedGeneralAIChatContextReferences(references)
+    let approved = approvedGeneralAIChatContextReferences(
+      references, localEndpoint: localEndpoint)
     guard !approved.isEmpty else { return nil }
 
     var remaining = Self.explicitTotalCap
@@ -152,6 +155,7 @@ extension WorkbenchAIStore {
     }
 
     for reference in approved where remaining > 0 {
+      guard permitsChatReference(reference, localEndpoint: localEndpoint) else { return nil }
       switch reference.kind {
       case .currentSelection:
         guard
@@ -236,6 +240,7 @@ extension WorkbenchAIStore {
     windowID: UUID? = nil
   ) -> [AIContextReference] {
     let profile = store.profile(for: draft)
+    let localEndpoint = store.aiProviderConfig(for: profile).isLocalEndpoint
     let issues = store.preflightIssues(for: draft)
     var references: [AIContextReference] = []
 
@@ -275,7 +280,7 @@ extension WorkbenchAIStore {
     )
     references.append(
       contentsOf: store.visibleDrafts
-        .filter { $0.id != draft.id }
+        .filter { $0.id != draft.id && (localEndpoint || !$0.isPrivate) }
         .prefix(30)
         .map {
           .specifiedArticle(
@@ -302,12 +307,12 @@ extension WorkbenchAIStore {
         }
     )
     references.append(contentsOf: rssChatContextReferences())
-    return references
+    return references.filter { permitsChatReference($0, localEndpoint: localEndpoint) }
   }
 
   func approvedAIChatContextReferences(
     _ references: [AIContextReference],
-    for draft: ArticleDraft
+    for draft: ArticleDraft, localEndpoint: Bool = false
   ) -> [AIContextReference] {
     let profile = store.profile(for: draft)
     var seen = Set<String>()
@@ -317,7 +322,9 @@ extension WorkbenchAIStore {
           "\($0.location):\($0.length)"
         } ?? ""
       let key = "\(reference.kind.rawValue)|\(reference.resourceID ?? "")|\(rangeKey)"
-      guard seen.insert(key).inserted else { return false }
+      guard seen.insert(key).inserted,
+        permitsChatReference(reference, localEndpoint: localEndpoint)
+      else { return false }
 
       switch reference.kind {
       case .currentSelection:
@@ -358,9 +365,10 @@ extension WorkbenchAIStore {
   func explicitAIChatContextPromptSnapshot(
     references: [AIContextReference],
     draft: ArticleDraft,
-    query: String? = nil
+    query: String? = nil, localEndpoint: Bool = false
   ) async -> AIContextPromptSnapshot? {
-    let approved = approvedAIChatContextReferences(references, for: draft)
+    let approved = approvedAIChatContextReferences(
+      references, for: draft, localEndpoint: localEndpoint)
     guard !approved.isEmpty else { return nil }
 
     let profile = store.profile(for: draft)
@@ -385,6 +393,7 @@ extension WorkbenchAIStore {
     }
 
     for reference in approved where remaining > 0 {
+      guard permitsChatReference(reference, localEndpoint: localEndpoint) else { return nil }
       switch reference.kind {
       case .currentSelection:
         guard let range = reference.sourceRange?.nsRange else { continue }
@@ -542,54 +551,5 @@ extension WorkbenchAIStore {
     return issues.prefix(40).map { issue in
       "- [\(issue.severity.rawValue)] \(issue.title)：\(issue.message)"
     }.joined(separator: "\n")
-  }
-
-  public func aiChatImageAttachmentLoadResult(
-    for draft: ArticleDraft,
-    attachmentIDs: Set<UUID>
-  ) async -> AIChatImageAttachmentLoadResult {
-    let resolvedAttachments = draft.attachments.filter { attachmentIDs.contains($0.id) }
-    let resolvedAttachmentIDs = Set(resolvedAttachments.map(\.id))
-    let missingAttachmentIDs = attachmentIDs.subtracting(resolvedAttachmentIDs)
-      .sorted { $0.uuidString < $1.uuidString }
-    let attachmentLimit = AIPublishingChatImageAttachmentPresentation.maxSelectedImageCount
-    let attachmentsWithinLimit = Array(resolvedAttachments.prefix(attachmentLimit))
-    let overflowAttachments = resolvedAttachments.dropFirst(attachmentLimit)
-    let nonImageAttachments = attachmentsWithinLimit.filter { $0.mediaKind != .image }
-    let imageAttachments = attachmentsWithinLimit.filter { $0.mediaKind == .image }
-    let removedAttachmentName = CoreL10n.text("已移除的图片")
-
-    let result = await Task.detached(priority: .userInitiated) {
-      AIChatImageAttachmentLoader.loadResult(imageAttachments)
-    }.value
-    guard !Task.isCancelled else {
-      return AIChatImageAttachmentLoadResult(images: [], failures: [])
-    }
-
-    let nonImageFailures = nonImageAttachments.map { attachment in
-      AIChatImageAttachmentLoadFailure(
-        attachmentID: attachment.id,
-        filename: attachment.originalFilename,
-        reason: .notImage
-      )
-    }
-    let overflowFailures = overflowAttachments.map { attachment in
-      AIChatImageAttachmentLoadFailure(
-        attachmentID: attachment.id,
-        filename: attachment.originalFilename,
-        reason: .exceedsSelectionLimit
-      )
-    }
-    let missingFailures = missingAttachmentIDs.map { attachmentID in
-      AIChatImageAttachmentLoadFailure(
-        attachmentID: attachmentID,
-        filename: removedAttachmentName,
-        reason: .removedFromArticle
-      )
-    }
-    return AIChatImageAttachmentLoadResult(
-      images: result.images,
-      failures: result.failures + nonImageFailures + overflowFailures + missingFailures
-    )
   }
 }

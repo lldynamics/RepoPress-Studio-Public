@@ -121,7 +121,7 @@ public enum AIProviderPreset: String, Codable, CaseIterable, Identifiable, Senda
       // Historical model sentinel retained for legacy configuration reads.
       return Self.codexDefaultModel
     case .openAICompatible:
-      return "gpt-4.1-mini"
+      return OpenAILuna.id
     case .deepSeek:
       return "deepseek-v4-flash"
     case .anthropic:

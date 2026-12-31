@@ -58,9 +58,9 @@ def fail(message: str) -> None:
     raise SystemExit(f"release gate selection test: {message}")
 
 
-def listed_ids(mode: str) -> set[str]:
+def listed_ids(mode: str, *options: str) -> set[str]:
     completed = subprocess.run(
-        [str(GATE), mode, "--list"],
+        [str(GATE), mode, *options, "--list"],
         cwd=ROOT,
         text=True,
         capture_output=True,
@@ -316,6 +316,10 @@ def main() -> int:
         if has_test_command(check) and check.get("strictness") != "strict"
     }
 
+    for profile in ("direct", "all"):
+        missing = expected_tooling_ids - listed_ids("--profile", profile)
+        if missing:
+            fail(f"{profile} profile dropped declared tooling checks: {sorted(missing)}")
     if quick_ids != expected_quick_ids:
         fail(
             "quick selection differs from the manifest: "

@@ -151,7 +151,8 @@ extension BrowserWorkbenchSession {
     profile: SiteProfile, preparing: Bool
   ) -> Bool {
     let body = store.draftBodyEditorBuffer(for: current.id)
-    guard body.revision == baseline.body.revision, body.bodyMarkdown == baseline.body.bodyMarkdown
+    guard body.revision == baseline.body.revision,
+      body.hasSameSource(as: baseline.body.bodyMarkdown)
     else { return false }
     if version(current, store: store) == baseline.version { return true }
 
@@ -221,8 +222,9 @@ extension BrowserWorkbenchSession {
     defer { pendingPublishReceipts[planID] = nil }
     guard
       let result = await store.publishRepositoryWorktree(
-        plan.review, receiptID: planID,
-        buildConsent: nativeBuildConsent(for: draft, store: store, profile: plan.profile)),
+        plan.review,
+        buildConsent: nativeBuildConsent(for: draft, store: store, profile: plan.profile),
+        receiptID: planID),
       result.pushed
     else {
       throw BrowserWorkbenchFailure(status: 409, message: "未确认推送成功。请在 Mac 核对发布记录后再操作。")

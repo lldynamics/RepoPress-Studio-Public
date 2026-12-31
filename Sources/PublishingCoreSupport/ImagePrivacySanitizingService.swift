@@ -14,6 +14,7 @@ public enum ImagePrivacySensitiveMetadata: String, CaseIterable, Hashable, Senda
   case maker
   case xmp
   case photoshop
+  case formatMetadata
 }
 
 /// A value-only report of the metadata ImageIO can read from the first frame.
@@ -120,8 +121,12 @@ public struct ImagePrivacySanitizingService: Sendable {
   public init() {}
 
   public func inspect(at sourceURL: URL) throws -> ImagePrivacyInspection {
-    let source = try validatedSource(at: sourceURL)
-    return try inspection(for: source)
+    try inspect(data: readSource(at: sourceURL))
+  }
+
+  /// Inspect the exact bytes a bounded importer or publish review has captured.
+  package func inspect(data: Data) throws -> ImagePrivacyInspection {
+    try inspection(for: validatedSource(data: data), data: data)
   }
 
   @discardableResult
@@ -146,8 +151,28 @@ public struct ImagePrivacySanitizingService: Sendable {
       )
     }
 
-    let source = try validatedSource(at: sourceURL)
-    let originalInspection = try inspection(for: source)
+    let copy = try sanitizedCopy(of: readSource(at: sourceURL), name: destinationURL.path)
+    do {
+      _ = try ExclusiveFileWriter.write(
+        copy.data, under: destinationURL.deletingLastPathComponent(),
+        name: destinationURL.lastPathComponent)
+    } catch {
+      throw ImagePrivacySanitizingError.writeFailed(
+        path: destinationURL.path, reason: error.localizedDescription)
+    }
+    return ImagePrivacySanitizationResult(
+      sourceURL: sourceURL, destinationURL: destinationURL, method: copy.method,
+      originalInspection: copy.original, sanitizedInspection: copy.verified)
+  }
+
+  /// Return only a re-inspected copy. Callers can choose a collision-safe output
+  /// name atomically without reopening an external file or staging private bytes.
+  package func sanitizedCopy(of data: Data, name: String) throws -> (
+    data: Data, method: ImagePrivacySanitizationMethod, original: ImagePrivacyInspection,
+    verified: ImagePrivacyInspection
+  ) {
+    let source = try validatedSource(data: data)
+    let originalInspection = try inspection(for: source, data: data)
     guard originalInspection.frameCount == 1 else {
       throw ImagePrivacySanitizingError.multiFrameImage(
         frameCount: originalInspection.frameCount
@@ -160,77 +185,48 @@ public struct ImagePrivacySanitizingService: Sendable {
     let sourceProperties =
       CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
       ?? [:]
-    let metadataCopyOverrides = metadataCopyOverrides(for: sourceProperties)
-    let decodedProperties = decodedReencodeProperties(from: sourceProperties)
-    let sourceExtension = sourceURL.pathExtension
-    let stagingFilename =
-      sourceExtension.isEmpty
-      ? ".image-privacy-\(UUID().uuidString.lowercased()).stage"
-      : ".image-privacy-\(UUID().uuidString.lowercased()).stage.\(sourceExtension)"
-    let stagingURL = destinationURL.deletingLastPathComponent().appendingPathComponent(
-      stagingFilename
-    )
-    defer { try? fileManager.removeItem(at: stagingURL) }
-
-    let method: ImagePrivacySanitizationMethod
-    let sanitizedInspection: ImagePrivacyInspection
-    if writeMetadataCopy(
-      source: source,
-      imageType: imageType,
-      properties: metadataCopyOverrides,
-      to: stagingURL
-    ), let verifiedInspection = cleanInspection(at: stagingURL) {
-      method = .metadataCopy
-      sanitizedInspection = verifiedInspection
-    } else {
-      try? fileManager.removeItem(at: stagingURL)
-      guard
-        writeDecodedReencode(
-          source: source,
-          imageType: imageType,
-          properties: decodedProperties,
-          to: stagingURL
-        ), let verifiedInspection = cleanInspection(at: stagingURL)
-      else {
-        throw ImagePrivacySanitizingError.writeFailed(
-          path: destinationURL.path,
-          reason: "ImageIO 未能编码可复检的脱敏副本。"
-        )
+    let methods: [ImagePrivacySanitizationMethod] =
+      imageType as String == UTType.jpeg.identifier
+      ? [.metadataCopy, .decodedReencode] : [.decodedReencode]
+    for method in methods {
+      let buffer = NSMutableData()
+      guard let destination = CGImageDestinationCreateWithData(buffer, imageType, 1, nil)
+      else { continue }
+      if method == .metadataCopy {
+        CGImageDestinationAddImageFromSource(
+          destination, source, 0, metadataCopyOverrides(for: sourceProperties) as CFDictionary)
+      } else {
+        guard let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { continue }
+        CGImageDestinationAddImage(
+          destination, image, decodedReencodeProperties(from: sourceProperties) as CFDictionary)
       }
-      method = .decodedReencode
-      sanitizedInspection = verifiedInspection
+      guard CGImageDestinationFinalize(destination) else { continue }
+      let bytes = buffer as Data
+      guard let clean = CGImageSourceCreateWithData(bytes as CFData, nil) else { continue }
+      let verified = try inspection(for: clean, data: bytes)
+      guard !verified.requiresSanitization, verified.frameCount == 1,
+        verified.pixelWidth == originalInspection.pixelWidth,
+        verified.pixelHeight == originalInspection.pixelHeight,
+        (verified.orientation ?? 1) == (originalInspection.orientation ?? 1)
+      else { continue }
+      return (bytes, method, originalInspection, verified)
     }
-
-    do {
-      try fileManager.moveItem(at: stagingURL, to: destinationURL)
-    } catch {
-      throw ImagePrivacySanitizingError.writeFailed(
-        path: destinationURL.path,
-        reason: error.localizedDescription
-      )
-    }
-    return ImagePrivacySanitizationResult(
-      sourceURL: sourceURL,
-      destinationURL: destinationURL,
-      method: method,
-      originalInspection: originalInspection,
-      sanitizedInspection: sanitizedInspection
-    )
+    throw ImagePrivacySanitizingError.writeFailed(
+      path: name, reason: "ImageIO 未能编码可复检的脱敏副本。")
   }
 
-  private func validatedSource(at sourceURL: URL) throws -> CGImageSource {
-    let fileManager = FileManager.default
-    guard fileManager.isReadableFile(atPath: sourceURL.path),
-      let values = try? sourceURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
-      values.isRegularFile == true,
-      values.isSymbolicLink != true
-    else {
+  private func readSource(at sourceURL: URL) throws -> Data {
+    do {
+      return try SafeFileReader.data(at: sourceURL, maximumByteCount: 128 * 1024 * 1024)
+    } catch {
       throw ImagePrivacySanitizingError.sourceUnavailable(path: sourceURL.path)
     }
+  }
+
+  private func validatedSource(data bytes: Data) throws -> CGImageSource {
     guard
-      let source = CGImageSourceCreateWithURL(
-        sourceURL as CFURL,
-        [kCGImageSourceShouldCache: false] as CFDictionary
+      let source = CGImageSourceCreateWithData(
+        bytes as CFData, [kCGImageSourceShouldCache: false] as CFDictionary
       ), let imageType = CGImageSourceGetType(source)
     else {
       throw ImagePrivacySanitizingError.invalidImage(reason: "ImageIO 无法读取该文件。")
@@ -249,7 +245,7 @@ public struct ImagePrivacySanitizingService: Sendable {
     return source
   }
 
-  private func inspection(for source: CGImageSource) throws -> ImagePrivacyInspection {
+  private func inspection(for source: CGImageSource, data: Data) throws -> ImagePrivacyInspection {
     guard let imageType = CGImageSourceGetType(source) else {
       throw ImagePrivacySanitizingError.invalidImage(reason: "缺少图片类型。")
     }
@@ -261,55 +257,42 @@ public struct ImagePrivacySanitizingService: Sendable {
     }
     let width = properties[kCGImagePropertyPixelWidth] as? NSNumber
     let height = properties[kCGImagePropertyPixelHeight] as? NSNumber
-    guard let width, let height, width.intValue > 0, height.intValue > 0 else {
+    guard let width, let height, width.intValue > 0, height.intValue > 0,
+      width.intValue <= 16_384, height.intValue <= 16_384,
+      width.intValue * height.intValue <= 64_000_000
+    else {
       throw ImagePrivacySanitizingError.invalidImage(reason: "图片尺寸无效。")
     }
     let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue
+    var sensitive = sensitiveMetadata(in: properties)
+    if imageType as String == UTType.png.identifier, hasPNGText(data) {
+      sensitive.insert(.formatMetadata)
+    }
     return ImagePrivacyInspection(
       imageTypeIdentifier: imageType as String,
       pixelWidth: width.intValue,
       pixelHeight: height.intValue,
       orientation: orientation,
       frameCount: frameCount,
-      sensitiveMetadata: sensitiveMetadata(in: properties)
+      sensitiveMetadata: sensitive
     )
   }
 
-  private func writeMetadataCopy(
-    source: CGImageSource,
-    imageType: CFString,
-    properties: [CFString: Any],
-    to destinationURL: URL
-  ) -> Bool {
-    guard
-      let destination = CGImageDestinationCreateWithURL(
-        destinationURL as CFURL,
-        imageType,
-        1,
-        nil
-      )
-    else { return false }
-    CGImageDestinationAddImageFromSource(destination, source, 0, properties as CFDictionary)
-    return CGImageDestinationFinalize(destination)
-  }
-
-  private func writeDecodedReencode(
-    source: CGImageSource,
-    imageType: CFString,
-    properties: [CFString: Any],
-    to destinationURL: URL
-  ) -> Bool {
-    try? FileManager.default.removeItem(at: destinationURL)
-    guard let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
-      let destination = CGImageDestinationCreateWithURL(
-        destinationURL as CFURL,
-        imageType,
-        1,
-        nil
-      )
-    else { return false }
-    CGImageDestinationAddImage(destination, image, properties as CFDictionary)
-    return CGImageDestinationFinalize(destination)
+  // ImageIO does not expose every application-defined PNG text keyword.
+  private func hasPNGText(_ data: Data) -> Bool {
+    data.withUnsafeBytes { bytes in
+      var offset = 8
+      while bytes.count - offset >= 12 {
+        let size = Int(
+          UInt32(bigEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self)))
+        guard size <= bytes.count - offset - 12 else { return true }
+        let type = String(decoding: bytes[(offset + 4)..<(offset + 8)], as: UTF8.self)
+        if ["tEXt", "iTXt", "zTXt"].contains(type) { return true }
+        if type == "IEND" { return false }
+        offset += 12 + size
+      }
+      return true
+    }
   }
 
   private func sensitiveMetadata(in properties: [CFString: Any]) -> Set<
@@ -327,6 +310,12 @@ public struct ImagePrivacySanitizingService: Sendable {
 
     for (key, value) in properties {
       let name = key as String
+      if name.hasPrefix("{"), name != "{TIFF}", name != "{Exif}",
+        let fields = value as? [String: Any],
+        fields.values.contains(where: containsText)
+      {
+        result.insert(.formatMetadata)
+      }
       if name.localizedCaseInsensitiveContains("maker"), containsMetadata(value) {
         result.insert(.maker)
       }
@@ -378,20 +367,20 @@ public struct ImagePrivacySanitizingService: Sendable {
       kCGImageProperty8BIMDictionary: deleteValue,
       kCGImagePropertyTIFFDictionary: deleteValue,
     ]
-    for key in properties.keys where (key as String).localizedCaseInsensitiveContains("maker") {
+    for key in properties.keys
+    where (key as String).hasPrefix("{")
+      || (key as String).localizedCaseInsensitiveContains("maker")
+    {
       overrides[key] = deleteValue
     }
     return overrides
   }
 
-  private func cleanInspection(at url: URL) -> ImagePrivacyInspection? {
-    do {
-      let inspection = try inspect(at: url)
-      guard inspection.sensitiveMetadata.isEmpty else { return nil }
-      return inspection
-    } catch {
-      return nil
-    }
+  private func containsText(_ value: Any) -> Bool {
+    if let text = value as? String { return !text.isEmpty }
+    if let fields = value as? [String: Any] { return fields.values.contains(where: containsText) }
+    if let fields = value as? [Any] { return fields.contains(where: containsText) }
+    return false
   }
 
   private func containsSensitiveExifMetadata(_ value: Any?) -> Bool {

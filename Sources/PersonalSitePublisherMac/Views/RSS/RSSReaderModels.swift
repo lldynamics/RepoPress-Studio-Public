@@ -92,3 +92,32 @@ struct RSSReaderFilterChangeToken: Equatable {
     )
   }
 }
+
+/// View reads are pure. Explicit translation requests and successful writes promote a value.
+struct RSSReaderRecentValues<Key: Hashable, Value> {
+  let capacity: Int
+  private var recency: [Key] = []
+  private var values: [Key: Value] = [:]
+
+  init(capacity: Int) { self.capacity = max(1, capacity) }
+  subscript(key: Key) -> Value? { values[key] }
+
+  @discardableResult
+  mutating func touch(_ key: Key) -> Bool {
+    guard values[key] != nil else { return false }
+    recency.removeAll { $0 == key }
+    recency.append(key)
+    return true
+  }
+
+  mutating func insert(_ value: Value, for key: Key) {
+    values[key] = value
+    touch(key)
+    if recency.count > capacity { values.removeValue(forKey: recency.removeFirst()) }
+  }
+
+  mutating func removeValue(forKey key: Key) {
+    values.removeValue(forKey: key)
+    recency.removeAll { $0 == key }
+  }
+}

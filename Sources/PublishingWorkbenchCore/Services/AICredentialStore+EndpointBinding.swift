@@ -47,10 +47,11 @@ extension AICredentialStore {
   }
 
   func endpointMatches(_ identifier: String?, forConnectionProfileID id: UUID) -> Bool {
-    guard let expected = identifier?.trimmedForPublishing.nilIfEmpty else { return true }
+    guard let identifier else { return true }
+    guard let expected = identifier.trimmedForPublishing.nilIfEmpty else { return false }
     let map = connectionEndpointIdentifiers()
     guard let existing = map[id.uuidString.lowercased()]?.trimmedForPublishing.nilIfEmpty else {
-      return true
+      return false
     }
     return existing == expected
   }
@@ -59,12 +60,9 @@ extension AICredentialStore {
     _ storedEndpoint: String?,
     expected identifier: String?
   ) -> Bool {
-    guard let expected = identifier?.trimmedForPublishing.nilIfEmpty,
-      let stored = storedEndpoint?.trimmedForPublishing.nilIfEmpty
-    else {
-      return true
-    }
-    return stored == expected
+    guard let identifier else { return true }
+    guard let expected = identifier.trimmedForPublishing.nilIfEmpty else { return false }
+    return storedEndpoint?.trimmedForPublishing.nilIfEmpty == expected
   }
 
   func setBoundEndpoint(_ identifier: String, forConnectionProfileID id: UUID) {

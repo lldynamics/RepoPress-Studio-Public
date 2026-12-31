@@ -181,9 +181,20 @@ final class OperationLogPresentationTests: XCTestCase {
     )
   }
 
+  func testExportPropagatesEncodingFailureAndStillAllowsAnEmptySelection() throws {
+    XCTAssertThrowsError(
+      try OperationLogExportDocument.exportData(for: [
+        entry("example", title: "Sample", dayOffset: 0)
+      ]) { _ in
+        throw CocoaError(.fileWriteUnknown)
+      })
+    let data = try OperationLogExportDocument.exportData(for: [])
+    XCTAssertEqual(try JSONDecoder().decode([String].self, from: data), [])
+  }
+
   func testExportContainsOnlySafePresentationFields() throws {
     let internalID = "operationEvent:cbfbcd53-b2d5-4cbb-b9f9-3fb84d7799be"
-    let data = OperationLogExportDocument.exportData(
+    let data = try OperationLogExportDocument.exportData(
       for: [
         entry(
           internalID,

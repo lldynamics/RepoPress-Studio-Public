@@ -6,6 +6,7 @@ struct AIChatContextInspectorContent: View {
   let actions: AIChatContextInspectorActions
   let isAIKeyMissing: Bool
   let configureAIConnection: () -> Void
+  let onStreamingUpdate: (UUID) -> Void
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
@@ -14,7 +15,8 @@ struct AIChatContextInspectorContent: View {
           context: conversation,
           actions: actions,
           isAIKeyMissing: isAIKeyMissing,
-          configureAIConnection: configureAIConnection
+          configureAIConnection: configureAIConnection,
+          onStreamingUpdate: onStreamingUpdate
         )
         AIChatRelatedSuggestionsInspectorSection(context: conversation, actions: actions)
       } else if isAIKeyMissing {

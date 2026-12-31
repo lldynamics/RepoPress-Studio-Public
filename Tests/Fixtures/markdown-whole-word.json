@@ -1,0 +1,9 @@
+[
+  {"text":"「编辑器」中的编辑器和编辑器_1。编辑器！","query":"编辑器","replacement":"工具","count":2,"expected":"「工具」中的编辑器和编辑器_1。工具！"},
+  {"text":"abc编辑器abc ２编辑器 编辑器٣ _编辑器","query":"编辑器","replacement":"工具","count":0,"expected":"abc编辑器abc ２编辑器 编辑器٣ _编辑器"},
+  {"text":"中editor文 editor 📝editor! editor_key editor2","query":"editor","replacement":"tool","count":2,"expected":"中editor文 tool 📝tool! editor_key editor2"},
+  {"text":"café caféine «CAFÉ» café_٣","query":"café","replacement":"茶","caseSensitive":false,"count":2,"expected":"茶 caféine «茶» café_٣"},
+  {"text":"abc cat scatter cat_1 cat","query":"cat","replacement":"dog","count":2,"expected":"abc dog scatter cat_1 dog"},
+  {"text":"《文1》 甲文2 文3a 📝文4","query":"文([0-9])","regex":true,"replacement":"第$1篇","count":2,"expected":"《第1篇》 甲文2 文3a 📝第4篇"},
+  {"text":"[a+b] xa+b a+by (a+b)","query":"a+b","replacement":"sum","count":2,"expected":"[sum] xa+b a+by (sum)"}
+]

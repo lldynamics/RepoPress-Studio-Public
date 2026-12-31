@@ -45,6 +45,99 @@ private final class SyncRecoveryPhaseRecorder: Sendable {
 }
 
 final class PublishingSyncCoreModuleTests: XCTestCase {
+  func testBatchedTreeQueriesMatchLiteralPathsAndRejectIncompleteOrUnexpectedRecords() throws {
+    let oid = String(repeating: "a", count: 40)
+    let names = ["folder/[1]*.md", "tab\t中文.md"]
+    let rows = names.map { "100644 blob \(oid)\t\($0)\0" }
+    func queries(_ text: String) -> RepositorySyncFileQueries {
+      RepositorySyncFileQueries(
+        output: { _ in text }, invalidLocal: RepositorySafeSyncError.unsafeLocalChanges)
+    }
+    let entries = try queries(rows.reversed().joined()).entries(for: names, in: .tree(oid))
+    XCTAssertEqual(entries[names[0]]?.blobOID, oid)
+    XCTAssertEqual(entries[names[1]]?.mode, "100644")
+    for malformed in [
+      "", rows[0], rows[0] + rows[0], rows.joined() + rows[0],
+      String(rows.joined().dropLast()), rows[0] + "broken\0",
+      rows[0] + "120000 blob \(oid)\t\(names[1])\0",
+      rows[0] + "100644 tree \(oid)\t\(names[1])\0",
+      rows[0] + "100644 blob bad\t\(names[1])\0",
+      rows[0] + "100644 blob \(oid)\tother.md\0",
+    ] {
+      XCTAssertThrowsError(try queries(malformed).entries(for: names, in: .tree(oid)))
+    }
+    XCTAssertThrowsError(
+      try queries("100644 blob \(oid)\té.md\0").entries(for: ["e\u{301}.md"], in: .tree(oid)))
+    let staged = try queries("100755 \(oid) 0\t\(names[0])\0").entries(for: names, in: .index)
+    XCTAssertEqual(staged[names[0]]?.mode, "100755")
+    XCTAssertNil(staged[names[1]])
+    for invalid in ["100644 \(oid) 2", "160000 \(oid) 0", "100644 bad 0"] {
+      XCTAssertThrowsError(
+        try queries("\(invalid)\t\(names[0])\0").entries(for: names, in: .index))
+    }
+  }
+
+  func testGitBatchBoundsAndByteDistinctPathsAcrossBatches() throws {
+    var batches: [[String]] = []
+    let oid = String(repeating: "a", count: 40)
+    let queries = RepositorySyncFileQueries(
+      output: { arguments in
+        let paths = Array(arguments.dropFirst(5))
+        batches.append(paths)
+        return paths.map { "100644 blob \(oid)\t\($0)\0" }.joined()
+      }, invalidLocal: RepositorySafeSyncError.unsafeLocalChanges)
+    let long = String(repeating: "文", count: 6000)
+    let first = "é.md"
+    let second = "e\u{301}.md"
+    let result = try queries.entries(for: [long, long, long + "2"], in: .tree(oid))
+    XCTAssertEqual(result.count, 2)
+    XCTAssertEqual(batches, [[long], [long + "2"]])
+    batches.removeAll()
+    XCTAssertThrowsError(try queries.entries(for: [long + long], in: .tree(oid)))
+    XCTAssertTrue(batches.isEmpty)
+    let distinct = [first] + (0..<128).map { "file\($0)" } + [second]
+    XCTAssertThrowsError(try queries.entries(for: distinct, in: .tree(oid)))
+    XCTAssertEqual(batches.map(\.count), [128])
+  }
+
+  func testWorktreeBatchRequiresExactAttributeAndHashReplies() throws {
+    let oid = String(repeating: "b", count: 64)
+    let paths = ["a.md", "b.md"]
+    let attrs = paths.map { "\($0)\0filter\0unspecified\0\($0)\0working-tree-encoding\0unset\0" }
+    func blobs(_ attributes: String, _ hashes: String) throws -> [String: String] {
+      let queries = RepositorySyncFileQueries(
+        output: { $0.first == "check-attr" ? attributes : hashes },
+        invalidLocal: RepositorySafeSyncError.unsafeLocalChanges)
+      return try queries.worktreeBlobs(paths)
+    }
+    let complete = "\(oid)\n\(oid)\n"
+    XCTAssertEqual(try blobs(attrs.joined(), complete), ["a.md": oid, "b.md": oid])
+    for bad in [
+      attrs[0], attrs.reversed().joined(), attrs.joined() + attrs[0],
+      attrs.joined().replacingOccurrences(of: "unset", with: "set"),
+    ] {
+      XCTAssertThrowsError(try blobs(bad, complete))
+    }
+    for bad in ["\(oid)\n", "\(oid)\nbad\n", complete + "\(oid)\n", String(complete.dropLast())] {
+      XCTAssertThrowsError(try blobs(attrs.joined(), bad))
+    }
+  }
+
+  func testPathIndexMatchesExactAncestorsDescendantsAndVolumeCaseRules() throws {
+    let root = FileManager.default.temporaryDirectory
+    let comparison = try RepositorySyncPathComparison(root: root)
+    let paths = ["docs", "docs.md", "Docs/new.md", "docs/new.md", "docs/new.md/inside", "other"]
+    let index = try RepositorySyncPathComparison.Index(paths: paths, root: root)
+    for probe in ["docs/", "docs/new.md", "docs/v1", "docs2", "dOcs/new.md", "other"] {
+      let key = comparison.key(probe)
+      let expected = paths.indices.filter {
+        let other = comparison.key(paths[$0])
+        return key == other || key.hasPrefix(other + "/") || other.hasPrefix(key + "/")
+      }
+      XCTAssertEqual(index.overlappingIndices(for: probe), expected)
+    }
+  }
+
   func testCommandBuilderMapsDecisionsAndQuotesHostileShellInputs() {
     let builder = RepositorySyncCommandBuilder()
 

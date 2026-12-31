@@ -10,6 +10,53 @@ import XCTest
 
 @MainActor
 final class WritingTabsAndSplitPreviewTests: XCTestCase {
+  func testSwitchingAcrossOverflowingTabsRevealsActiveTab() async throws {
+    let ids = (0..<14).map { _ in UUID() }
+    func bar(active: Int) -> WritingWorkspaceTabBarView {
+      WritingWorkspaceTabBarView(
+        items: ids.enumerated().map { index, id in
+          WritingTabDisplayItem(
+            id: id, title: "Long running article series, chapter \(index)", isPinned: false,
+            isPreview: false, isPrimaryPane: index == active, isSecondaryPane: false,
+            isActive: index == active)
+        },
+        comparisonCandidates: [], isSplitActive: false, isDualScrollSyncEnabled: .constant(false),
+        isCompactHeaderEnabled: .constant(false), onSelectTab: { _ in }, onTogglePin: { _ in },
+        onCloseTab: { _ in }, onCloseUnpinned: {}, onCloseOthers: { _ in },
+        onOpenInSplit: { _ in }, onSwapSplitPanes: {}, onCloseSplit: {})
+    }
+    let host = NSHostingView(rootView: bar(active: 0))
+    let window = NSWindow(
+      contentRect: NSRect(x: -1_000, y: 20, width: 520, height: 80),
+      styleMask: [.titled], backing: .buffered, defer: false)
+    window.contentView = host
+    window.orderFront(nil)
+    defer { window.orderOut(nil) }
+    func horizontalScroll(in view: NSView) -> NSScrollView? {
+      if let scroll = view as? NSScrollView { return scroll }
+      for subview in view.subviews {
+        if let scroll = horizontalScroll(in: subview) { return scroll }
+      }
+      return nil
+    }
+    host.layoutSubtreeIfNeeded()
+    let scroll = try XCTUnwrap(horizontalScroll(in: host))
+    let document = try XCTUnwrap(scroll.documentView)
+    XCTAssertGreaterThan(document.bounds.width, 2 * scroll.contentSize.width)
+    for index in [ids.count - 1, 0] {
+      host.rootView = bar(active: index)
+      let deadline = ContinuousClock.now + .seconds(2)
+      func visible() -> Bool {
+        let rect = scroll.documentVisibleRect
+        return index == 0 ? rect.minX < 10 : rect.maxX >= document.bounds.width - 10
+      }
+      while !visible(), ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(15))
+      }
+      XCTAssertTrue(visible(), "Tab \(index) outside \(scroll.documentVisibleRect)")
+    }
+  }
+
   func testOnlyAnActiveSingleUnpinnedArticleCanShareTheToolbar() {
     func tab(pinned: Bool = false, active: Bool = true) -> WritingTabDisplayItem {
       WritingTabDisplayItem(

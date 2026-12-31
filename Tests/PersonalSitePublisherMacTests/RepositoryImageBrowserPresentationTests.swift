@@ -187,6 +187,32 @@ final class RepositoryImageBrowserPresentationTests: XCTestCase {
   }
 
   @MainActor
+  func testImportReportSurvivesRefreshButDoesNotFollowTheUserToAnotherRepository() {
+    let session = RepositoryImageBrowserSession()
+    let source = RepositoryImageInventorySource(
+      profileID: UUID(), repositoryPath: "/site-a", assetRoot: "static")
+    session.prepare(for: source, preferredDraftID: nil)
+    let report = RepositoryImageImportReport(items: [
+      .init(filename: "camera.jpg", outcome: .failed("fixture")),
+      .init(
+        filename: "larger.jpg",
+        outcome: .imported(.init(name: "larger.jpg", privacy: .sanitized, savedBytes: -5))),
+    ])
+    session.importReport = report
+    session.apply(
+      .init(
+        profileID: source.profileID, repositoryRootPath: source.repositoryPath,
+        assetRootPath: source.assetRoot, assets: []))
+    session.prepare(for: source, preferredDraftID: nil)
+    XCTAssertEqual(session.importReport, report)
+    XCTAssertEqual(session.importReport?.savedBytes, -5)
+    session.prepare(
+      for: .init(profileID: source.profileID, repositoryPath: "/site-b", assetRoot: "static"),
+      preferredDraftID: nil)
+    XCTAssertNil(session.importReport)
+  }
+
+  @MainActor
   func testInspectorAndKeyboardUseTheirOwnSnapshotOrderDuringRefresh() {
     let session = RepositoryImageBrowserSession()
     let assets = projectionAssets(count: 5)

@@ -56,6 +56,30 @@ def main() -> int:
             "schemaVersion": 1, "uncheckedSendable": [], "forcedOperations": [],
             "optionalOperations": [], "optionalOperationRules": [],
         }
+        for section in ("optionalOperations", "optionalOperationRules", "forcedOperations"):
+            forced = section == "forcedOperations"
+            op = "try!" if forced else "try?"
+            rule = {"file": "Sources/Fixture.swift", "contains": "reviewedCall",
+                    "rationale": "fixture", **({"kind": op} if forced else {"category": "parsing"})}
+            exceptions = {**empty, section: [rule]}
+            for suffix in (" // reviewedCall", " /* reviewedCall */", '; print("reviewedCall")'):
+                source.write_text(f"{op} otherCall(){suffix}\n", encoding="utf-8")
+                result = run_gate(root, exceptions)
+                assert result.returncode and f"unreviewed {op}" in result.stderr, result.stderr
+        for marker in ("removeItem", "moveItem", "replaceItem", "persist", "migrate"):
+            rule = {"file": "Sources/*", "category": "parsing", "contains": "optionalCall",
+                    "rationale": "Only non-mutating operations should be accepted."}
+            source.write_text("try? optionalCall(\n" + " // wrap\n" * 10 + marker + "())\n")
+            result = run_gate(root, {**empty, "optionalOperationRules": [rule]})
+            assert result.returncode and "unreviewed try?" in result.stderr, result.stderr
+        source.write_text("struct Clean {}\n")
+        stale = run_gate(root, {**empty, "optionalOperationRules": [rule]})
+        assert stale.returncode and "stale try? rule" in stale.stderr, stale.stderr
+        exact = {"file": "Sources/Fixture.swift", "category": "temporaryCleanup",
+                 "contains": "try? files.removeItem(at: temp)", "occurrences": 1, "rationale": "Fixture."}
+        source.write_text((exact["contains"] + "\n") * 2)
+        duplicate = run_gate(root, {**empty, "optionalOperations": [exact]})
+        assert duplicate.returncode and "occurrence count changed" in duplicate.stderr, duplicate.stderr
         for content, expected in conversion_cases:
             source.write_text(content + "\n", encoding="utf-8")
             result = run_gate(root, empty)
@@ -213,7 +237,8 @@ def main() -> int:
         rss_source.parent.mkdir(parents=True)
         rss_source.write_text(
             "func projectLinks() {\n"
-            "  let nodes = try? document.nodes(forXPath: \"//a[@href]\")\n"
+            "  let linkXPath = \"//a[@href]\"\n"
+            "  let nodes = try? document.nodes(forXPath: linkXPath)\n"
             "  _ = nodes\n"
             "}\n",
             encoding="utf-8",
@@ -226,7 +251,7 @@ def main() -> int:
                 {
                     "file": "Sources/PersonalSitePublisherMac/Support/RSSInspectorContent.swift",
                     "category": "parsing",
-                    "contains": "let nodes = try? document.nodes(forXPath: \"//a[@href]\")",
+                    "contains": "let nodes = try? document.nodes(forXPath: linkXPath)",
                     "rationale": "The bounded local projection returns no links when XPath parsing fails.",
                 }
             ],
@@ -238,7 +263,8 @@ def main() -> int:
 
         rss_source.write_text(
             "func projectImages() {\n"
-            "  let nodes = try? document.nodes(forXPath: \"//img[@src]\")\n"
+            "  let imageXPath = \"//img[@src]\"\n"
+            "  let nodes = try? document.nodes(forXPath: imageXPath)\n"
             "  _ = nodes\n"
             "}\n",
             encoding="utf-8",

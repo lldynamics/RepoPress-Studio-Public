@@ -4,6 +4,36 @@ import XCTest
 @testable import PublishingWorkbenchCore
 
 final class RepositoryImageInventoryServiceTests: XCTestCase {
+  func testImportKeepsExistingImageAndRejectsInvalidLocationsAndFormats() throws {
+    let root = try temporaryDirectory()
+    let outside = try temporaryDirectory()
+    var profile = SiteProfile.defaultProfile
+    profile.localRepositoryRootPath = root.path
+    profile.assetRoot = "static"
+    let assets = root.appendingPathComponent("static")
+    try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+    let service = RepositoryImageInventoryService()
+    let inventory = try service.inventory(drafts: [], profile: profile)
+    let image = outside.appendingPathComponent("photo.png")
+    let png = try TestWorkbenchFactory.makePNG(red: 1, green: 0, blue: 0)
+    try png.write(to: image)
+    func save(_ url: URL, _ folder: String) throws -> String {
+      try service.importImage(url, folder: folder, inventory: inventory, profile: profile)
+    }
+    XCTAssertEqual(try save(image, "static"), "photo.png")
+    XCTAssertEqual(try save(image, "static"), "photo-2.png")
+    XCTAssertEqual(try Data(contentsOf: assets.appendingPathComponent("photo.png")), png)
+    XCTAssertThrowsError(try save(image, "static/../other"))
+    let link = assets.appendingPathComponent("shortcut")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+    XCTAssertThrowsError(try save(image, "static/shortcut"))
+    let alias = outside.appendingPathComponent("other.png")
+    try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: image)
+    XCTAssertThrowsError(try save(alias, "static"))
+    try Data("plain".utf8).write(to: image)
+    XCTAssertThrowsError(try save(image, "static"))
+  }
+
   func testInventoryScansOnlySupportedRegularImagesAndBuildsArticleReferences() throws {
     let rootURL = try temporaryDirectory()
     let imageDirectory = rootURL.appendingPathComponent("static/images/2026", isDirectory: true)
@@ -557,9 +587,21 @@ extension RepositoryImageInventoryServiceTests {
     XCTAssertEqual(plan.edits.first?.imageCount, 2)
     XCTAssertEqual(store.draft(for: original.id), original)
     XCTAssertTrue(store.draftVersions.isEmpty)
+    var checkpointSequence: UInt64?
     let saved = try await store.applyRepositoryImageConsolidation(
-      plan, selected: [original.id], isCurrent: { true })
+      plan, selected: [original.id],
+      isCurrent: {
+        if !store.versions(for: original.id).isEmpty {
+          checkpointSequence = store.persistenceStore.successfulSaveSequence
+        }
+        return true
+      })
     XCTAssertTrue(saved)
+    let checkpoint = try XCTUnwrap(checkpointSequence)
+    XCTAssertGreaterThan(checkpoint, 0)
+    XCTAssertEqual(
+      store.persistenceStore.successfulSaveSequence, checkpoint + 1,
+      "Only the edited documents need a save after their recovery versions are confirmed.")
     let changed = try XCTUnwrap(store.draft(for: original.id))
     XCTAssertEqual(changed.coverAttachmentID, original.coverAttachmentID)
     XCTAssertEqual(changed.attachments.first?.id, original.attachments.first?.id)
@@ -576,6 +618,18 @@ extension RepositoryImageInventoryServiceTests {
         try Data(contentsOf: folder.appendingPathComponent(name)),
         Data(repeating: 11, count: 70_000))
     }
+  }
+
+  func testConsolidationRevalidatesSelectionAfterSavingRecovery() async throws {
+    let (store, plan, original, _) = try await consolidationFixture()
+    do {
+      _ = try await store.applyRepositoryImageConsolidation(
+        plan, selected: [original.id],
+        isCurrent: { store.versions(for: original.id).isEmpty })
+      XCTFail("A changed selection was applied after the checkpoint")
+    } catch AssetReferenceRepairError.stalePreview {}
+    XCTAssertEqual(store.versions(for: original.id).first?.draft, original)
+    XCTAssertEqual(store.draft(for: original.id), original)
   }
 
   func testConsolidationRejectsChangedImagesAndPendingInputBeforeMutation() async throws {

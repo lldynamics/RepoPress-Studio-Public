@@ -10,7 +10,7 @@ import { crc32 } from 'node:zlib';
 import { promisify } from 'node:util';
 import { zipEntryHeaders, zipDirectoryEnd, extractZipEntries, extractReadableHTML, htmlToMarkdown } from './document-extractors.mjs';
 import { WorkbenchError } from './errors.mjs';
-import { buildArticleFrontMatter, parseMarkdownDocument, quickExtractTitle, serializeMarkdownDocument } from './front-matter.mjs';
+import { buildArticleFrontMatter, parseMarkdownDocument, quickExtractTitle } from './front-matter.mjs';
 import { renderMarkdownPreview } from './markdown-preview.mjs';
 import { fileID, maximumMarkdownBytes } from './markdown-store.mjs';
 import { safeRemoteFetch } from './ssrf-fetch.mjs';

@@ -28,7 +28,7 @@ extension LocalSitePreviewExecutionFingerprint {
 
   public static func requiresSingleLaunchAuthorization(for siteKind: SiteKind) -> Bool {
     switch siteKind {
-    case .quartz, .jekyll, .vitePress, .mkDocs: true
+    case .quartz, .jekyll, .vitePress, .mkDocs, .astro, .nextJS, .docusaurus: true
     default: false
     }
   }
@@ -132,6 +132,12 @@ extension LocalSitePreviewExecutionFingerprint {
       break
     case .zola, .foam:
       break
+    }
+    if [.astro, .nextJS, .docusaurus].contains(siteKind) {
+      paths += ["package-lock.json", "yarn.lock", "pnpm-lock.yaml", ".pnpmfile.cjs", "bun.lock"]
+      for name in ["vite", "postcss", "tailwind"] {
+        paths += ["js", "ts", "mjs", "cjs", "mts", "cts"].map { "\(name).config.\($0)" }
+      }
     }
     return Array(Set(paths)).sorted()
   }

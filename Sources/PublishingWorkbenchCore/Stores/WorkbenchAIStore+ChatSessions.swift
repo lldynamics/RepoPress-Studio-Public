@@ -3,6 +3,7 @@ import Foundation
 struct AIAuthorizedPublishingChatAttempt {
   let transport: AIPreparedPublishingChatTransport
   let authorization: AIOutboundPayloadTransportAuthorization
+  let historyAccess: AIChatHistoryAccess
   let knowledgeAuthorizationBindings: [KnowledgeAuthorizationBinding]
   let knowledgePolicy: KnowledgeRetrievalPolicy
   let providerConfig: AIProviderConfig
@@ -349,84 +350,6 @@ extension WorkbenchAIStore {
     store.setAIChatRunning(true)
     store.setAIChatMessage(statusMessage)
     return operationID
-  }
-
-  func assembledAIChatRequest(
-    for draft: ArticleDraft,
-    conversationIdentity: AIChatConversationIdentity,
-    privacyService: AIOutboundPayloadPrivacyService,
-    knowledgeContextAssembly: AIKnowledgeContextAssembly = .derive,
-    originatingWindowID: UUID? = nil
-  ) async -> AIPublishingChatRequest {
-    let session =
-      aiChatSessionState(for: conversationIdentity)
-      ?? AIPublishingChatSessionState()
-    let artifacts = await store.aiPublishingRequestArtifacts(for: draft)
-    let focusedParagraph = session.focusedParagraphID.flatMap { focusedID in
-      AIPublishingChatDraftParagraphParser.extract(from: artifacts.draft.bodyMarkdown).first {
-        $0.id == focusedID
-      }
-    }
-    let editorSelection =
-      validatedEditorSelection(for: artifacts.draft, windowID: originatingWindowID)
-    let latestQuestion = session.messages.last(where: { $0.role == .user })?.content
-    let explicitContextReferences =
-      session.messages.last(where: { $0.role == .user })?.contextReferences ?? []
-    let explicitContextPrompt: String?
-    let knowledgeContext: KnowledgeContextSnapshot?
-    switch knowledgeContextAssembly {
-    case .derive:
-      let explicitSnapshot = await explicitAIChatContextPromptSnapshot(
-        references: explicitContextReferences, draft: artifacts.draft, query: latestQuestion)
-      explicitContextPrompt = explicitSnapshot?.prompt
-      let skipAutoKnowledge =
-        session.contextMode == .site
-        && AIPublishingAssistantService.isProtectedChatEdit(latestUserText: latestQuestion ?? "")
-      let automaticContext: KnowledgeContextSnapshot? =
-        skipAutoKnowledge
-        ? nil
-        : await store.knowledgeContext(
-          query: knowledgeQuery(
-            draft: artifacts.draft,
-            selectedText: editorSelection?.selectedText ?? focusedParagraph?.text,
-            instruction: latestQuestion),
-          policy: session.knowledgePolicy)
-      knowledgeContext = mergedAIKnowledgeContext(
-        automatic: automaticContext,
-        explicitBindings: explicitSnapshot?.authorizationBindings ?? [])
-    case .frozenKnowledge(let frozenContext):
-      let explicitSnapshot = await explicitAIChatContextPromptSnapshot(
-        references: explicitContextReferences, draft: artifacts.draft, query: latestQuestion)
-      explicitContextPrompt = explicitSnapshot?.prompt
-      knowledgeContext = mergedAIKnowledgeContext(
-        automatic: frozenContext,
-        explicitBindings: explicitSnapshot?.authorizationBindings ?? [])
-    case .frozen(let frozenContext, let frozenPrompt):
-      explicitContextPrompt = frozenPrompt
-      knowledgeContext = frozenContext
-    }
-    return privacyService.makeRedactedChatRequest(
-      draft: artifacts.draft,
-      profile: artifacts.profile,
-      messages: session.messages,
-      contextMode: session.contextMode,
-      knowledgePolicy: session.knowledgePolicy,
-      knowledgeContext: knowledgeContext,
-      modelGrade: session.modelGrade,
-      reasoningLevel: session.reasoningLevel,
-      selectedModel: session.selectedModel.nilIfEmpty,
-      preflightIssues: artifacts.preflightIssues,
-      publishPackage: artifacts.publishPackage,
-      remoteReviewDraft: artifacts.remoteReviewDraft,
-      workflowContext: artifacts.workflowContext,
-      focusedParagraph: focusedParagraph,
-      editorSelection: editorSelection,
-      explicitContextReferences: explicitContextReferences,
-      explicitContextPrompt: explicitContextPrompt,
-      relatedSuggestions: store.relatedArticleSuggestions(for: artifacts.draft),
-      automationDraftVersions: Dictionary(
-        uniqueKeysWithValues: store.drafts.map { ($0.id, $0.updatedAt) })
-    )
   }
 
   /// Reuses the first retrieval result and keeps explicit @ references in the
@@ -807,14 +730,10 @@ extension WorkbenchAIStore {
 
     cacheCurrentAIChatSessionForAIStore()
     let now = Date()
-    let branchTitle = aiChatConversationTitle.map {
-      String("\($0) · 分支".prefix(80))
-    }
+    let branchTitle = aiChatConversationTitle.map { String("\($0) · 分支".prefix(80)) }
     let branchMessages = agentSafeBranchMessages(
-      Array(store.aiChatMessages.prefix(index + 1)),
-      at: now
-    )
-    let conversation = AIConversation(
+      Array(store.aiChatMessages.prefix(index + 1)), at: now)
+    var conversation = AIConversation(
       draftID: draftID,
       title: branchTitle,
       messages: branchMessages,
@@ -826,6 +745,7 @@ extension WorkbenchAIStore {
       focusedParagraphID: aiChatFocusedParagraphID,
       createdAt: now
     ).prepared()
+    conversation.requiresLocalModel = requiresLocalHistory(activeAIChatConversation(for: draftID))
     aiConversations.append(conversation)
     activeAIConversationIDsByDraftID[draftID] = conversation.id
     applyCurrentAIChatSession(conversation.sessionState)
@@ -907,6 +827,7 @@ extension WorkbenchAIStore {
       return nil
     }
 
+    guard allowsArticleHistory(for: chatDraft) else { return nil }
     aiChatManualRetryState = nil
     return await regenerateLastAIChatReply(
       draft: chatDraft,
@@ -933,6 +854,7 @@ extension WorkbenchAIStore {
       store.setAIChatMessage("当前对话还没有用户消息。")
       return nil
     }
+    guard allowsArticleHistory(for: chatDraft) else { return nil }
     cacheCurrentAIChatSessionForAIStore()
     guard let conversationIdentity = aiChatConversationIdentity(for: chatDraft.id) else {
       store.setAIChatMessage("找不到可重新生成的 AI 对话。")

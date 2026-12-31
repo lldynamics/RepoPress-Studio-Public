@@ -12,7 +12,7 @@ extension AIChatCompletionClient {
     let limits = modelBudget.flatMap {
       $0.matchesConfiguration(config) ? $0.limits(for: resolvedModel) : nil
     }
-    return AIChatRequestTokenBudget(model: resolvedModel, modelLimits: limits)
+    return AIChatRequestTokenBudget(model: resolvedModel, config: config, modelLimits: limits)
   }
 
   /// Reuses discovery evidence without refreshing it or accessing credentials.

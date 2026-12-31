@@ -11,7 +11,7 @@ enum WorkspaceQuickSearchScope: Equatable {
 /// The command palette is the one search entry point. These scopes select
 /// local search corpora. Article results include live Markdown bodies;
 /// no scope sends a query to an AI/provider.
-enum WorkspaceUnifiedSearchScope: String, CaseIterable, Identifiable, Sendable {
+enum WorkspaceUnifiedSearchScope: String, CaseIterable, Identifiable, Codable, Sendable {
   case all
   case articles
   case resources

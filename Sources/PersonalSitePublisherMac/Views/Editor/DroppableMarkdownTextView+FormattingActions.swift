@@ -293,6 +293,35 @@ extension DroppableMarkdownTextView {
         xRadius: cornerRadius,
         yRadius: cornerRadius
       )
+      if case .image = drawing.content, let image = drawing.image {
+        let caption = visibleImageCaptions[drawing.key]
+        let region = drawing.frame.insetBy(dx: 1, dy: 4)
+        var bounds = region
+        if caption != nil { bounds.size.height -= 23 }
+        if let rect = MarkdownInlineImageLayout.fittedRect(image: image.size, in: bounds) {
+          NSGraphicsContext.saveGraphicsState()
+          NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8).addClip()
+          image.draw(
+            in: rect, from: .zero, operation: .sourceOver,
+            fraction: inlineImageReveal.opacity(for: drawing),
+            respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
+          NSGraphicsContext.restoreGraphicsState()
+          if let caption {
+            let style = NSMutableParagraphStyle()
+            style.alignment = .center
+            style.lineBreakMode = .byTruncatingTail
+            let label = NSRect(x: region.minX, y: rect.maxY + 5, width: region.width, height: 18)
+            (caption as NSString).draw(
+              in: label,
+              withAttributes: [
+                .font: NSFont.systemFont(ofSize: 12),
+                .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: style,
+              ])
+          }
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        continue
+      }
       MarkdownInlineAttachmentPresentationStyle.backgroundColor.setFill()
       cardPath.fill()
 
@@ -342,11 +371,16 @@ extension DroppableMarkdownTextView {
           dx: MarkdownInlineAttachmentPresentationStyle.formulaHorizontalInset,
           dy: MarkdownInlineAttachmentPresentationStyle.formulaVerticalInset
         )
-        MarkdownInlineFormulaPresentation.attributedString(
-          for: source,
-          fontSize: fontSize
-        ).draw(
-          with: contentRect,
+        let formula = MarkdownInlineFormulaPresentation.attributedString(
+          for: source, fontSize: fontSize)
+        let height = ceil(
+          formula.boundingRect(
+            with: NSSize(width: contentRect.width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading]
+          ).height)
+        let padding = max(0, (contentRect.height - height) * 0.5)
+        formula.draw(
+          with: contentRect.insetBy(dx: 0, dy: padding),
           options: [
             .usesLineFragmentOrigin,
             .usesFontLeading,

@@ -7,7 +7,7 @@ import Foundation
 struct SiteLinkAuditSnapshotKey: Equatable, Sendable {
   let profile: SiteProfile
   let inputGeneration: UInt64
-  private let bodies: [DraftMarkdownSnapshot]
+  private let bodies: [UUID: [DraftMarkdownSnapshot]]
 
   init(
     profile: SiteProfile,
@@ -16,8 +16,14 @@ struct SiteLinkAuditSnapshotKey: Equatable, Sendable {
   ) {
     self.profile = profile
     self.inputGeneration = inputGeneration
-    bodies = drafts.map { DraftMarkdownSnapshot(id: $0.id, markdown: $0.bodyMarkdown) }
-      .sorted { $0.id.uuidString < $1.id.uuidString }
+    // Order changes do not change links. Grouping also preserves multiple
+    // occurrences of a legacy duplicate ID in their original relative order.
+    var byID: [UUID: [DraftMarkdownSnapshot]] = [:]
+    byID.reserveCapacity(drafts.count)
+    for draft in drafts {
+      byID[draft.id, default: []].append(.init(id: draft.id, markdown: draft.bodyMarkdown))
+    }
+    bodies = byID
   }
 }
 

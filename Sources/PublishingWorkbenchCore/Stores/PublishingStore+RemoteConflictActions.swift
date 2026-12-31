@@ -571,7 +571,7 @@ extension PublishingStore {
     store: WorkbenchStore
   ) {
     guard plan.hasChanges else { return }
-    plan.mergePlan.replacedDrafts.forEach(recordAutomaticVersionIfNeeded)
+    recordAutomaticVersionsIfNeeded(for: plan.mergePlan.replacedDrafts)
     drafts = plan.mergePlan.drafts
     for draftID in plan.updatedDraftIDs {
       guard let updated = drafts.first(where: { $0.id == draftID }) else { continue }

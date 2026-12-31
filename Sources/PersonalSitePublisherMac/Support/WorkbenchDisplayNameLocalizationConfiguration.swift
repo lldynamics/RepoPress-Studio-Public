@@ -1,3 +1,4 @@
+import Foundation
 import PublishingBackupCore
 import PublishingWorkbenchCore
 
@@ -59,6 +60,27 @@ extension SiteKind {
     case .jekyll: "Jekyll"
     case .docusaurus: "Docusaurus"
     case .mkDocs: "MkDocs"
+    }
+  }
+}
+
+extension MarkdownFrontMatterEditingIssue {
+  var workbenchMessage: String {
+    switch self {
+    case .invalidDelimiter:
+      return String(localized: "起止分隔符缺失或与当前站点的 Front Matter 格式不匹配。")
+    case .concurrentBodyChange:
+      return String(localized: "另一窗口已修改正文；恢复原文仍保留，未覆盖另一窗口的内容。")
+    case .malformedLine(let line):
+      return String(localized: "第 \(line) 行不是有效的键值格式。")
+    case .missingDate:
+      return String(localized: "缺少必需的 date 字段。")
+    case .invalidDate:
+      return String(localized: "date 字段不是有效日期。")
+    case .invalidDraftFlag:
+      return String(localized: "draft 字段必须使用有效的布尔值。")
+    case .invalidVisibility:
+      return String(localized: "visibility 字段不是受支持的可见性值。")
     }
   }
 }

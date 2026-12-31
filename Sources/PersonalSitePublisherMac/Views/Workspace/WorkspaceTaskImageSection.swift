@@ -82,10 +82,12 @@ struct ArticleCoverPicker: View {
 
         if let current {
           if let path = current.sourceFilePath, path.hasPrefix("/") {
-            Color.clear.frame(height: 100)
+            Color.clear.aspectRatio(1200.0 / 630, contentMode: .fit)
               .overlay {
-                WorkbenchThumbnailView(fileURL: URL(fileURLWithPath: path), maxPixelSize: 512)
-                  .id(current.id)
+                WorkbenchThumbnailView(
+                  fileURL: URL(fileURLWithPath: path), maxPixelSize: 768, contentMode: .fit
+                )
+                .id(current.id)
               }
               .clipShape(RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
               .accessibilityElement(children: .ignore)
@@ -277,5 +279,120 @@ private struct ImageMetadataEditorRow: View {
     .accessibilityElement(children: .contain)
     .accessibilityLabel("图片元数据 \(attachment.originalFilename)")
     .accessibilityValue(item?.fileExists == false ? "源图缺失" : "源图可用")
+  }
+}
+
+/// An explicit cover change never edits Markdown or removes the previous asset.
+@MainActor
+struct ArticleCoverImport {
+  @Binding var draft: ArticleDraft
+  let store: WorkbenchStore
+
+  func save(_ data: Data) async throws {
+    let original = draft
+    let site = store.profile(for: original)
+    guard !store.isPersistenceRecoveryWriteProtected,
+      !store.privateContentDisplay(for: original).isMasked,
+      store.draft(for: original.id)?.editorMetadataRevision == original.editorMetadataRevision
+    else { throw CocoaError(.userCancelled) }
+    let fileStore = store.managedAttachmentFileStore
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("cover-\(UUID()).png")
+    try data.write(to: url, options: .withoutOverwriting)
+    defer {
+      do {
+        try FileManager.default.removeItem(at: url)
+      } catch let error as CocoaError where error.code == .fileNoSuchFile {
+        // The temporary copy is already gone.
+      } catch {
+        // Keep the import result and avoid logging the draft title or file path.
+        NSLog("Could not remove the temporary share cover (code %ld).", (error as NSError).code)
+      }
+    }
+    var attachment = try await store.makeAttachment(
+      from: url, draft: original, fileStore: fileStore)
+    attachment.altText = original.title
+    var updated = original
+    updated.attachments.append(attachment)
+    updated.coverAttachmentID = attachment.id
+    guard draft.id == original.id, draft.siteProfileID == original.siteProfileID,
+      draft.title == original.title, draft.coverAttachmentID == original.coverAttachmentID,
+      draft.attachments == original.attachments, !store.privateContentDisplay(for: draft).isMasked,
+      store.profile(for: draft).name == site.name, !store.isPersistenceRecoveryWriteProtected,
+      !Task.isCancelled, store.updateDraftMetadataFromEditor(updated)
+    else {
+      if let path = attachment.sourceFilePath,
+        !store.drafts.contains(where: { $0.attachments.contains { $0.sourceFilePath == path } })
+      {
+        try fileStore.discardStoredFile(at: URL(fileURLWithPath: path))
+      }
+      throw CocoaError(.userCancelled)
+    }
+    guard let saved = store.draft(for: original.id) else { return }
+    store.scheduleImageWorkbenchCachesRefresh(for: saved, force: true)
+    store.refreshSEOSocialPreview(for: saved)
+  }
+}
+
+struct ArticleShareCoverButton: View {
+  @Binding var draft: ArticleDraft
+  let store: WorkbenchStore
+  @State private var showsCoverSheet = false
+  @State private var feedback = WorkbenchActionFeedback()
+
+  var body: some View {
+    Button {
+      showsCoverSheet = true
+    } label: {
+      Label {
+        Text("制作分享封面")
+      } icon: {
+        WorkbenchCompletionIcon(
+          symbol: feedback.succeeded ? "checkmark.circle.fill" : "photo.badge.plus",
+          revision: feedback.revision, succeeded: feedback.succeeded)
+      }
+    }
+    .buttonStyle(.link)
+    .disabled(store.isPersistenceRecoveryWriteProtected)
+    .workbenchFeedbackExpiry($feedback)
+    .sheet(isPresented: $showsCoverSheet) {
+      StudioCoverSheet(title: draft.title, site: store.profile(for: draft).name) { data in
+        try await ArticleCoverImport(draft: $draft, store: store).save(data)
+        feedback.record(success: true)
+      }
+    }
+  }
+}
+
+extension ImageCoverPublishState {
+  var systemImage: String {
+    switch self {
+    case .ready:
+      return "star.circle.fill"
+    case .disabled:
+      return "star.slash"
+    case .privateSuppressed:
+      return "lock.shield"
+    case .missingCover:
+      return "star"
+    case .missingAttachment:
+      return "xmark.octagon"
+    case .missingPublishPath:
+      return "exclamationmark.triangle"
+    case .missingSource:
+      return "photo.badge.exclamationmark"
+    }
+  }
+
+  var color: Color {
+    switch self {
+    case .ready:
+      return WorkbenchTheme.success
+    case .disabled, .privateSuppressed:
+      return WorkbenchTheme.neutral
+    case .missingCover, .missingPublishPath:
+      return WorkbenchTheme.warning
+    case .missingAttachment, .missingSource:
+      return WorkbenchTheme.risk
+    }
   }
 }

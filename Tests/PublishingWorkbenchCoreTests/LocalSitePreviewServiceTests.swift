@@ -1,3 +1,4 @@
+import CoreServices
 import XCTest
 import os
 
@@ -843,6 +844,13 @@ final class LocalSitePreviewServiceTests: XCTestCase {
     XCTAssertTrue(trustStore.isAuthorized(try XCTUnwrap(replacementPlan.executionIdentity)))
   }
 
+  func testExecutableFrameworksRequireFreshLaunchConsent() {
+    for kind in [SiteKind.astro, .nextJS, .docusaurus] {
+      XCTAssertTrue(
+        LocalSitePreviewExecutionFingerprint.requiresSingleLaunchAuthorization(for: kind))
+    }
+  }
+
   func testManifestChangeRevokesThePreviouslyAuthorizedExecutionIdentity() throws {
     let rootURL = try temporaryDirectory(named: "local-preview-manifest-change")
     defer { try? FileManager.default.removeItem(at: rootURL) }
@@ -1578,7 +1586,31 @@ final class LocalSitePreviewServiceTests: XCTestCase {
       plan.diagnostics.dependencies.contains { $0.id == "script" && $0.status == .available })
   }
 
+  // start() installs the stream and directory descriptors on a utility queue.
+  // Measure event delivery only after the watched directories are registered.
+  private func startWatcher(
+    _ watcher: LocalSitePreviewFileWatcher, directories: Int,
+    file: StaticString = #filePath, line: UInt = #line
+  ) async {
+    watcher.start()
+    await watcher.flushPendingFileEvents()
+    XCTAssertEqual(watcher.watchedDirectoryCount, directories, file: file, line: line)
+  }
+
   func testPreviewFileWatcherIgnoresGeneratedAndDependencyDirectories() async throws {
+    let created = UInt32(kFSEventStreamEventFlagItemCreated)
+    func covered(_ flags: UInt32, modified: TimeInterval = 1, changed: TimeInterval = 1) -> Bool {
+      LocalSitePreviewFileWatcher.isCoveredCreation(
+        flags: flags, modified: modified, changed: changed, lastRefresh: 2)
+    }
+    XCTAssertTrue(covered(created))
+    XCTAssertFalse(covered(created, modified: 2))
+    XCTAssertFalse(covered(created, changed: 3))
+    XCTAssertFalse(covered(UInt32(kFSEventStreamEventFlagItemModified)))
+    XCTAssertFalse(covered(created | UInt32(kFSEventStreamEventFlagMustScanSubDirs)))
+    XCTAssertFalse(covered(created | UInt32(kFSEventStreamEventFlagItemRenamed)))
+    XCTAssertFalse(covered(created | UInt32(kFSEventStreamEventFlagItemRemoved)))
+
     let rootURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("local-preview-watcher-\(UUID().uuidString)", isDirectory: true)
     let sourceURL = rootURL.appendingPathComponent("content", isDirectory: true)
@@ -1588,30 +1620,43 @@ final class LocalSitePreviewServiceTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: rootURL) }
 
     let changeExpectation = expectation(description: "source change is observed")
+    let laterChange = expectation(description: "a subsequent source edit is still delivered")
     let state = LockedWatcherTestState()
     let watcher = LocalSitePreviewFileWatcher(rootPath: rootURL.path) {
       let shouldFulfill = state.recordChange()
       if shouldFulfill {
         changeExpectation.fulfill()
+      } else if state.changeCount == 2 {
+        laterChange.fulfill()
       }
     }
-    watcher.start()
-    try await Task.sleep(for: .milliseconds(250))
-    XCTAssertLessThanOrEqual(watcher.watchedDirectoryCount, 2)
+    await startWatcher(watcher, directories: 2)
+    try await waitForFileEventDelivery(in: nodeModulesURL) {
+      await watcher.flushPendingFileEvents()
+    }
+    XCTAssertEqual(state.changeCount, 0, "a dependency change must not trigger a reload")
 
     for index in 0..<5 {
       try Data("# post \(index)".utf8).write(
         to: sourceURL.appendingPathComponent("post-\(index).md")
       )
     }
+    // Directory descriptors and the FSEvents daemon report the same burst.
+    // Request the buffered events before checking the watcher's coalescing.
+    await watcher.flushPendingFileEvents()
     await fulfillment(of: [changeExpectation], timeout: 2)
     try await Task.sleep(for: .milliseconds(450))
     let sourceChangeCount = state.changeCount
     XCTAssertEqual(sourceChangeCount, 1, "a file-event burst should be delivered once")
 
     try Data("dependency".utf8).write(to: nodeModulesURL.appendingPathComponent("package.js"))
+    await watcher.flushPendingFileEvents()
     try await Task.sleep(for: .milliseconds(450))
     XCTAssertEqual(state.changeCount, sourceChangeCount)
+    try Data("another edit".utf8).write(to: sourceURL.appendingPathComponent("later.md"))
+    await watcher.flushPendingFileEvents()
+    await fulfillment(of: [laterChange], timeout: 2)
+    XCTAssertEqual(state.changeCount, 2)
     watcher.stop()
   }
 
@@ -1638,8 +1683,7 @@ final class LocalSitePreviewServiceTests: XCTestCase {
         break
       }
     }
-    watcher.start()
-    try await Task.sleep(for: .milliseconds(250))
+    await startWatcher(watcher, directories: 1)
 
     try Data("# ordinary content".utf8).write(to: rootURL.appendingPathComponent("post.md"))
     await fulfillment(of: [contentChange], timeout: 2)
@@ -1675,7 +1719,7 @@ final class LocalSitePreviewServiceTests: XCTestCase {
       }
     }
 
-    watcher.start()
+    await startWatcher(watcher, directories: 1)
     await fulfillment(of: [changeExpectation], timeout: 2)
     watcher.stop()
   }
@@ -1691,17 +1735,17 @@ final class LocalSitePreviewServiceTests: XCTestCase {
     let watcher = LocalSitePreviewFileWatcher(rootPath: rootURL.path) {
       _ = state.recordChange()
     }
-    watcher.start()
-    try await Task.sleep(for: .milliseconds(250))
+    await startWatcher(watcher, directories: 1)
 
     try Data("old generation".utf8).write(to: rootURL.appendingPathComponent("old.md"))
     try await Task.sleep(for: .milliseconds(50))
     watcher.stop()
-    watcher.start()
+    await startWatcher(watcher, directories: 1)
     try await Task.sleep(for: .milliseconds(450))
     XCTAssertEqual(state.changeCount, 0)
 
     try Data("new generation".utf8).write(to: rootURL.appendingPathComponent("new.md"))
+    await watcher.flushPendingFileEvents()
     try await Task.sleep(for: .milliseconds(450))
     XCTAssertEqual(state.changeCount, 1)
     watcher.stop()
@@ -1724,11 +1768,7 @@ final class LocalSitePreviewServiceTests: XCTestCase {
         _ = state.recordChange()
       }
       weakWatcher = watcher
-      watcher.start()
-      for _ in 0..<20 where watcher.watchedDirectoryCount == 0 {
-        try await Task.sleep(for: .milliseconds(25))
-      }
-      XCTAssertEqual(watcher.watchedDirectoryCount, 1)
+      await startWatcher(watcher, directories: 1)
 
       let expectedSuffix = "/" + rootURL.lastPathComponent
       for fd: Int32 in 3..<2048 {

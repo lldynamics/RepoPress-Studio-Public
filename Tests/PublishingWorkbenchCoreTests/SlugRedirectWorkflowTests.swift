@@ -465,6 +465,26 @@ final class SlugRedirectWorkflowTests: XCTestCase {
     XCTAssertFalse(store.versions(for: source.id).isEmpty)
   }
 
+  func testAliasResolutionKeepsPendingRoutesWhenRecoveryCannotBeRetained() throws {
+    let store = try TestWorkbenchFactory.makeStore(prefix: "AliasRetention")
+    let target = ArticleDraft(
+      siteProfileID: store.activeProfileID, title: "New", slug: "updated",
+      aliases: ["/legacy/"], pendingSlugRedirectPaths: ["/old/"], permalink: "/new/")
+    store.setDrafts([target])
+    XCTAssertNotNil(store.slugChangeImpact(for: target.id))
+    let history = (0..<DraftLifecycleService.maximumVersionsPerDraft).map { index in
+      var old = target
+      old.bodyMarkdown = "Old \(index)"
+      return DraftVersionSnapshot(draft: old, capturedAt: .distantFuture, reason: .manual)
+    }
+    store.publishingStore.draftVersions = history
+    let result = store.addAliasesForPendingSlugChange(draftID: target.id)
+    XCTAssertFalse(result.wasApplied)
+    XCTAssertEqual(store.draft(for: target.id)?.aliases, target.aliases)
+    XCTAssertEqual(store.draft(for: target.id)?.pendingSlugRedirectPaths, ["/old/"])
+    XCTAssertEqual(store.draftVersions.map(\.id), history.map(\.id))
+  }
+
   func testAliasResolutionWritesFrontMatterMetadataWithoutChangingReferences() throws {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
@@ -495,6 +515,9 @@ final class SlugRedirectWorkflowTests: XCTestCase {
     XCTAssertTrue(result.wasApplied)
     XCTAssertEqual(store.draft(for: target.id)?.aliases, ["/posts/old-route/"])
     XCTAssertEqual(store.draft(for: target.id)?.pendingSlugRedirectPaths, [])
+    let original = try XCTUnwrap(store.versions(for: target.id).first?.draft)
+    XCTAssertTrue(original.aliases.isEmpty)
+    XCTAssertEqual(original.pendingSlugRedirectPaths, ["/posts/old-route/"])
     XCTAssertEqual(store.draft(for: source.id)?.bodyMarkdown, "[old](/posts/old-route/)")
   }
 

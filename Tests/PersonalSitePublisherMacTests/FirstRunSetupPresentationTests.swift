@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 
 @testable import PersonalSitePublisherMac
@@ -110,7 +111,7 @@ final class FirstRunSetupPresentationTests: XCTestCase {
     )
     XCTAssertEqual(
       FirstRunSetupPath.allCases.map(\.title),
-      ["连接已有仓库", "从 GitHub/GitLab 克隆", "暂不配置站点"]
+      ["拖入或选择博客文件夹", "从 GitHub/GitLab 克隆", "先写一篇本地草稿"]
     )
     XCTAssertEqual(
       FirstRunSetupPath.allCases.map(\.destination),
@@ -489,5 +490,218 @@ extension KeychainTokenStore {
     KeychainTokenStore(
       service: "PersonalSitePublisherMac.Tests.\(accountPrefix).\(UUID().uuidString)",
       accountPrefix: accountPrefix, inMemory: true)
+  }
+}
+
+extension FirstRunSetupPresentationTests {
+  @MainActor
+  func testGeneratedCoverKeepsBodyAndPriorAttachmentAndRejectsOldRevision() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: root.appendingPathComponent("store.json")),
+      safeMode: true, knowledgeStartsAutomaticServices: false,
+      managedAttachmentFileStore: ManagedAttachmentFileStore(
+        rootDirectoryURL: root.appendingPathComponent("attachments")),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
+    var original = try XCTUnwrap(store.selectedDraft)
+    original.title = "湖边手记"
+    original.bodyMarkdown = "保留这段正文。"
+    store.updateDraft(original)
+    let initial = try XCTUnwrap(store.selectedDraft)
+    let first = ArticleCoverImport(draft: .constant(initial), store: store)
+    let png = try StudioCoverCard(theme: .lake, title: initial.title, site: "示例站点").png()
+    try await first.save(png)
+    let one = try XCTUnwrap(store.selectedDraft)
+    let previous = try XCTUnwrap(one.attachments.last)
+    XCTAssertEqual(one.coverAttachmentID, previous.id)
+    XCTAssertEqual(previous.altText, initial.title)
+    try await ArticleCoverImport(draft: .constant(one), store: store).save(
+      StudioCoverCard(theme: .camp, title: initial.title, site: "示例站点").png())
+    let two = try XCTUnwrap(store.selectedDraft)
+    XCTAssertEqual(two.bodyMarkdown, initial.bodyMarkdown)
+    XCTAssertEqual(two.attachments.count, initial.attachments.count + 2)
+    XCTAssertTrue(two.attachments.contains(previous))
+    XCTAssertEqual(two.coverAttachmentID, two.attachments.last?.id)
+    XCTAssertNotEqual(two.coverAttachmentID, previous.id)
+    for attachment in two.attachments.suffix(2) {
+      let path = try XCTUnwrap(attachment.sourceFilePath)
+      XCTAssertTrue(FileManager.default.isReadableFile(atPath: path))
+      let temporaryURL = FileManager.default.temporaryDirectory
+        .appendingPathComponent(attachment.originalFilename)
+      XCTAssertFalse(FileManager.default.fileExists(atPath: temporaryURL.path))
+    }
+    do {
+      try await first.save(png)
+      XCTFail("A stale cover must not overwrite a later edit")
+    } catch let error as CocoaError {
+      XCTAssertEqual(error.code, .userCancelled)
+    }
+    XCTAssertEqual(store.selectedDraft?.coverAttachmentID, two.coverAttachmentID)
+    XCTAssertEqual(store.selectedDraft?.attachments, two.attachments)
+  }
+
+  #if DEBUG
+    func testShowcaseUsesIsolatedCopiesAndLeavesAutomationArticleAlone() throws {
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+      defer { try? FileManager.default.removeItem(at: root) }
+      let assets = (StudioArtwork.covers + StudioArtwork.diagrams).compactMap(\.url)
+      let persistence = WorkbenchPersistence(fileURL: root.appendingPathComponent("studio.json"))
+      try ScreenshotDemoDataService.preparePersistence(
+        persistence, resetsDraftRecovery: false, editorialAssets: assets)
+      let initial = try XCTUnwrap(persistence.load())
+      let showcase = try XCTUnwrap(initial.drafts.first { $0.title.hasPrefix("湖边手记") })
+      XCTAssertEqual(showcase.coverAttachmentID, showcase.attachments.first?.id)
+      XCTAssertFalse(showcase.bodyMarkdown.hasPrefix("# "))
+      XCTAssertEqual(showcase.slug, "morning-at-the-lake")
+      XCTAssertEqual(initial.drafts.flatMap(\.attachments).count, 14)
+      for image in initial.drafts.flatMap(\.attachments) {
+        let path = try XCTUnwrap(image.sourceFilePath)
+        XCTAssertTrue(path.hasPrefix(root.path + "/"))
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)).count, Int(image.byteSize))
+      }
+      try ScreenshotDemoDataService.preparePersistence(
+        persistence, resetsDraftRecovery: true, editorialAssets: assets)
+      let fixture = try XCTUnwrap(
+        persistence.load()?.drafts.first { $0.title == "RepoPress Studio 发布流程" })
+      XCTAssertTrue(fixture.bodyMarkdown.hasPrefix("# RepoPress Studio 发布流程"))
+    }
+  #endif
+}
+
+@MainActor
+final class StudioEntryPointTests: XCTestCase {
+  private func makeStore(at root: URL) -> WorkbenchStore {
+    WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: root.appendingPathComponent("studio.json")),
+      safeMode: true, knowledgeStartsAutomaticServices: false,
+      managedAttachmentFileStore: ManagedAttachmentFileStore(
+        rootDirectoryURL: root.appendingPathComponent("attachments")),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
+  }
+
+  func testFirstRunShowsAllWritingPathsAndForwardsLocalDraftOnce() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = makeStore(at: root)
+    var choices: [FirstRunSetupPath] = []
+    let view = FirstRunSetupView(
+      store: store,
+      finish: {
+        choices.append($0.path)
+        return .completed
+      }, skip: { XCTFail("Writing must not skip setup") })
+    let fixture = EditorAccessibilityFixture(view, width: 740, height: 620)
+    defer { fixture.tearDown() }
+    let identifiers = [
+      "first-run-choose-blog-folder", "first-run-write-local-draft", "first-run-open-clone",
+      "first-run-open-publishing-rehearsal", "first-run-experience-simple",
+      "first-run-experience-blog", "first-run-experience-professional",
+    ]
+    try await fixture.wait {
+      identifiers.allSatisfy { fixture.element(identifier: $0) != nil }
+    }
+    XCTAssertTrue(choices.isEmpty)
+    try fixture.press(identifier: "first-run-write-local-draft")
+    try await fixture.wait { choices == [.localDrafts] }
+  }
+
+  func testReturningFromHomePreservesBothOpenArticles() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = makeStore(at: root)
+    let primary = ArticleDraft(siteProfileID: store.activeProfileID, title: "First", slug: "first")
+    let second = ArticleDraft(siteProfileID: store.activeProfileID, title: "Second", slug: "second")
+    store.setDrafts([primary, second])
+    let tabs = WorkspaceWritingTabsState(initialDraftID: primary.id)
+    tabs.openInSecondaryPane(second.id, pinPrimary: true)
+    let selected = tabs.activeDraftID
+    let original = tabs.tabs
+    let session = WorkspaceWindowSession(
+      selectedSection: .writing, selectedDraftID: selected, writingTabsState: tabs)
+    let router = WorkspaceSceneCommandRouter()
+    let sidebar = EditorAccessibilityFixture(
+      WritingDraftColumn(
+        store: store, isCompact: true, selectedDraftID: selected,
+        onSelectDraft: { _ in XCTFail("Home must preserve the selected article") },
+        onFocusDraft: { _, _ in }, writingListState: session.writingListState
+      )
+      .environmentObject(router)
+      .environment(\.workspaceWindowSession, session), width: 320, height: 850)
+    defer { sidebar.tearDown() }
+    try await sidebar.wait { sidebar.element(identifier: "writing-open-home") != nil }
+    XCTAssertFalse(tabs.isShowingWritingHome)
+    try sidebar.press(identifier: "writing-open-home")
+    try await sidebar.wait { tabs.isShowingWritingHome }
+    let view = WritingMultiDocumentWorkspaceView(
+      store: store, selectedDraftID: selected, windowSession: session, tabsState: tabs
+    )
+    .environment(\.workspaceWindowID, session.windowID)
+    .environment(\.workspaceWindowSession, session)
+    .environmentObject(WorkbenchLocalSitePreviewFeatureFacade(store: store))
+    .environmentObject(router)
+    let fixture = EditorAccessibilityFixture(view, width: 960, height: 720)
+    defer { fixture.tearDown() }
+    try await fixture.wait { fixture.element(identifier: "writing-home-resume") != nil }
+    try fixture.press(identifier: "writing-home-resume")
+    try await fixture.wait { !tabs.isShowingWritingHome }
+    XCTAssertEqual(tabs.tabs, original)
+    XCTAssertEqual(tabs.primaryDraftID, primary.id)
+    XCTAssertEqual(tabs.secondaryDraftID, second.id)
+    XCTAssertEqual(tabs.activeDraftID, selected)
+  }
+
+  func testWritingHomeDoesNotStartPreflightOrReuseStaleResults() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = makeStore(at: root)
+    let site = store.activeProfileID
+    let draft = ArticleDraft(siteProfileID: site, title: "Home", slug: "home")
+    store.setDrafts([draft])
+    let current = try XCTUnwrap(store.draft(for: draft.id))
+    let queue = store.draftTaskQueue
+    queue.invalidateAll()
+    let priorAudit = store.siteLinkAuditRefreshKey
+    XCTAssertEqual(store.writingHomeDrafts().map { $0.draft.id }, [draft.id])
+    XCTAssertNil(queue.cachedState(for: current, profileID: site))
+    XCTAssertEqual(store.siteLinkAuditRefreshKey, priorAudit)
+
+    let projected = try XCTUnwrap(store.draftTaskQueueStates(for: [current])[draft.id])
+    XCTAssertEqual(queue.cachedState(for: current, profileID: site), projected)
+    XCTAssertNil(queue.cachedState(for: current, profileID: UUID()))
+    var edited = current
+    edited.updatedAt = current.updatedAt.addingTimeInterval(1)
+    XCTAssertNil(queue.cachedState(for: edited, profileID: site))
+    var restricted = current
+    restricted.visibility = .private
+    XCTAssertNil(queue.cachedState(for: restricted, profileID: site))
+  }
+
+  func testSocialPreviewClearsThePreviousImageWhenThePathIsRemoved() async throws {
+    let url = try XCTUnwrap(StudioArtwork.lake.url)
+    let fixture = EditorAccessibilityFixture(
+      PreviewProbe(path: url.path), width: 360, height: 180)
+    defer { fixture.tearDown() }
+    try await fixture.wait { fixture.element(identifier: "preview-loaded") != nil }
+    try fixture.press(identifier: "preview-clear")
+    try await fixture.wait { fixture.element(identifier: "preview-empty") != nil }
+    XCTAssertNil(fixture.element(identifier: "preview-loaded"))
+  }
+
+  private struct PreviewProbe: View {
+    @State var path: String?
+
+    var body: some View {
+      VStack {
+        SocialPreviewImageLoader(path: path, revision: .distantPast) { image in
+          Text(verbatim: image == nil ? "Empty" : "Loaded")
+            .accessibilityIdentifier(image == nil ? "preview-empty" : "preview-loaded")
+        }
+        Button("Clear") { path = nil }.accessibilityIdentifier("preview-clear")
+      }
+    }
   }
 }

@@ -44,6 +44,7 @@ public final class LocalSitePreviewFileWatcher: Sendable {
     var directorySourceDescriptors: Set<Int32> = []
     var cachedWatchedDirectoryCount = 0
     var fsEventStreamAddress: Int?
+    var lastRefresh: TimeInterval = 0
     var executionConfigurationSnapshot: ExecutionConfigurationSnapshot = .notApplicable
   }
 
@@ -130,11 +131,18 @@ public final class LocalSitePreviewFileWatcher: Sendable {
   }
 
   public func start() {
+    start(onReady: nil)
+  }
+
+  /// A client that read its initial snapshot synchronously can reconcile it
+  /// once the asynchronous event sources have been installed.
+  package func start(onReady: (@Sendable () -> Void)?) {
     let startedAt = Date()
     let generation: UInt64? = state.withLock { current in
       guard !current.isActive else { return nil }
       current.isActive = true
       current.activationGeneration &+= 1
+      current.lastRefresh = 0
       return current.activationGeneration
     }
     guard let generation else { return }
@@ -149,6 +157,7 @@ public final class LocalSitePreviewFileWatcher: Sendable {
       // comparison or by a queued file-system event.
       self.rebuildSources(generation: generation, startedAt: startedAt)
       guard self.isActive(generation: generation) else { return }
+      onReady?()
       let updatedSnapshot = self.captureExecutionConfigurationSnapshot()
       let configurationChanged = self.state.withLock { current -> Bool in
         let changed =
@@ -280,7 +289,13 @@ public final class LocalSitePreviewFileWatcher: Sendable {
     queue.asyncAfter(deadline: .now() + .milliseconds(300)) { [weak self] in
       guard let self else { return }
       guard self.isActive(generation: generation) else { return }
-      self.state.withLock { $0.changeDeliveryScheduled = false }
+      // A descriptor can report a creation before FSEvents assigns its ID.
+      // Take the cutoff before reading the manifest so later edits stay visible.
+      let cutoff = Date().timeIntervalSince1970
+      self.state.withLock { current in
+        current.changeDeliveryScheduled = false
+        current.lastRefresh = cutoff
+      }
       let updatedSnapshot = self.captureExecutionConfigurationSnapshot()
       let configurationChanged = self.state.withLock { current -> Bool in
         let changed =
@@ -337,6 +352,27 @@ public final class LocalSitePreviewFileWatcher: Sendable {
   }
 
   #if canImport(CoreServices)
+    /// Ask the daemon to deliver a completed batch without waiting for its
+    /// latency timer. Use the stream only on the queue that owns its lifetime.
+    /// Returns the last event ID already delivered, if a stream is installed.
+    @discardableResult
+    func flushPendingFileEvents() async -> UInt64? {
+      await withCheckedContinuation { (continuation: CheckedContinuation<UInt64?, Never>) in
+        // The caller may drop its last watcher reference as soon as it resumes.
+        queue.async { [state] in
+          guard let address = state.withLock({ $0.fsEventStreamAddress }),
+            let pointer = UnsafeRawPointer(bitPattern: address)
+          else {
+            continuation.resume(returning: nil)
+            return
+          }
+          let stream = FSEventStreamRef(pointer)
+          _ = FSEventStreamFlushAsync(stream)
+          continuation.resume(returning: FSEventStreamGetLatestEventId(stream))
+        }
+      }
+    }
+
     private static func releaseFSEventStream(address: Int?) {
       guard let address, let pointer = UnsafeMutableRawPointer(bitPattern: address) else {
         return
@@ -376,22 +412,24 @@ public final class LocalSitePreviewFileWatcher: Sendable {
       let stream = withExtendedLifetime(box) {
         FSEventStreamCreate(
           kCFAllocatorDefault,
-          { _, clientCallBackInfo, numEvents, eventPaths, _, _ in
+          { _, clientCallBackInfo, numEvents, eventPaths, flags, _ in
             guard let clientCallBackInfo, numEvents > 0 else { return }
             let box = Unmanaged<FSEventWatcherBox>.fromOpaque(clientCallBackInfo)
               .takeUnretainedValue()
+            guard let watcher = box.watcher else { return }
+            let lastRefresh = watcher.state.withLock { $0.lastRefresh }
             let pathsArray = Unmanaged<CFArray>.fromOpaque(eventPaths).takeUnretainedValue()
             var relevant = false
             for index in 0..<CFArrayGetCount(pathsArray) {
               guard let raw = CFArrayGetValueAtIndex(pathsArray, index) else { continue }
               let cfPath = unsafeBitCast(raw, to: CFString.self)
-              if box.shouldNotify(for: cfPath as String) {
+              if box.shouldNotify(for: cfPath as String, flags: flags[index], after: lastRefresh) {
                 relevant = true
                 break
               }
             }
             if relevant {
-              box.watcher?.handleFSEvent(generation: box.generation)
+              watcher.handleFSEvent(generation: box.generation)
             }
           },
           &context,
@@ -515,64 +553,3 @@ private enum ExecutionConfigurationSnapshot: Equatable {
     self == .unreadable
   }
 }
-
-#if canImport(CoreServices)
-  private final class FSEventWatcherBox {
-    weak var watcher: LocalSitePreviewFileWatcher?
-    let rootPath: String
-    let excludedDirectoryNames: Set<String>
-    let generation: UInt64
-    let startedAtTimestamp: TimeInterval
-
-    init(
-      watcher: LocalSitePreviewFileWatcher,
-      rootPath: String,
-      excludedDirectoryNames: Set<String>,
-      generation: UInt64,
-      startedAt: Date
-    ) {
-      self.watcher = watcher
-      self.rootPath = rootPath
-      self.excludedDirectoryNames = excludedDirectoryNames
-      self.generation = generation
-      // Allow same-second mtime comparisons cleanly on filesystems with coarse mtimes,
-      // while rejecting pre-start kernel events flushed after stop()/start().
-      self.startedAtTimestamp = startedAt.timeIntervalSince1970
-    }
-
-    func shouldNotify(for rawPath: String) -> Bool {
-      let standardized = URL(fileURLWithPath: rawPath).standardizedFileURL.path
-      guard standardized == rootPath || standardized.hasPrefix(rootPath + "/") else {
-        return false
-      }
-      if standardized != rootPath {
-        let relative = String(standardized.dropFirst(rootPath.count + 1))
-        let components = relative.split(separator: "/").map(String.init)
-        guard !components.contains(where: { excludedDirectoryNames.contains($0) }) else {
-          return false
-        }
-      }
-      var probePath = standardized
-      while true {
-        var metadata = stat()
-        if Darwin.lstat(probePath, &metadata) == 0 {
-          if (metadata.st_mode & S_IFMT) == S_IFLNK {
-            return false
-          }
-          let modifiedAt =
-            TimeInterval(metadata.st_mtimespec.tv_sec)
-            + TimeInterval(metadata.st_mtimespec.tv_nsec) / 1_000_000_000
-          return modifiedAt >= startedAtTimestamp
-        }
-        if probePath == rootPath {
-          return false
-        }
-        let parent = (probePath as NSString).deletingLastPathComponent
-        if parent.isEmpty || parent == probePath {
-          return false
-        }
-        probePath = parent
-      }
-    }
-  }
-#endif

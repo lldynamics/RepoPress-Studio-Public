@@ -247,7 +247,7 @@
     {
       "file": "Sources/PersonalSitePublisherMac/Support/RSSInspectorContent.swift",
       "category": "parsing",
-      "contains": "let nodes = try? document.nodes(forXPath: \"//a[@href]\")",
+      "contains": "let nodes = try? document.nodes(forXPath: linkXPath)",
       "rationale": "The bounded, local RSS inspector link projection is optional read-only enrichment; XPath failure leaves the original article unchanged and returns an empty link list."
     },
     {
@@ -365,12 +365,6 @@
       "rationale": "Tool-choice decoding first probes the scalar mode form; a failed string decode intentionally falls through to the keyed function form."
     },
     {
-      "file": "Sources/PublishingWorkbenchCore/Services/AICredentialStore.swift",
-      "category": "legacyCleanup",
-      "contains": "try? keychainTokenStore.deleteLegacyAIToken(for: legacyProfile)",
-      "rationale": "After the shared credential is saved, removing the old origin-bound Keychain item is compatibility cleanup; failure must not make the primary save fail."
-    },
-    {
       "file": "Sources/PublishingWorkbenchCore/Services/WorkbenchAutomationService.swift",
       "category": "validationFallback",
       "contains": "try? specification.arguments(",
@@ -451,7 +445,7 @@
     {
       "file": "Sources/PublishingWorkbenchCore/Stores/WorkbenchRecordDatabase.swift",
       "category": "externalRollbackCleanup",
-      "contains": "try? execute(\"ROLLBACK\")",
+      "contains": "try? execute(rollbackStatement)",
       "rationale": "Rollback is best-effort error cleanup after a failed transaction; the original database error is rethrown, and closing the short-lived SQLite connection also rolls back an open transaction."
     },
     {
@@ -595,7 +589,7 @@
     {
       "file": "Sources/PublishingWorkbenchCore/Stores/RepositoryStore+ExternalPublication.swift",
       "category": "validationFallback",
-      "contains": "try? String(",
+      "contains": "let local = try? BoundedFileReader.utf8String(",
       "rationale": "Read-only publication evidence is optional. Any remote verification, blob read, or local file read failure rejects reconciliation or legacy body verification and preserves the existing unverified publication state."
     },
     {
@@ -657,6 +651,650 @@
       "category": "temporaryCleanup",
       "contains": "try? remove(temporary)",
       "rationale": "Atomic journal publication cleans only its UUID-named exclusive temporary sibling. Cleanup failure cannot publish a partial final marker or replace live data, and the original write/sync/rename error remains thrown."
+    },
+    {
+      "file": "Sources/PersonalSitePublisherMac/App/ExternalKnowledgeImportCoordinator.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? FileManager.default.removeItem(at: directory)",
+      "occurrences": 2,
+      "rationale": "The intake operation owns the extracted copy. A cleanup failure must not replay a completed import."
+    },
+    {
+      "file": "Sources/PersonalSitePublisherMac/App/ExternalKnowledgeImportMetadataSupport.swift",
+      "category": "parsing",
+      "contains": "let data = try? BoundedFileReader.data(",
+      "occurrences": 1,
+      "rationale": "An unreadable bounded input cannot supply evidence or preview data. The caller stops validation or omits the candidate."
+    },
+    {
+      "file": "Sources/PersonalSitePublisherMac/Support/FirstRunRepositoryCloneService.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? FileManager.default.removeItem(at: temporary)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PersonalSitePublisherMac/Support/KnowledgeArticleInsertionService.swift",
+      "category": "serializationFallback",
+      "contains": "if let citation, let citationData = try? JSONEncoder().encode(citation) {",
+      "occurrences": 1,
+      "rationale": "This auxiliary representation has a fallback when encoding fails. It cannot signal success for the primary write."
+    },
+    {
+      "file": "Sources/PersonalSitePublisherMac/Support/RSSExternalSyncTokenStorage.swift",
+      "category": "serializationFallback",
+      "contains": "let binding = try? JSONEncoder().encode(",
+      "occurrences": 1,
+      "rationale": "A missing encoded binding prevents credential matching. Do not replace a saved credential with an unbound one."
+    },
+    {
+      "file": "Sources/PersonalSitePublisherMac/Support/RSSPodcastPlaybackSupport.swift",
+      "category": "serializationFallback",
+      "contains": "guard let posData = try? JSONEncoder().encode(positions),",
+      "occurrences": 1,
+      "rationale": "This auxiliary representation has a fallback when encoding fails. It cannot signal success for the primary write."
+    },
+    {
+      "file": "Sources/PersonalSitePublisherMac/Support/RSSPodcastPlaybackSupport.swift",
+      "category": "serializationFallback",
+      "contains": "let orderData = try? JSONEncoder().encode(order)",
+      "occurrences": 1,
+      "rationale": "This auxiliary representation has a fallback when encoding fails. It cannot signal success for the primary write."
+    },
+    {
+      "file": "Sources/PersonalSitePublisherMac/Support/WritingListWindowPresentationState.swift",
+      "category": "serializationFallback",
+      "contains": "guard let data = try? JSONEncoder().encode(folderIDs.sorted()),",
+      "occurrences": 1,
+      "rationale": "This auxiliary representation has a fallback when encoding fails. It cannot signal success for the primary write."
+    },
+    {
+      "file": "Sources/PersonalSitePublisherMac/Support/iCloudWorkspaceBackupStore.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: staging)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PersonalSitePublisherMac/Views/RSS/RSSArticleWebView.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? FileManager.default.removeItem(at: staged.htmlURL)",
+      "occurrences": 1,
+      "rationale": "Only derived reader media or rendering artifacts are evicted. The source article remains available."
+    },
+    {
+      "file": "Sources/PersonalSitePublisherMac/Views/RSS/RSSArticleWebView.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? FileManager.default.removeItem(at: previousURL)",
+      "occurrences": 1,
+      "rationale": "Only derived reader media or rendering artifacts are evicted. The source article remains available."
+    },
+    {
+      "file": "Sources/PersonalSitePublisherMac/Views/RSS/RSSArticleWebView.swift",
+      "category": "protocolFallback",
+      "contains": "let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed]),",
+      "occurrences": 1,
+      "rationale": "The browser/protocol response has a valid empty-object fallback when an optional value cannot be encoded."
+    },
+    {
+      "file": "Sources/PersonalSitePublisherMac/Views/RSS/RSSArticleWebViewRenderSupport.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: url)",
+      "occurrences": 1,
+      "rationale": "Only derived reader media or rendering artifacts are evicted. The source article remains available."
+    },
+    {
+      "file": "Sources/PersonalSitePublisherMac/Views/RSS/RSSReaderView+Enhancements.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? FileManager.default.removeItem(at: temporaryURL)",
+      "occurrences": 1,
+      "rationale": "Only derived reader media or rendering artifacts are evicted. The source article remains available."
+    },
+    {
+      "file": "Sources/PersonalSitePublisherMac/Views/Settings/StorageRestorePresentation.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? FileManager.default.removeItem(at: downloadDirectory)",
+      "occurrences": 2,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingAICore/Services/AIChatCompletionAnthropic.swift",
+      "category": "parsing",
+      "contains": "guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {",
+      "occurrences": 1,
+      "rationale": "The input is an untrusted response or persisted payload and invalid JSON follows the existing parse-failure branch."
+    },
+    {
+      "file": "Sources/PublishingAICore/Services/AIChatCompletionClient+SSE.swift",
+      "category": "parsing",
+      "contains": "return (try? JSONSerialization.jsonObject(with: data)) != nil",
+      "occurrences": 1,
+      "rationale": "The input is an untrusted response or persisted payload and invalid JSON follows the existing parse-failure branch."
+    },
+    {
+      "file": "Sources/PublishingAICore/Services/AIProviderCapabilityProbeService.swift",
+      "category": "parsing",
+      "contains": "let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],",
+      "occurrences": 2,
+      "rationale": "The input is an untrusted response or persisted payload and invalid JSON follows the existing parse-failure branch."
+    },
+    {
+      "file": "Sources/PublishingAICore/Services/AIProviderHTTPErrorIdentifiers.swift",
+      "category": "parsing",
+      "contains": "let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]",
+      "occurrences": 1,
+      "rationale": "The input is an untrusted response or persisted payload and invalid JSON follows the existing parse-failure branch."
+    },
+    {
+      "file": "Sources/PublishingGitCore/RepositoryReleaseHistoryParser.swift",
+      "category": "parsing",
+      "contains": "let object = try? JSONSerialization.jsonObject(with: data),",
+      "occurrences": 1,
+      "rationale": "The input is an untrusted response or persisted payload and invalid JSON follows the existing parse-failure branch."
+    },
+    {
+      "file": "Sources/PublishingKnowledgeCore/Services/KnowledgeLibraryBackupService+Restore.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: stagingURL)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingKnowledgeCore/Services/KnowledgeLibraryBackupService.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: temporaryURL)",
+      "occurrences": 3,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingKnowledgeCore/Services/KnowledgeLibraryBackupService.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: destinationURL)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingKnowledgeCore/Services/KnowledgeLibraryService+BackupExport.swift",
+      "category": "serializationFallback",
+      "contains": "guard let data = try? JSONEncoder().encode(value) else { return        }",
+      "occurrences": 1,
+      "rationale": "This auxiliary representation has a fallback when encoding fails. It cannot signal success for the primary write."
+    },
+    {
+      "file": "Sources/PublishingKnowledgeCore/Services/KnowledgeLibraryService+Documents.swift",
+      "category": "parsing",
+      "contains": "return try? BoundedFileReader.utf8String(",
+      "occurrences": 1,
+      "rationale": "An unreadable bounded input cannot supply evidence or preview data. The caller stops validation or omits the candidate."
+    },
+    {
+      "file": "Sources/PublishingKnowledgeCore/Services/KnowledgeLibraryService+Documents.swift",
+      "category": "parsing",
+      "contains": "let data = try? BoundedFileReader.data(",
+      "occurrences": 1,
+      "rationale": "An unreadable bounded input cannot supply evidence or preview data. The caller stops validation or omits the candidate."
+    },
+    {
+      "file": "Sources/PublishingKnowledgeCore/Services/KnowledgeLibraryService+Health.swift",
+      "category": "parsing",
+      "contains": "let data = try? BoundedFileReader.data(",
+      "occurrences": 1,
+      "rationale": "An unreadable bounded input cannot supply evidence or preview data. The caller stops validation or omits the candidate."
+    },
+    {
+      "file": "Sources/PublishingKnowledgeCore/Services/KnowledgeLibraryService+ImageExport.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: stagingURL)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingKnowledgeCore/Services/KnowledgeLibraryService+Import.swift",
+      "category": "parsing",
+      "contains": "let data = try? BoundedFileReader.data(",
+      "occurrences": 1,
+      "rationale": "An unreadable bounded input cannot supply evidence or preview data. The caller stops validation or omits the candidate."
+    },
+    {
+      "file": "Sources/PublishingKnowledgeCore/Services/KnowledgeLibraryService+ImportCommit.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: stagingRootURL)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingKnowledgeCore/Services/KnowledgeLibraryService+ImportCommit.swift",
+      "category": "parsing",
+      "contains": "(try? BoundedFileReader.data(",
+      "occurrences": 1,
+      "rationale": "An unreadable bounded input cannot supply evidence or preview data. The caller stops validation or omits the candidate."
+    },
+    {
+      "file": "Sources/PublishingKnowledgeCore/Services/KnowledgeLibraryService+Notes.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: stagingRootURL)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingKnowledgeCore/Services/KnowledgeNoteCloudSyncAdapter.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? FileManager.default.removeItem(at: url)",
+      "occurrences": 1,
+      "rationale": "Releases the transient CloudKit asset copy after consumption. The cloud record and local document are not removed."
+    },
+    {
+      "file": "Sources/PublishingKnowledgeCore/Services/KnowledgeNoteSnapshotBackupService.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: stagingDirectory)",
+      "occurrences": 2,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingKnowledgeCore/Services/KnowledgeNoteSnapshotBackupService.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: coordinatedURL)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingKnowledgeCore/Services/RPNoteCloudSyncEngine.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? FileManager.default.removeItem(at: url.deletingLastPathComponent()",
+      "occurrences": 1,
+      "rationale": "Releases the transient CloudKit asset copy after consumption. The cloud record and local document are not removed."
+    },
+    {
+      "file": "Sources/PublishingKnowledgeCore/Services/RSSArticleMediaCacheService.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: articleDir)",
+      "occurrences": 1,
+      "rationale": "Only derived reader media or rendering artifacts are evicted. The source article remains available."
+    },
+    {
+      "file": "Sources/PublishingKnowledgeCore/Stores/KnowledgeDatabase+SQL.swift",
+      "category": "serializationFallback",
+      "contains": "guard let value, let data = try? JSONEncoder().encode(value) else { return nil }",
+      "occurrences": 1,
+      "rationale": "This auxiliary representation has a fallback when encoding fails. It cannot signal success for the primary write."
+    },
+    {
+      "file": "Sources/PublishingKnowledgeCore/Stores/KnowledgeDatabase+SQL.swift",
+      "category": "serializationFallback",
+      "contains": "guard let data = try? JSONEncoder().encode(values) else { return      }",
+      "occurrences": 1,
+      "rationale": "This auxiliary representation has a fallback when encoding fails. It cannot signal success for the primary write."
+    },
+    {
+      "file": "Sources/PublishingKnowledgeCore/Stores/RSSReaderDatabase+Persistence.swift",
+      "category": "serializationFallback",
+      "contains": "let data = try? JSONEncoder().encode(values),",
+      "occurrences": 2,
+      "rationale": "This auxiliary representation has a fallback when encoding fails. It cannot signal success for the primary write."
+    },
+    {
+      "file": "Sources/PublishingKnowledgeCore/Stores/RSSReaderStore+MediaGovernance.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: asset.localURL(in: cacheDir)",
+      "occurrences": 1,
+      "rationale": "Only derived reader media or rendering artifacts are evicted. The source article remains available."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/AIPublishingChatTranslationDraftService.swift",
+      "category": "parsing",
+      "contains": "let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]",
+      "occurrences": 1,
+      "rationale": "The input is an untrusted response or persisted payload and invalid JSON follows the existing parse-failure branch."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/AssetResourceManagerService.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: temporaryURL)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/BrowserWorkbenchSession+Library.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? FileManager.default.removeItem(at: directory)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/BrowserWorkbenchSession+RepositoryReview.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? FileManager.default.removeItem(at: temporary)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/BrowserWorkbenchSession+WritingHandoff.swift",
+      "category": "serializationFallback",
+      "contains": "guard let data = try? JSONEncoder().encode(position) else { return }",
+      "occurrences": 1,
+      "rationale": "This auxiliary representation has a fallback when encoding fails. It cannot signal success for the primary write."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/DeploymentStatus/DeploymentLogExcerptPolicy.swift",
+      "category": "parsing",
+      "contains": "if let object = try? JSONSerialization.jsonObject(with: data),",
+      "occurrences": 1,
+      "rationale": "The input is an untrusted response or persisted payload and invalid JSON follows the existing parse-failure branch."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/DeploymentStatus/DeploymentLogExcerptPolicy.swift",
+      "category": "parsing",
+      "contains": "let object = try? JSONSerialization.jsonObject(with: lineData)",
+      "occurrences": 1,
+      "rationale": "The input is an untrusted response or persisted payload and invalid JSON follows the existing parse-failure branch."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/DeploymentStatus/DeploymentStatusService+Report.swift",
+      "category": "parsing",
+      "contains": "let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]",
+      "occurrences": 1,
+      "rationale": "The input is an untrusted response or persisted payload and invalid JSON follows the existing parse-failure branch."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/LocalPublishPreviewTransaction.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: stagingURL)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/LocalPublishPreviewWriting.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: stagingURL)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/LocalRepositoryService+OperationLifecycle.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: directory)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/LocalRepositoryService+Scanning.swift",
+      "category": "parsing",
+      "contains": "let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any]",
+      "occurrences": 2,
+      "rationale": "The input is an untrusted response or persisted payload and invalid JSON follows the existing parse-failure branch."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/LocalSitePreviewService.swift",
+      "category": "parsing",
+      "contains": "if let data = try? BoundedFileReader.data(",
+      "occurrences": 1,
+      "rationale": "An unreadable bounded input cannot supply evidence or preview data. The caller stops validation or omits the candidate."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/LocalSitePreviewService.swift",
+      "category": "parsing",
+      "contains": "let object = try? JSONSerialization.jsonObject(with: data),",
+      "occurrences": 1,
+      "rationale": "The input is an untrusted response or persisted payload and invalid JSON follows the existing parse-failure branch."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/ManagedAttachmentFileStore.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: stagingURL)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/RemoteRepositoryPublish/RemoteRepositoryPublishService+ConflictResolution.swift",
+      "category": "parsing",
+      "contains": "let digest = try? BoundedFileReader.sha256(",
+      "occurrences": 1,
+      "rationale": "An unreadable bounded input cannot supply evidence or preview data. The caller stops validation or omits the candidate."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/RemoteRepositoryPublish/RemoteRepositoryPublishService+Models.swift",
+      "category": "parsing",
+      "contains": "let object = try? JSONSerialization.jsonObject(with: data) else {",
+      "occurrences": 1,
+      "rationale": "The input is an untrusted response or persisted payload and invalid JSON follows the existing parse-failure branch."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/RepositoryPublishPreflightService.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? FileManager.default.removeItem(at: $0)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/RepositoryWorktreeGitExecutionPolicyService.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? FileManager.default.removeItem(at: directory)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/RepositoryWorktreePublishService.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? FileManager.default.removeItem(at: temporaryDirectory)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/RepositoryWorktreePublishTransitionCoordinator.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: markerURL)",
+      "occurrences": 1,
+      "rationale": "Failed transition setup removes its own files while preserving the original error. After index installation, finish retries marker removal with error reporting."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/RepositoryWorktreePublishTransitionCoordinator.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: journalURL)",
+      "occurrences": 1,
+      "rationale": "Failed transition setup removes its own files while preserving the original error. After index installation, finish retries marker removal with error reporting."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/RepositoryWorktreePublishTransitionCoordinator.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: transition.markerURL)",
+      "occurrences": 1,
+      "rationale": "Failed transition setup removes its own files while preserving the original error. After index installation, finish retries marker removal with error reporting."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/RepositoryWorktreePublishTransitionCoordinator.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: url)",
+      "occurrences": 1,
+      "rationale": "Failed transition setup removes its own files while preserving the original error. After index installation, finish retries marker removal with error reporting."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/RepositoryWorktreeReviewService.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? FileManager.default.removeItem(at: directory)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/SiteImageImportPreset.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? FileManager.default.removeItem(at: directory)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/SiteImageWorkbenchService+ImageIO.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: destinationURL)",
+      "occurrences": 7,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/SiteImageWorkbenchService+ImageIO.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: intermediateURL)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/SiteImageWorkbenchService+ImageOperations.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: webPURL)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/SiteImageWorkbenchService+ImageOperations.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: optimizedURL)",
+      "occurrences": 2,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/SiteImageWorkbenchService+ImageOperations.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: resizedURL)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/SiteImageWorkbenchService+ImagePrivacy.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: destinationURL)",
+      "occurrences": 3,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/WorkbenchDataRootInitializer.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: stagingLayout.rootURL)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/WorkbenchDataRootMigrator.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: stagingLayout.rootURL)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/WorkbenchDiagnosticsExportService.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: stagingDirectoryURL)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/WorkbenchHeadlessService+Attachments.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? FileManager.default.removeItem(at: stagingDirectory)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/WorkspaceBackupService.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: temporaryURL)",
+      "occurrences": 2,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/WorkspaceExchangeTransferService.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? FileManager.default.removeItem(at: stagingURL)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Stores/ImageWorkbenchStore.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? FileManager.default.removeItem(at: result.outputDirectory)",
+      "occurrences": 6,
+      "rationale": "The generated directory belongs to a rejected or superseded conversion. The source image is retained."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Stores/PublishingStore+RemoteConflictActions.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? FileManager.default.removeItem(at: temporaryDirectoryURL)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Stores/PublishingStore+RemoteConflictActions.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? FileManager.default.removeItem(at: directoryURL)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Stores/WorkbenchAIFeatureFacade.swift",
+      "category": "serializationFallback",
+      "contains": "guard let data = try? JSONEncoder().encode(bounded) else { return }",
+      "occurrences": 1,
+      "rationale": "This auxiliary representation has a fallback when encoding fails. It cannot signal success for the primary write."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Stores/WorkbenchPersistenceArchives.swift",
+      "category": "parsing",
+      "contains": "guard var source = try? JSONSerialization.jsonObject(with: sourceData) as? [String: Any] else {",
+      "occurrences": 1,
+      "rationale": "The input is an untrusted response or persisted payload and invalid JSON follows the existing parse-failure branch."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Stores/WorkbenchPersistenceArchives.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? FileManager.default.removeItem(at: temporaryURL)",
+      "occurrences": 2,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Stores/WorkbenchPersistenceRecovery.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: stagingDirectoryURL)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Stores/WorkbenchRecordPersistence.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? FileManager.default.removeItem(at: temporary)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Stores/WorkbenchRecordPersistence.swift",
+      "category": "parsing",
+      "contains": "if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],",
+      "occurrences": 1,
+      "rationale": "The input is an untrusted response or persisted payload and invalid JSON follows the existing parse-failure branch."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Stores/WorkbenchStore+LocalSiteExternalPreview.swift",
+      "category": "parsing",
+      "contains": "let contents = try? BoundedFileReader.utf8String(",
+      "occurrences": 1,
+      "rationale": "An unreadable bounded input cannot supply evidence or preview data. The caller stops validation or omits the candidate."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Stores/WorkbenchStore+WorkspaceBackupCommands.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: prepared.stagingURL)",
+      "occurrences": 1,
+      "rationale": "Only unique staging and uncommitted destinations from this restore are discarded before any persistence attempt."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Stores/WorkbenchStore+WorkspaceBackupCommands.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? fileManager.removeItem(at: prepared.destinationURL)",
+      "occurrences": 1,
+      "rationale": "Only unique staging and uncommitted destinations from this restore are discarded before any persistence attempt."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Stores/WorkbenchStore+WorkspaceExchange.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? FileManager.default.removeItem(at: prepared.stagingURL)",
+      "occurrences": 1,
+      "rationale": "Only this operation’s staging or incomplete output is discarded. Cleanup must not mask the original result."
     }
   ],
   "optionalOperationRules": [
@@ -793,12 +1431,6 @@
       "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
     },
     {
-      "file": "Sources/PublishingWorkbenchCore/Services/NewArticleFrontMatterPreset.swift",
-      "category": "parsing",
-      "contains": "JSONDecoder",
-      "rationale": "Optional decoding is used for compatibility, streamed payload variants, or persisted data migration."
-    },
-    {
       "file": "Sources/PublishingWorkbenchCore/Services/WorkbenchAutomationService.swift",
       "category": "parsing",
       "contains": "JSONDecoder",
@@ -833,12 +1465,6 @@
       "category": "parsing",
       "contains": "singleValueContainer().decode(",
       "rationale": "Streaming response content is decoded by trying the supported scalar shape before other variants."
-    },
-    {
-      "file": "Sources/*",
-      "category": "parsing",
-      "contains": "JSONSerialization.jsonObject",
-      "rationale": "The input is an untrusted response or persisted payload and invalid JSON follows the existing parse-failure branch."
     },
     {
       "file": "Sources/*",
@@ -901,28 +1527,10 @@
       "rationale": "Recovery/cache payload reads are validated by the surrounding decoder or recovery path."
     },
     {
-      "file": "Sources/PublishingWorkbenchCore/Services/WorkspaceBackupService+ValidationReading.swift",
-      "category": "parsing",
-      "contains": "Data(contentsOf:",
-      "rationale": "Recovery/cache payload reads are validated by the surrounding decoder or recovery path."
-    },
-    {
       "file": "Sources/PublishingWorkbenchCore/Stores/PublishingStore+PublishActions.swift",
       "category": "parsing",
       "contains": "Data(contentsOf:",
       "rationale": "Recovery/cache payload reads are validated by the surrounding decoder or recovery path."
-    },
-    {
-      "file": "Sources/*",
-      "category": "parsing",
-      "contains": "BoundedFileReader",
-      "rationale": "Bounded import reads are optional candidate input and the enclosing parser skips unreadable data."
-    },
-    {
-      "file": "Sources/*",
-      "category": "parsing",
-      "contains": "try? URL(",
-      "rationale": "User-provided or imported URL text is validated by treating malformed values as absent."
     },
     {
       "file": "Sources/*",
@@ -981,12 +1589,6 @@
     {
       "file": "Sources/*",
       "category": "probeFallback",
-      "contains": "safeRelativePath",
-      "rationale": "Optional asset-path probing skips paths that cannot be validated."
-    },
-    {
-      "file": "Sources/*",
-      "category": "probeFallback",
       "contains": "syntacticallyValidatedURL",
       "rationale": "Network URL validation is a non-mutating availability check; invalid URLs are rejected by the caller."
     },
@@ -998,42 +1600,12 @@
     },
     {
       "file": "Sources/*",
-      "category": "cancellation",
-      "contains": "Task.checkCancellation",
-      "rationale": "Cancellation probes intentionally stop optional background work without surfacing an operation error."
-    },
-    {
-      "file": "Sources/*",
-      "category": "temporaryCleanup",
-      "contains": "try? fileManager.removeItem",
-      "rationale": "The target is an operation-local staging, cache, or cancellation artifact; the primary operation already owns the user-visible result."
-    },
-    {
-      "file": "Sources/*",
-      "category": "temporaryCleanup",
-      "contains": "try? FileManager.default.removeItem",
-      "rationale": "The target is an operation-local staging, cache, or cancellation artifact; the primary operation already owns the user-visible result."
-    },
-    {
-      "file": "Sources/*",
       "category": "temporaryCleanup",
       "contains": "handle.close",
       "rationale": "File-handle close is resource cleanup after the read/write result has already been determined."
     },
     {
-      "file": "Sources/*",
-      "category": "serializationFallback",
-      "contains": "JSONEncoder().encode",
-      "rationale": "The value is auxiliary metadata or a compatibility payload, not the primary save/publish transaction."
-    },
-    {
       "file": "Sources/PersonalSitePublisherMac/App/ExternalKnowledgeImportMetadataSupport.swift",
-      "category": "serializationFallback",
-      "contains": "encoder.encode(",
-      "rationale": "The value is an auxiliary compatibility or protocol payload and the enclosing path has a bounded fallback."
-    },
-    {
-      "file": "Sources/PersonalSitePublisherMac/Views/OperationLog/OperationLogExportDocument.swift",
       "category": "serializationFallback",
       "contains": "encoder.encode(",
       "rationale": "The value is an auxiliary compatibility or protocol payload and the enclosing path has a bounded fallback."
@@ -1067,18 +1639,6 @@
       "category": "serializationFallback",
       "contains": "encoder.encode(",
       "rationale": "The value is an auxiliary compatibility or protocol payload and the enclosing path has a bounded fallback."
-    },
-    {
-      "file": "Sources/*",
-      "category": "protocolFallback",
-      "contains": "JSONSerialization.data(withJSONObject:",
-      "rationale": "The browser/protocol response has a valid empty-object fallback when an optional value cannot be encoded."
-    },
-    {
-      "file": "Sources/PersonalSitePublisherMac/App/WorkbenchLaunchPreparation.swift",
-      "category": "debugSupport",
-      "contains": "try? FileManager.default.createDirectory(",
-      "rationale": "Inside the explicitly enabled screenshot/demo branch only, create the isolated synthetic knowledge directory before opening SQLite. Failure leaves fixture setup unavailable; no production save or user data directory is modified."
     },
     {
       "file": "Sources/PublishingWorkbenchCore/DebugSupport/*",

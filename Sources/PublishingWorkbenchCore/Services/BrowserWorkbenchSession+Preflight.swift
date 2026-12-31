@@ -261,45 +261,76 @@ extension BrowserWorkbenchSession {
     return ranges
   }
 
-  func publishReceipt(_ payload: [String: Any], store: WorkbenchStore, owner: String?) throws
+  func publishReceipt(_ payload: [String: Any], store: WorkbenchStore, owner: String?) async throws
     -> [String: Any]
   {
     try requireEnabled("writing")
     let receiptID = try id(payload)
-    if let pending = pendingPublishReceipts[receiptID], pending.owner == owner,
-      accessibleDraft(pending.draftID, store: store) != nil
-    {
+    let unknown = ["phase": "unknown", "id": receiptID.uuidString]
+    if let pending = pendingPublishReceipts[receiptID] {
+      guard pending.owner == owner, accessibleDraft(pending.draftID, store: store) != nil
+      else { return unknown }
       return ["phase": "waiting", "id": receiptID.uuidString]
     }
     let profile = store.activeProfile
-    if let record = store.activeProfileReleaseRecords.first(where: { $0.id == receiptID }),
-      record.kind == .remoteDirectCommit, record.deploymentCommitSHA != nil,
-      var row = siteHistoryRow(record, store: store, profile: profile)
-    {
+    func confirmedRow() -> [String: Any]? {
+      guard let record = store.activeProfileReleaseRecords.first(where: { $0.id == receiptID }),
+        record.kind == .remoteDirectCommit, record.deploymentCommitSHA != nil,
+        var row = siteHistoryRow(record, store: store, profile: profile)
+      else { return nil }
       row["phase"] = "pushed"
+      if record.verifiedRemoteDescendantSHA != nil {
+        row["remoteAdvanced"] = true
+        row["status"] = CoreL10n.text("已核实此提交在远端分支历史中。分支已有更新，网站部署与页面版本仍需单独验证。")
+      }
       return row
     }
-    // The existing independent receipt proves this exact attempt prepared a commit,
-    // not that the remote accepted it. Reading it cannot replay the mutation.
-    let unknown = ["phase": "unknown", "id": receiptID.uuidString]
-    let journal: [RepositoryWorktreePushRecoveryRecord]
+    if store.releaseRecords.contains(where: { $0.id == receiptID }) {
+      return confirmedRow() ?? unknown
+    }
+    let receipt: RepositoryWorktreePushRecoveryRecord
     do {
-      journal = try store.worktreePushRecoveryStore.records(profileID: profile.id)
-    } catch {
-      return unknown
+      guard
+        let found = try store.worktreePushRecoveryStore.records(profileID: profile.id)
+          .first(where: { $0.receiptID == receiptID })
+      else { return unknown }
+      receipt = found
+    } catch { return unknown }
+    func visible() -> Bool {
+      guard store.activeProfile == profile,
+        receipt.repositoryIdentity == DraftRepositoryIdentity(profile: profile),
+        let article = receipt.article, accessibleDraft(article.draftID, store: store) != nil
+      else { return false }
+      return isVisibleReleasePath(article.markdownPath, profile: profile)
+        && receipt.committedPaths.allSatisfy { isVisibleReleasePath($0, profile: profile) }
     }
-    if let receipt = journal.first(where: { $0.receiptID == receiptID }),
-      receipt.repositoryIdentity == DraftRepositoryIdentity(profile: profile),
-      let article = receipt.article, accessibleDraft(article.draftID, store: store) != nil,
-      isVisibleReleasePath(article.markdownPath, profile: profile),
-      receipt.committedPaths.allSatisfy({ isVisibleReleasePath($0, profile: profile) })
-    {
-      return [
-        "phase": "verificationRequired", "id": receiptID.uuidString,
-        "commit": String(receipt.commitSHA.prefix(8)),
-      ]
+    guard visible() else { return unknown }
+    var pending = [
+      "phase": "verificationRequired", "id": receiptID.uuidString,
+      "commit": String(receipt.commitSHA.prefix(8)),
+    ]
+    func canCheck() -> Bool {
+      !store.isRemoteRepositoryPublishing && !store.isRemoteRepositoryChecking
+        && !store.isRepositorySafeSyncOperationRunning && !store.isLocalRepositoryMutationRunning
+        && !store.isLocalRepositoryBranchOperationRunning
     }
-    return unknown
+    guard canCheck() else { return pending }
+    let result: RepositoryWorktreePublishResult?
+    do {
+      result = try await Task.detached(priority: .userInitiated) {
+        try RepositoryWorktreePushRetryService().confirmedRecordedPush(receipt, profile: profile)
+      }.value
+    } catch RepositoryRemotePublicationEvidenceError.missingObject {
+      result = nil
+      pending["status"] = WorkbenchStore.missingPushHistoryMessage
+    } catch { result = nil }
+    try requireActiveSite(store)
+    try requireEnabled("writing")
+    guard !Task.isCancelled, visible() else { return unknown }
+    if let result, canCheck() {
+      _ = store.restoreConfirmedReceipt(receipt, result: result, profile: profile)
+    }
+    return confirmedRow() ?? pending
   }
 
   func publishStatus(_ payload: [String: Any], store: WorkbenchStore) -> [String: Any] {

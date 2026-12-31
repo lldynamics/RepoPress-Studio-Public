@@ -271,7 +271,7 @@ struct AIProviderSection<Credentials: View, Authorization: View>: View {
   private var modelField: some View {
     VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
       LabeledContent("当前模型") {
-        Text(model.wrappedValue.trimmedForPublishing.nilIfEmpty ?? String(localized: "尚未选择模型"))
+        Text(currentProviderConfig.normalizedModel.nilIfEmpty ?? String(localized: "尚未选择模型"))
           .textSelection(.enabled)
           .accessibilityIdentifier("settings-ai-selected-model")
       }
@@ -282,7 +282,7 @@ struct AIProviderSection<Credentials: View, Authorization: View>: View {
           .accessibilityIdentifier("settings-ai-model-select")
           .popover(isPresented: $isSearchPopoverPresented) {
             AIModelSearchPopoverView(
-              models: modelCandidates, selectedModel: model.wrappedValue,
+              models: modelCandidates, selectedModel: currentProviderConfig.normalizedModel,
               onSelect: { selected in
                 model.wrappedValue = selected
                 isSearchPopoverPresented = false
@@ -321,13 +321,15 @@ struct AIProviderSection<Credentials: View, Authorization: View>: View {
           .font(.workbenchMetadata).foregroundStyle(.workbenchSecondary)
       }
       if hasLoadedModels, !model.wrappedValue.trimmedForPublishing.isEmpty,
-        !modelCandidates.contains(where: { $0.id == model.wrappedValue })
+        !modelCandidates.contains(where: { $0.id == currentProviderConfig.normalizedModel })
       {
         Text("当前模型未出现在本次候选列表中，原选择已保留。请核对账户权限与文本接口支持；列表缺失不代表模型已下线。")
           .font(.workbenchMetadata).foregroundStyle(WorkbenchTheme.warning)
           .accessibilityIdentifier("settings-ai-model-not-listed")
       }
-      if let selected = modelCandidates.first(where: { $0.id == model.wrappedValue }) {
+      if let selected = modelCandidates.first(where: {
+        $0.id == currentProviderConfig.normalizedModel
+      }) {
         DisclosureGroup("模型详情") { AIModelMetadataView(model: selected) }
       }
       Text("保存 API Key 并完成授权后，会自动获取模型列表。获取列表不会更换当前模型或发送生成请求。")

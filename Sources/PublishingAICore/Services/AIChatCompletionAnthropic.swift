@@ -515,7 +515,8 @@ struct AnthropicUsage: Codable {
   var tokenUsage: AIChatTokenUsage {
     let total: Int?
     if let inputTokens, let outputTokens {
-      total = inputTokens + outputTokens
+      let sum = inputTokens.addingReportingOverflow(outputTokens)
+      total = sum.overflow ? nil : sum.partialValue
     } else {
       total = nil
     }

@@ -1,5 +1,6 @@
+import PublishingAICore
+import PublishingDomainContracts
 import PublishingKnowledgeCore
-import PublishingWorkbenchCore
 import SwiftUI
 
 enum WorkbenchSectionShortcutResolver {

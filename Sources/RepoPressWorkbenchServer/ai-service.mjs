@@ -184,7 +184,6 @@ function defaultBaseURL(provider) {
 }
 
 const MAX_AI_RESPONSE_BYTES = 4 * 1024 * 1024;
-const MAX_AI_ERROR_BYTES = 16 * 1024;
 
 function requireCompleteOutput(frame) {
   const reason = frame?.choices?.[0]?.finish_reason ?? frame?.candidates?.[0]?.finishReason
@@ -668,8 +667,8 @@ export class AIService {
       const endpoint = `${profile.baseURL}/chat/completions`;
       const res = await this.postToProfile(profile, endpoint, headers, body);
       if (!res.ok) {
-        const errText = await readBoundedText(res, MAX_AI_ERROR_BYTES).catch(() => '');
-        throw new WorkbenchError(502, `AI provider returned HTTP ${res.status}: ${errText.slice(0, 300)}`);
+        await res.body?.cancel().catch(() => {});
+        throw new WorkbenchError(502, `AI provider returned HTTP ${res.status}.`);
       }
       if (!stream) {
         const json = JSON.parse(await readBoundedText(res, MAX_AI_RESPONSE_BYTES));
@@ -716,8 +715,8 @@ export class AIService {
       const endpoint = `${profile.baseURL}/v1/messages`;
       const res = await this.postToProfile(profile, endpoint, headers, body);
       if (!res.ok) {
-        const errText = await readBoundedText(res, MAX_AI_ERROR_BYTES).catch(() => '');
-        throw new WorkbenchError(502, `Anthropic API returned HTTP ${res.status}: ${errText.slice(0, 300)}`);
+        await res.body?.cancel().catch(() => {});
+        throw new WorkbenchError(502, `Anthropic API returned HTTP ${res.status}.`);
       }
       if (!stream) {
         const json = JSON.parse(await readBoundedText(res, MAX_AI_RESPONSE_BYTES));
@@ -763,8 +762,8 @@ export class AIService {
       };
       const res = await this.postToProfile(profile, endpoint, headers, body);
       if (!res.ok) {
-        const errText = await readBoundedText(res, MAX_AI_ERROR_BYTES).catch(() => '');
-        throw new WorkbenchError(502, `Gemini API returned HTTP ${res.status}: ${errText.slice(0, 300)}`);
+        await res.body?.cancel().catch(() => {});
+        throw new WorkbenchError(502, `Gemini API returned HTTP ${res.status}.`);
       }
       if (!stream) {
         const json = JSON.parse(await readBoundedText(res, MAX_AI_RESPONSE_BYTES));

@@ -45,7 +45,7 @@ struct WorkspaceShellSplitLayout: View {
   let openTaskCenter: () -> Void
   @AppStorage("workspacePrimarySidebarWidthV2")
   private var storedSidebarWidth = Double(WorkbenchLayoutMode.defaultSidebarWidth)
-  @State private var sidebarResizeStartWidth: CGFloat?
+  @GestureState private var sidebarTranslation: CGFloat = 0
   @StateObject private var contentHealthSidebarProjection = ContentHealthSidebarProjection()
 
   init(
@@ -127,6 +127,8 @@ struct WorkspaceShellSplitLayout: View {
         userWantsVisible: isSidebarPresented,
         isFocusMode: isFocusMode
       ) {
+        let resize = sidebarResize(workspaceWidth: workspaceWidth)
+        let width = resize.width(translation: sidebarTranslation)
         WorkspacePrimarySidebar(
           store: store,
           selectedSection: selectedSection,
@@ -143,10 +145,17 @@ struct WorkspaceShellSplitLayout: View {
           onSelectDraft: onSelectDraft,
           onFocusDraft: onFocusDraft
         )
-        .frame(width: sidebarWidth(workspaceWidth: workspaceWidth))
+        .frame(width: width)
         .frame(maxHeight: .infinity)
 
-        workspaceSidebarResizeHandle(workspaceWidth: workspaceWidth)
+        WorkbenchPaneDivider(
+          resize: resize, translation: $sidebarTranslation, step: 20, handleWidth: 10
+        ) { storedSidebarWidth = Double($0) }
+        .frame(width: 1)
+        .help("拖动以调整侧栏宽度")
+        .accessibilityLabel("调整工作区侧栏宽度")
+        .accessibilityValue(String(localized: "\(Int(width)) 点"))
+        .accessibilityIdentifier("workspace-sidebar-divider")
       }
 
       EditorCenterColumn(
@@ -187,88 +196,24 @@ struct WorkspaceShellSplitLayout: View {
     )
   }
 
-  private func sidebarWidth(workspaceWidth: CGFloat) -> CGFloat {
-    WorkbenchLayoutMode.sidebarWidth(
-      storedWidth: CGFloat(storedSidebarWidth),
-      workspaceWidth: workspaceWidth + (isInspectorPresented ? inspectorWidthBudget : 0),
-      centerMinimumWidth: centerMinimumWidth,
-      inspectorPresented: isInspectorPresented,
-      inspectorMinimumWidth: inspectorWidthBudget,
-      railWidth: WorkbenchLayoutMode.primaryNavigationRailWidth(scale: WorkbenchTextScale.current)
-    )
-  }
-
-  /// `workspaceWidth` is measured beside the Inspector, so the same budget is
-  /// added back and subtracted again: the sidebar only yields to the center
-  /// minimum, whatever width the user dragged the Inspector to.
-  private var inspectorWidthBudget: CGFloat { WorkbenchLayoutMode.inspectorIdealWidth }
-
   private var centerMinimumWidth: CGFloat {
-    return isCompact ? 460 : 560
+    isCompact ? WorkbenchLayoutMode.compactEditorMinimumWidth : 560
   }
 
-  private func sidebarMaximumWidth(workspaceWidth: CGFloat) -> CGFloat {
-    WorkbenchLayoutMode.sidebarWidth(
-      storedWidth: 380,
-      workspaceWidth: workspaceWidth + (isInspectorPresented ? inspectorWidthBudget : 0),
-      centerMinimumWidth: centerMinimumWidth,
-      inspectorPresented: isInspectorPresented,
-      inspectorMinimumWidth: inspectorWidthBudget,
-      railWidth: WorkbenchLayoutMode.primaryNavigationRailWidth(scale: WorkbenchTextScale.current)
-    )
-  }
-
-  private func workspaceSidebarResizeHandle(workspaceWidth: CGFloat) -> some View {
-    let sidebarWidth = sidebarWidth(workspaceWidth: workspaceWidth)
-    let sidebarMaximumWidth = sidebarMaximumWidth(workspaceWidth: workspaceWidth)
-    return Divider()
-      .overlay {
-        SidebarResizeCursorArea()
-          .frame(width: 10)
-          .contentShape(Rectangle())
-          .help("拖动以调整侧栏宽度")
-          .gesture(
-            DragGesture(minimumDistance: 1)
-              .onChanged { value in
-                let startWidth = sidebarResizeStartWidth ?? sidebarWidth
-                sidebarResizeStartWidth = startWidth
-                storedSidebarWidth = Double(
-                  min(max(startWidth + value.translation.width, 240), sidebarMaximumWidth)
-                )
-              }
-              .onEnded { _ in
-                sidebarResizeStartWidth = nil
-              }
-          )
-      }
-      .accessibilityElement()
-      .accessibilityLabel("调整工作区侧栏宽度")
-      .accessibilityValue(String(localized: "\(Int(sidebarWidth)) 点"))
-      .accessibilityAdjustableAction { direction in
-        switch direction {
-        case .increment:
-          storedSidebarWidth = Double(min(sidebarWidth + 20, sidebarMaximumWidth))
-        case .decrement:
-          storedSidebarWidth = Double(max(sidebarWidth - 20, 240))
-        @unknown default:
-          break
-        }
-      }
-  }
-}
-
-private struct SidebarResizeCursorArea: NSViewRepresentable {
-  func makeNSView(context: Context) -> CursorRectView {
-    CursorRectView()
-  }
-
-  func updateNSView(_ nsView: CursorRectView, context: Context) {
-    nsView.window?.invalidateCursorRects(for: nsView)
-  }
-
-  final class CursorRectView: NSView {
-    override func resetCursorRects() {
-      addCursorRect(bounds, cursor: .resizeLeftRight)
+  private func sidebarResize(workspaceWidth: CGFloat) -> WorkbenchPaneResize {
+    let inspector = isInspectorPresented
+    let center = centerMinimumWidth
+    let rail = WorkbenchLayoutMode.primaryNavigationRailWidth(scale: WorkbenchTextScale.current)
+    // Geometry is measured beside the Inspector. Its width is already excluded.
+    return WorkbenchPaneResize(preferred: CGFloat(storedSidebarWidth), trailing: false) { width in
+      WorkbenchLayoutMode.sidebarWidth(
+        storedWidth: width,
+        workspaceWidth: workspaceWidth,
+        centerMinimumWidth: center,
+        inspectorPresented: inspector,
+        inspectorMinimumWidth: 0,
+        railWidth: rail
+      )
     }
   }
 }

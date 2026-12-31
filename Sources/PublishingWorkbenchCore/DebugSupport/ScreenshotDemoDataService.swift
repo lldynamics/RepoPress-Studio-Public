@@ -93,6 +93,10 @@
     public func makeSnapshot(now: Date = Date(timeIntervalSince1970: 1_900_000_000))
       -> WorkbenchSnapshot
     {
+      makeSnapshot(now: now, editorial: nil)
+    }
+
+    func makeSnapshot(now: Date, editorial: EditorialDemo?) -> WorkbenchSnapshot {
       let profileID = Self.demoUUID("11111111-1111-4111-8111-111111111111")
       let articleID = Self.demoUUID("22222222-2222-4222-8222-222222222222")
       let privateArticleID = Self.demoUUID("33333333-3333-4333-8333-333333333333")
@@ -131,15 +135,17 @@
       secondProfile.repoName = "demo-project-site"
       secondProfile.branch = "main"
 
-      let cover = DraftAttachment(
-        originalFilename: "social-preview.png",
-        relativePublishPath: "/images/2026/social-preview.png",
-        repositoryPath: "static/images/2026/social-preview.png",
-        altText: "桌面发布控制台的 SEO 社交卡片预览",
-        caption: "安全演示图，不包含真实路径或账号。",
-        byteSize: 248_000,
-        sourceFilePath: Self.ensureDemoAttachmentURL()?.path
-      )
+      let cover =
+        editorial?.covers.first
+        ?? DraftAttachment(
+          originalFilename: "social-preview.png",
+          relativePublishPath: "/images/2026/social-preview.png",
+          repositoryPath: "static/images/2026/social-preview.png",
+          altText: "桌面发布控制台的 SEO 社交卡片预览",
+          caption: "安全演示图，不包含真实路径或账号。",
+          byteSize: 248_000,
+          sourceFilePath: Self.ensureDemoAttachmentURL()?.path
+        )
       var article = ArticleDraft(
         id: articleID,
         siteProfileID: profileID,
@@ -214,6 +220,9 @@
         )
         article.updatedAt = now
       }
+      editorial?.configure(&article)
+      if editorial != nil { article.updatedAt = now }
+      let articleURL = "https://demo.example.com/\(article.slug)"
       let articlePath = profile.markdownPath(for: article)
       let articleDocument = FrontMatterRenderer().renderDocument(draft: article, profile: profile)
       if let source = ImportedFrontMatter.split(articleDocument).frontMatter {
@@ -262,18 +271,15 @@
       let directRecord = ReleaseRecord(
         id: directRecordID,
         kind: .remoteDirectCommit,
-        title: "线上提交：RepoPress Studio 发布流程",
-        summary: "GitHub · main · 2 个文件 · abc123de",
+        title: "线上提交：\(article.title)",
+        summary: "GitHub · main · \(article.attachments.count + 1) 个文件 · abc123de",
         siteProfileID: profileID,
         siteName: profile.name,
         draftID: articleID,
         draftTitle: article.title,
         sourceDocumentDigest: articleSourceDigest,
         markdownPath: articlePath,
-        changedPaths: [
-          articlePath,
-          "static/images/2026/social-preview.png",
-        ],
+        changedPaths: [articlePath] + article.attachments.map(\.repositoryPath),
         repositoryProvider: .github,
         repositoryBaseURL: RepositoryProvider.github.defaultBaseURL,
         repoOwner: profile.repoOwner,
@@ -349,7 +355,7 @@
             level: .success,
             title: "发布页面内容",
             message: "已在发布页面找到文章标题：\(article.title)",
-            urlText: "https://demo.example.com/repopress-studio-publishing-flow"
+            urlText: articleURL
           ),
         ],
         expectedBranch: "main",
@@ -367,7 +373,7 @@
                 level: .success,
                 title: "发布页面内容",
                 message: "文章页面与本次发布的源文档一致。",
-                urlText: "https://demo.example.com/repopress-studio-publishing-flow",
+                urlText: articleURL,
                 verifiedSourceDocumentDigest: articleSourceDigest
               )
             ]
@@ -379,18 +385,18 @@
         draftID: articleID,
         signature: "screenshot-demo",
         markdownPath: articlePath,
-        canonicalURLText: "https://demo.example.com/repopress-studio-publishing-flow",
+        canonicalURLText: articleURL,
         titleCharacterCount: article.title.count,
         descriptionCharacterCount: article.summary.count,
         imagePath: cover.relativePublishPath,
         imageDimensions: ImageDimensions(width: 1200, height: 630),
-        shareHashtags: ["Mac", "Publishing", "SEO"],
+        shareHashtags: editorial == nil ? ["Mac", "Publishing", "SEO"] : article.tags,
         cards: [
           SEOSocialPreviewCard(
             kind: .search,
             title: article.title,
             description: article.summary,
-            urlText: "https://demo.example.com/repopress-studio-publishing-flow",
+            urlText: articleURL,
             imagePath: nil,
             imageAltText: nil,
             siteName: profile.name
@@ -399,7 +405,7 @@
             kind: .openGraph,
             title: article.title,
             description: article.summary,
-            urlText: "https://demo.example.com/repopress-studio-publishing-flow",
+            urlText: articleURL,
             imagePath: cover.relativePublishPath,
             imageAltText: cover.altText,
             imageDimensions: ImageDimensions(width: 1200, height: 630),
@@ -409,7 +415,7 @@
             kind: .twitter,
             title: article.title,
             description: article.summary,
-            urlText: "https://demo.example.com/repopress-studio-publishing-flow",
+            urlText: articleURL,
             imagePath: cover.relativePublishPath,
             imageAltText: cover.altText,
             imageDimensions: ImageDimensions(width: 1200, height: 630),
@@ -432,7 +438,8 @@
       return WorkbenchSnapshot(
         profiles: [profile, secondProfile],
         activeProfileID: profileID,
-        drafts: [article, privateArticle, crossSiteDraft],
+        drafts: [article, privateArticle, crossSiteDraft]
+          + (editorial?.articles(profile: profileID, now: now) ?? []),
         releaseRecords: [directRecord, reviewRecord, failedRecord],
         seoSocialPreviewSnapshots: [seoSnapshot],
         privacySettings: PrivacyProtectionSettings(
@@ -581,297 +588,6 @@
           / (block as NSString).length
       )
       return header + String(repeating: block, count: requiredBlockCount)
-    }
-
-    public static var defaultPersistenceURL: URL {
-      let configuredRoot =
-        (ProcessInfo.processInfo.environment[performancePersistenceRootEnvironmentKey]
-        ?? ProcessInfo.processInfo.environment[persistenceRootEnvironmentKey])
-        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        .flatMap { path in
-          path.isEmpty ? nil : URL(fileURLWithPath: path, isDirectory: true)
-        }
-      return
-        (configuredRoot
-        ?? FileManager.default.temporaryDirectory
-        .appendingPathComponent("PersonalSitePublisherMac", isDirectory: true))
-        .appendingPathComponent(persistenceFilename)
-    }
-
-    /// Keep the demo library under each run's configured persistence root.
-    public static var defaultKnowledgeLibraryRootURL: URL {
-      defaultPersistenceURL.deletingLastPathComponent()
-        .appendingPathComponent("screenshot-demo-knowledge-library-review-v2", isDirectory: true)
-    }
-
-    public static var defaultRepositoryRootURL: URL {
-      FileManager.default.temporaryDirectory
-        .appendingPathComponent("PersonalSitePublisherMac", isDirectory: true)
-        .appendingPathComponent("screenshot-demo-repository", isDirectory: true)
-    }
-
-    public static func prepareKnowledgeLibraryServiceIfEnabled() -> KnowledgeLibraryService {
-      guard isEnabledFromEnvironment,
-        requestedSurfaceFromEnvironment == .knowledgeLibrary
-      else {
-        return KnowledgeLibraryService()
-      }
-      let rootURL = configuredKnowledgeLibraryRootURL
-      try? FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
-      return KnowledgeLibraryService(rootURL: rootURL)
-    }
-
-    package static var configuredKnowledgeLibraryRootURL: URL {
-      let path = ProcessInfo.processInfo.environment[knowledgeRootEnvironmentKey]?
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-      guard let path, !path.isEmpty else { return defaultKnowledgeLibraryRootURL }
-      return URL(fileURLWithPath: path, isDirectory: true)
-    }
-
-    public static func preparePersistenceIfEnabled() -> WorkbenchPersistence {
-      guard isEnabledFromEnvironment else { return WorkbenchPersistence() }
-      let persistence = WorkbenchPersistence(fileURL: defaultPersistenceURL)
-      let isUITest = ProcessInfo.processInfo.environment[uiTestEnvironmentKey] == "1"
-      try? preparePersistence(
-        persistence, resetsDraftRecovery: isUITest, discardsUnreadableFixture: isUITest)
-      return persistence
-    }
-
-    package static func preparePersistence(
-      _ persistence: WorkbenchPersistence,
-      resetsDraftRecovery: Bool,
-      discardsUnreadableFixture: Bool = false
-    ) throws {
-      try loadFixture(persistence, discardingUnreadable: discardsUnreadableFixture)
-      _ = try persistence.save(ScreenshotDemoDataService().makeSnapshot())
-      let ledgerPersistence = WorkbenchOperationLedgerPersistence(
-        fileURL: persistence.operationLedgerURL
-      )
-      for ledgerURL in [ledgerPersistence.fileURL, ledgerPersistence.lastKnownGoodURL]
-      where FileManager.default.fileExists(atPath: ledgerURL.path) {
-        try FileManager.default.removeItem(at: ledgerURL)
-      }
-      try ledgerPersistence.save(WorkbenchOperationLedgerDocument())
-      if resetsDraftRecovery {
-        try DraftRecoveryJournal(fileURL: persistence.draftRecoveryJournalURL).save([])
-      }
-    }
-
-    @MainActor
-    public static func prepareRSSReaderFixtureIfEnabled(in store: RSSReaderStore) {
-      guard isEnabledFromEnvironment,
-        ProcessInfo.processInfo.environment[uiTestEnvironmentKey] == "1",
-        let feedURL = URL(string: "https://demo.example.com/feed.xml")
-      else { return }
-
-      store.loadPreviewFeed(
-        url: feedURL,
-        title: "RepoPress 演示订阅",
-        siteURL: URL(string: "https://demo.example.com"),
-        updatedAt: Date(timeIntervalSince1970: 1_900_000_000),
-        articles: [
-          RSSParsedArticle(
-            id: "repopress-ui-test-rss-article",
-            title: "RepoPress Studio 发布工作流",
-            link: URL(string: "https://demo.example.com/posts/repopress-studio"),
-            author: "Demo Author",
-            publishedAt: Date(timeIntervalSince1970: 1_899_913_600),
-            summaryHTML: "<p>从写作、检查到发布的本地优先流程。</p>",
-            contentHTML: "<h1>RepoPress Studio</h1><p>这是离线 UI 测试专用文章。</p>"
-          )
-        ]
-      )
-    }
-
-    @MainActor
-    public static func applyRequestedSurfaceIfEnabled(to store: WorkbenchStore) {
-      guard isEnabledFromEnvironment, let surface = requestedSurfaceFromEnvironment else {
-        return
-      }
-      surface.apply(to: store)
-      let isUITest = ProcessInfo.processInfo.environment[uiTestEnvironmentKey] == "1"
-      if isUITest || surface == .syncAPIPublish {
-        prepareRepositoryFixture(in: store, isUITest: isUITest)
-        if surface == .syncAPIPublish {
-          seedSyncAPIPublishPreview(in: store)
-        }
-        // The publish-drawer UI test must always expose its intended "Open
-        // Publish" action. A concurrent scan temporarily replaces that action
-        // with "Cancel Scan", making the fixture depend on runner speed.
-        if !(isUITest && surface == .syncAPIPublish) {
-          Task { @MainActor in
-            await store.repository.scanAsync()
-            if surface == .syncAPIPublish {
-              seedSyncAPIPublishPreview(in: store)
-            }
-          }
-        }
-      }
-      if surface == .knowledgeLibrary {
-        Task { @MainActor in
-          await seedKnowledgeLibraryIfEnabled(in: store.knowledge)
-        }
-      }
-    }
-
-    @MainActor
-    private static func seedSyncAPIPublishPreview(in store: WorkbenchStore) {
-      guard let draft = store.selectedDraft else { return }
-
-      let profile = store.profile(for: draft)
-      store.setRepositoryReport(
-        RepositoryScanReport(
-          rootPath: profile.localRepositoryRootPath,
-          detectedKind: profile.siteKind,
-          expectedKind: profile.siteKind,
-          hasGitDirectory: true,
-          contentRootExists: true,
-          assetRootExists: true,
-          markdownFileCount: 1,
-          imageFileCount: 1,
-          changedFiles: [],
-          remoteChangedFiles: [],
-          preflightIssues: [],
-          scannedAt: Date(timeIntervalSince1970: 1_900_000_000)
-        )
-      )
-      let accessCheck = RemoteRepositoryAccessCheck(
-        provider: profile.repositoryProvider,
-        repositoryName: profile.repositoryDisplayName,
-        defaultBranch: profile.branch,
-        canRead: true,
-        canWrite: true,
-        permissionSummary: "截图演示：已确认仓库内容写入权限。",
-        tokenScopeSummary: "Repository contents: write",
-        message: "截图演示：Token 权限检查已通过。"
-      )
-      let conflictPath = profile.markdownPath(for: draft)
-      let conflictWarning = PreflightIssue(
-        severity: .warning,
-        title: "远端同路径变更",
-        message: "截图演示：上游也更新了当前文章；可先查看差异，或改用 PR/MR 审阅流程。",
-        field: "repository",
-        code: .remoteSamePathChanges
-      )
-      store.setRepositoryTokenAvailability(
-        KeychainTokenAvailability(
-          hasToken: true, updatedAt: Date(timeIntervalSince1970: 1_900_000_000))
-      )
-      store.setRemoteRepositoryAccessCheck(accessCheck)
-      store.refreshPublishPreview(for: draft)
-      let cachedSnapshot = store.cachedPublishPreview(for: draft.id)
-      let demoReadiness = LocalPublishReadiness(
-        writeReadiness: .ready,
-        commitReadiness: .ready,
-        changedFileCount: 1,
-        fileCount: 1,
-        writeBlockingIssues: [],
-        commitBlockingIssues: [],
-        warningIssues: [conflictWarning]
-      )
-
-      var preview =
-        cachedSnapshot?.remotePublishPreview
-        ?? RemoteRepositoryPublishPreview(
-          provider: profile.repositoryProvider,
-          repositoryName: profile.repositoryDisplayName,
-          mode: .reviewRequest,
-          branchName: "publish/repopress-studio-publishing-flow",
-          targetBranch: profile.branch,
-          changedPaths: [
-            conflictPath,
-            "static/images/2026/social-preview.png",
-          ],
-          hasToken: true,
-          blockingIssues: [],
-          warningIssues: []
-        )
-      preview.mode = .reviewRequest
-      preview.branchName = "publish/repopress-studio-publishing-flow"
-      preview.changedPaths = [
-        conflictPath,
-        "static/images/2026/social-preview.png",
-      ]
-      preview.remoteConflictPaths = [conflictPath]
-      preview.remoteRiskState = .conflict
-      preview.hasToken = true
-      preview.accessCheck = accessCheck
-      preview.blockingIssues = []
-      preview.warningIssues = [conflictWarning]
-      if let cachedSnapshot {
-        _ = store.publishingStore.installDraftPublishPreviewSnapshot(
-          DraftPublishPreviewSnapshot(
-            context: cachedSnapshot.context,
-            publishPackage: cachedSnapshot.publishPackage,
-            localPublishPreview: cachedSnapshot.localPublishPreview,
-            localPublishReadiness: demoReadiness,
-            remotePublishPreview: preview,
-            remoteReviewDraft: cachedSnapshot.remoteReviewDraft
-          )
-        )
-      }
-      store.selectSection(.sync)
-    }
-
-    @MainActor
-    public static func seedKnowledgeLibraryIfEnabled(in knowledge: KnowledgeStore) async {
-      guard isEnabledFromEnvironment,
-        requestedSurfaceFromEnvironment == .knowledgeLibrary,
-        knowledge.documents.isEmpty,
-        let sourceURL = URL(string: "https://example.com/accessibility/knowledge-library")
-      else {
-        return
-      }
-      let content = """
-        # 资料库辅助功能演示
-
-        这是一份只保存在隔离测试资料库中的合成内容，不包含真实文章、账号或本机路径。
-
-        ## 可访问性检查
-
-        标题、阅读区、检查器开关、资料操作与导入按钮都应拥有唯一标识。
-        """
-      let candidate = KnowledgeImportCandidate(
-        kind: .webpage,
-        title: "资料库辅助功能演示",
-        authors: ["Demo Author"],
-        language: "zh-Hans",
-        summary: "用于验证资料详情标题、阅读区和操作控件的辅助功能标识。",
-        tags: ["辅助功能", "资料库"],
-        sourceURL: sourceURL,
-        sourceName: "example.com",
-        allowsRemoteAIUse: false,
-        originalFilenameExtension: "txt",
-        originalData: Data(content.utf8),
-        capturedText: content,
-        originalContentHash: KnowledgeChunkingService.contentHash(for: content),
-        normalizedText: content,
-        normalizedContentHash: KnowledgeChunkingService.contentHash(for: content),
-        sections: [
-          KnowledgeExtractedSection(
-            headingPath: "资料库辅助功能演示",
-            locator: sourceURL.absoluteString,
-            text: content
-          )
-        ]
-      )
-      let statusURL = ProcessInfo.processInfo.environment[knowledgeRootEnvironmentKey].map {
-        URL(fileURLWithPath: $0, isDirectory: true)
-          .appendingPathComponent("fixture-seed-status.txt")
-      }
-      func recordStatus(_ value: String) {
-        guard let statusURL else { return }
-        try? Data(value.utf8).write(to: statusURL, options: .atomic)
-      }
-      recordStatus("started")
-      do {
-        _ = try await knowledge.commit(
-          KnowledgeImportPreview(sourceName: sourceURL.absoluteString, candidates: [candidate])
-        )
-        recordStatus("completed: \(knowledge.documents.count) documents")
-      } catch {
-        recordStatus("failed: \(error.localizedDescription)")
-      }
     }
   }
 #endif

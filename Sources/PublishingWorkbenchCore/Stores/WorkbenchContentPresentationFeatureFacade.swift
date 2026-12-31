@@ -7,12 +7,11 @@ import Foundation
 @MainActor
 public final class WorkbenchContentPresentationFeatureFacade: ObservableObject {
   private unowned let store: WorkbenchStore
-  private var cancellables = Set<AnyCancellable>()
-  private var isChangeNotificationScheduled = false
+  private lazy var changes = WorkbenchPresentationChanges(objectWillChange)
 
   init(store: WorkbenchStore) {
     self.store = store
-    observeValue(store.aiWorkspaceStore.publisher(for: \.isAIPublishingAssistantPresented))
+    changes.observe(store.aiWorkspaceStore.publisher(for: \.isAIPublishingAssistantPresented))
   }
 
   public var isAssistantPresented: Bool {
@@ -56,33 +55,5 @@ public final class WorkbenchContentPresentationFeatureFacade: ObservableObject {
 
   public func permanentlyDeleteRecycledDraft(_ id: UUID) -> Bool {
     store.permanentlyDeleteRecycledDraft(id)
-  }
-
-  private func observeValue<P: Publisher>(_ publisher: P)
-  where P.Failure == Never, P.Output: Equatable {
-    publisher
-      .removeDuplicates()
-      .dropFirst()
-      .sink { [weak self] _ in self?.scheduleChangeNotification() }
-      .store(in: &cancellables)
-  }
-
-  private func scheduleChangeNotification() {
-    guard !isChangeNotificationScheduled else { return }
-    isChangeNotificationScheduled = true
-
-    // Deliver after the source @Published properties leave willSet so layout
-    // decisions use committed values, including while AppKit is tracking an
-    // accessibility or mouse event.
-    RunLoop.main.perform(inModes: [
-      .default,
-      RunLoop.Mode("NSEventTrackingRunLoopMode"),
-    ]) { [weak self] in
-      MainActor.assumeIsolated {
-        guard let self else { return }
-        self.isChangeNotificationScheduled = false
-        self.objectWillChange.send()
-      }
-    }
   }
 }

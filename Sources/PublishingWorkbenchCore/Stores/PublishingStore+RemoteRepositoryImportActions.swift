@@ -2,6 +2,18 @@ import Foundation
 
 extension PublishingStore {
 
+  private func firstDraftIndicesByPath(for profileID: UUID) -> [String: Int] {
+    let current = drafts
+    var indices: [String: Int] = [:]
+    for index in current.indices where current[index].belongs(toSiteProfileID: profileID) {
+      guard let path = current[index].repositoryPath?.normalizedRelativePath(),
+        indices[path] == nil
+      else { continue }
+      indices[path] = index
+    }
+    return indices
+  }
+
   func importRemoteArticleDraftsFromRepositoryOperation(
     repositoryPaths: [String],
     expectedTarget: SiteOperationConfirmationTarget,
@@ -22,13 +34,10 @@ extension PublishingStore {
       }
       .filter { seenPaths.insert($0).inserted }
     var expectedBaselinesByRepositoryPath: [String: DraftOperationBaseline] = [:]
+    let draftIndices = firstDraftIndicesByPath(for: profile.id)
     for path in paths {
-      guard
-        let draft = drafts.first(where: {
-          $0.belongs(toSiteProfileID: profile.id)
-            && $0.repositoryPath?.normalizedRelativePath() == path
-        }),
-        let baseline = store.draftOperationBaseline(for: draft.id)
+      guard let index = draftIndices[path],
+        let baseline = store.draftOperationBaseline(for: drafts[index].id)
       else { continue }
       expectedBaselinesByRepositoryPath[path] = baseline
     }
@@ -119,7 +128,13 @@ extension PublishingStore {
     )
     var summary = RemoteArticleAutoImportSummary()
     var seenPaths = Set<String>()
+    var didResolveDeletion = false
     var didMutateDrafts = false
+    var updatedDrafts = drafts
+    var replacementIndices: [Int] = []
+    // Each normalized path is handled once. Newly inserted rows cannot
+    // become candidates for another remote file in this batch.
+    lazy var draftIndices = firstDraftIndicesByPath(for: profile.id)
 
     for file in remoteFiles {
       let path = file.displayPath.normalizedRelativePath()
@@ -135,7 +150,7 @@ extension PublishingStore {
           repositoryPath: path
         ) {
           summary.resolvedPaths.append(path)
-          didMutateDrafts = true
+          didResolveDeletion = true
         } else {
           summary.deletionPaths.append(path)
         }
@@ -164,17 +179,11 @@ extension PublishingStore {
         summary.failedPaths.append(path)
         continue
       }
-      let remoteFingerprint = remoteDraft.repositoryContentFingerprint
-      let remoteRenderedDigest = remoteDraft.renderedRepositoryContentDigest(profile: profile)
-      remoteDraft.repositoryImportFingerprint = remoteFingerprint
-
-      guard
-        let existingIndex = drafts.firstIndex(where: {
-          $0.belongs(toSiteProfileID: profile.id)
-            && $0.repositoryPath?.normalizedRelativePath() == path
-        })
-      else {
-        drafts.append(remoteDraft)
+      guard let existingIndex = draftIndices[path] else {
+        if remoteDraft.repositoryImportFingerprint == nil {
+          remoteDraft.repositoryImportFingerprint = remoteDraft.repositoryContentFingerprint
+        }
+        updatedDrafts.append(remoteDraft)
         summary.insertedCount += 1
         summary.resolvedPaths.append(path)
         didMutateDrafts = true
@@ -203,8 +212,6 @@ extension PublishingStore {
         }
       }
 
-      let existingFingerprint = existing.repositoryContentFingerprint
-      let existingRenderedDigest = existing.renderedRepositoryContentDigest(profile: profile)
       let normalizedRemoteSHA = snapshot.repositorySHA?.trimmedForPublishing.nilIfEmpty
       if let normalizedRemoteSHA,
         existing.repositorySHA?.trimmedForPublishing == normalizedRemoteSHA
@@ -214,6 +221,11 @@ extension PublishingStore {
         continue
       }
 
+      // The importer has already rendered this exact snapshot for its binding.
+      let remoteRenderedDigest =
+        remoteDraft.repositoryBinding?.renderedContentDigest
+        ?? remoteDraft.renderedRepositoryContentDigest(profile: profile)
+      let existingRenderedDigest = existing.renderedRepositoryContentDigest(profile: profile)
       if existingRenderedDigest == remoteRenderedDigest {
         var confirmed = existing
         if let normalizedRemoteSHA {
@@ -221,13 +233,15 @@ extension PublishingStore {
             profile: profile,
             repositoryPath: path,
             remoteRevision: normalizedRemoteSHA,
-            renderedContentDigest: confirmed.renderedRepositoryContentDigest(profile: profile)
+            renderedContentDigest: existingRenderedDigest
           )
         } else {
-          confirmed.repositoryImportFingerprint = remoteFingerprint
+          confirmed.repositoryImportFingerprint =
+            remoteDraft.repositoryImportFingerprint
+            ?? remoteDraft.repositoryContentFingerprint
         }
         confirmed.markUpdated(at: existing.updatedAt, replacing: existing)
-        drafts[existingIndex] = confirmed
+        updatedDrafts[existingIndex] = confirmed
         summary.unchangedCount += 1
         summary.resolvedPaths.append(path)
         didMutateDrafts = didMutateDrafts || confirmed != existing
@@ -236,33 +250,42 @@ extension PublishingStore {
 
       let localStillMatchesBaseline =
         existing.repositoryBinding?.renderedContentDigest == existingRenderedDigest
-        || existing.repositoryImportFingerprint == existingFingerprint
+        || existing.repositoryImportFingerprint == existing.repositoryContentFingerprint
       guard localStillMatchesBaseline else {
         var diverged = existing
         diverged.markRepositorySyncState(.diverged)
         diverged.markUpdated(at: existing.updatedAt, replacing: existing)
-        drafts[existingIndex] = diverged
+        updatedDrafts[existingIndex] = diverged
         didMutateDrafts = didMutateDrafts || diverged != existing
         summary.conflictPaths.append(path)
         continue
       }
 
+      if remoteDraft.repositoryImportFingerprint == nil {
+        remoteDraft.repositoryImportFingerprint = remoteDraft.repositoryContentFingerprint
+      }
       remoteDraft.id = existing.id
       remoteDraft.createdAt = existing.createdAt
       remoteDraft.writingActivity = existing.writingActivity
       remoteDraft.translationLink = existing.translationLink
-      recordAutomaticVersionIfNeeded(for: existing)
+      replacementIndices.append(existingIndex)
       // Remote imports replace front matter and body together. Advance the
       // list/editor metadata clocks rather than only the content timestamp.
       remoteDraft.markUpdated(replacing: existing)
-      drafts[existingIndex] = remoteDraft
-      store.synchronizeDraftBodyEditorBuffer(with: remoteDraft)
+      updatedDrafts[existingIndex] = remoteDraft
       summary.updatedCount += 1
       summary.resolvedPaths.append(path)
       didMutateDrafts = true
     }
 
     if didMutateDrafts {
+      recordAutomaticVersionsIfNeeded(for: replacementIndices.map { drafts[$0] })
+      drafts = updatedDrafts
+      for index in replacementIndices {
+        store.synchronizeDraftBodyEditorBuffer(with: updatedDrafts[index])
+      }
+    }
+    if didMutateDrafts || didResolveDeletion {
       if automaticallyRefreshPreflightOnEdit {
         store.schedulePreflightRefresh()
       }

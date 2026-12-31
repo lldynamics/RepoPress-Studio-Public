@@ -94,7 +94,10 @@ public enum AIPublishingChatReformatService {
       prepared.automationPlan = nil
       return prepared
     }
-    let replacement = redactionMap?.rehydrate(rawReplacement) ?? rawReplacement
+    let replacement =
+      redactionMap?.rehydrate(
+        rawReplacement, from: request.draft.bodyMarkdown, original: sourceDraft.bodyMarkdown)
+      ?? rawReplacement
     guard isPlausiblyComplete(replacement, comparedWith: sourceDraft.bodyMarkdown),
       !AIPublishingChatDirectEditService.containsIntroducedPrivacyPlaceholder(
         replacement,

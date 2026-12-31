@@ -142,7 +142,7 @@ struct WritingMultiDocumentWorkspaceView: View {
   @ObservedObject var tabsState: WorkspaceWritingTabsState
   private let draftList: DraftListStore
   @State private var scrollRelay = DualEditorScrollRelay()
-  @State private var dragStartFraction: Double?
+  @GestureState private var comparisonTranslation: CGFloat = 0
 
   init(
     store: WorkbenchStore,
@@ -219,7 +219,7 @@ struct WritingMultiDocumentWorkspaceView: View {
         Divider()
       }
 
-      if let primaryID = effectivePrimaryDraftID,
+      if !tabsState.isShowingWritingHome, let primaryID = effectivePrimaryDraftID,
         let primaryFallback = store.draft(for: primaryID)
       {
         dualOrSingleEditorContent(primaryID: primaryID, primaryFallback: primaryFallback)
@@ -252,10 +252,12 @@ struct WritingMultiDocumentWorkspaceView: View {
       let sideBySide = WritingDualEditorLayoutPolicy.usesSideBySide(
         availableWidth: geometry.size.width
       )
-      let primaryWidth = WritingDualEditorLayoutPolicy.primaryWidth(
-        availableWidth: geometry.size.width,
-        fraction: tabsState.splitFraction
+      let contentWidth = max(1, geometry.size.width - WorkbenchSpacing.control)
+      let resize = WorkbenchPaneResize.split(
+        contentWidth: contentWidth, fraction: tabsState.splitFraction, trailing: false,
+        paneWidth: WritingDualEditorLayoutPolicy.primaryWidth
       )
+      let primaryWidth = resize.width(translation: comparisonTranslation)
 
       VStack(spacing: 0) {
         HStack(spacing: 0) {
@@ -271,7 +273,14 @@ struct WritingMultiDocumentWorkspaceView: View {
           .frame(maxWidth: isSplit && sideBySide ? nil : .infinity, maxHeight: .infinity)
 
           if isSplit, sideBySide, let secondaryID, let secondaryFallback {
-            dualEditorDivider(availableWidth: geometry.size.width)
+            WorkbenchPaneDivider(
+              resize: resize, translation: $comparisonTranslation, step: contentWidth * 0.05
+            ) { tabsState.splitFraction = Double($0 / contentWidth) }
+            .accessibilityLabel(String(localized: "调整双文档对照宽度"))
+            .accessibilityValue(
+              Text(primaryWidth / contentWidth, format: .percent.precision(.fractionLength(0)))
+            )
+            .accessibilityIdentifier("writing-dual-editor-divider")
             editorPaneContainer(
               draftID: secondaryID,
               fallbackDraft: secondaryFallback,
@@ -375,47 +384,10 @@ struct WritingMultiDocumentWorkspaceView: View {
     )
   }
 
-  private func dualEditorDivider(availableWidth: CGFloat) -> some View {
-    ZStack {
-      Rectangle()
-        .fill(Color(nsColor: .separatorColor))
-        .frame(width: 1)
-      Color.clear
-        .frame(width: WorkbenchSpacing.control)
-        .contentShape(Rectangle())
-    }
-    .frame(width: WorkbenchSpacing.control)
-    .frame(maxHeight: .infinity)
-    .gesture(
-      DragGesture(minimumDistance: 1)
-        .onChanged { value in
-          let base =
-            dragStartFraction
-            ?? WritingDualEditorLayoutPolicy.clampedFraction(tabsState.splitFraction)
-          if dragStartFraction == nil {
-            dragStartFraction = base
-          }
-          guard availableWidth > 1 else { return }
-          let delta = Double(value.translation.width / availableWidth)
-          tabsState.splitFraction = WritingDualEditorLayoutPolicy.clampedFraction(base + delta)
-        }
-        .onEnded { _ in
-          dragStartFraction = nil
-        }
-    )
-    .accessibilityElement()
-    .accessibilityLabel(String(localized: "调整双文档对照宽度"))
-    .accessibilityAdjustableAction { direction in
-      let step = direction == .increment ? 0.05 : -0.05
-      tabsState.splitFraction = WritingDualEditorLayoutPolicy.clampedFraction(
-        tabsState.splitFraction + step
-      )
-    }
-    .accessibilityIdentifier("writing-dual-editor-divider")
-  }
-
   private var tabDisplayItems: [WritingTabDisplayItem] {
     let activeID = tabsState.activeDraftID ?? selectedDraftID
+    let primaryID = effectivePrimaryDraftID
+    let secondaryID = effectiveSecondaryDraftID
     return tabsState.tabs.compactMap { tab in
       guard let draft = store.draft(for: tab.draftID) else { return nil }
       return WritingTabDisplayItem(
@@ -423,8 +395,8 @@ struct WritingMultiDocumentWorkspaceView: View {
         title: displayTitle(for: draft),
         isPinned: tab.isPinned,
         isPreview: tab.isPreview,
-        isPrimaryPane: tab.draftID == effectivePrimaryDraftID,
-        isSecondaryPane: tab.draftID == effectiveSecondaryDraftID,
+        isPrimaryPane: tab.draftID == primaryID,
+        isSecondaryPane: tab.draftID == secondaryID,
         isActive: tab.draftID == activeID
       )
     }
@@ -468,7 +440,9 @@ struct WritingMultiDocumentWorkspaceView: View {
       }
     }
 
-    for draft in store.visibleDrafts.prefix(12) where seen.insert(draft.id).inserted {
+    let profileID = store.activeProfileID
+    let siteDrafts = store.drafts.lazy.filter { $0.belongs(toSiteProfileID: profileID) }
+    for draft in siteDrafts.prefix(12) where seen.insert(draft.id).inserted {
       candidates.append(
         WritingSplitComparisonCandidate(
           id: draft.id,
@@ -487,7 +461,9 @@ struct WritingMultiDocumentWorkspaceView: View {
   }
 
   private func synchronizeTabsWithStore() {
-    let validIDs = Set(store.drafts.map(\.id))
+    let validIDs = tabsState.validReferencedIDs(including: [selectedDraftID]) {
+      store.draft(for: $0) != nil
+    }
     tabsState.reconcile(validDraftIDs: validIDs, fallbackDraftID: selectedDraftID)
     if tabsState.primaryDraftID == nil, let selectedDraftID, validIDs.contains(selectedDraftID) {
       tabsState.selectDraft(selectedDraftID)
@@ -516,84 +492,35 @@ struct WritingMultiDocumentWorkspaceView: View {
     }
   }
 
-  @ViewBuilder
   private var emptyWritingState: some View {
-    let visibleDrafts = store.visibleDrafts
-    let hasConfiguredRepository = !store.activeProfile.localRepositoryRootPath
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-      .isEmpty
-
-    if let recentDraft = visibleDrafts.max(by: { $0.updatedAt < $1.updatedAt }) {
-      let recentTitle = displayTitle(for: recentDraft)
-      GuidedEmptyStateView(
-        title: "当前未打开文章",
-        message: "从左侧文章列表选择一篇，或直接继续最近编辑的文章。",
-        systemImage: "doc.text",
-        actions: [
-          GuidedEmptyStateAction(
-            id: "reopen-recent-draft",
-            title: "继续编辑：\(recentTitle)",
-            subtitle: "重新打开最近修改的文章",
-            systemImage: "clock.arrow.circlepath",
-            action: {
-              tabsState.selectDraft(recentDraft.id)
-              syncWindowSelection()
-            }
-          ),
-          GuidedEmptyStateAction(
-            id: "create-markdown-draft",
-            title: store.draftListContentScope == .general
-              ? "新建仅本地草稿"
-              : "新建 Markdown 草稿",
-            subtitle: "创建空白文章，立即开始写作",
-            systemImage: "doc.badge.plus",
-            action: createDraftInCurrentScope
-          ),
-        ]
-      )
-    } else if store.draftListContentScope == .general {
-      GuidedEmptyStateView(
-        title: "还没有仅本地草稿",
-        message: "仅本地草稿不会直接发布到站点，适合存放跨站点灵感与通用底稿。",
-        systemImage: "tray",
-        actions: [
-          GuidedEmptyStateAction(
-            id: "create-general-draft",
-            title: "新建仅本地草稿",
-            subtitle: "创建跨站点本地文章草稿",
-            systemImage: "doc.badge.plus",
-            action: createDraftInCurrentScope
-          )
-        ]
-      )
-    } else {
-      GuidedEmptyStateView(
-        title: hasConfiguredRepository ? "当前站点还没有文章" : "创作你的首篇文章",
-        message: hasConfiguredRepository
-          ? "新建 Markdown 草稿，或前往发布与站点页扫描导入已有文章。"
-          : "新建草稿，或从本地站点文件夹导入已有文章。",
-        systemImage: "square.and.pencil",
-        actions: [
-          GuidedEmptyStateAction(
-            id: "create-markdown-draft",
-            title: "新建 Markdown 草稿",
-            subtitle: "创建本地空白文章，开始文字与图文排版",
-            systemImage: "doc.badge.plus",
-            action: createDraftInCurrentScope
-          ),
-          GuidedEmptyStateAction(
-            id: "select-local-site-repository",
-            title: hasConfiguredRepository ? "前往站点页扫描导入" : "选择本地站点仓库",
-            subtitle: hasConfiguredRepository
-              ? "重新扫描本地仓库或导入已有 Markdown 文章"
-              : "前往站点页选择本地文件夹，再导入已有文章",
-            systemImage: "arrow.triangle.2.circlepath",
-            action: {
-              store.selectSection(.sync)
-            }
-          ),
-        ]
-      )
-    }
+    let isLocal = store.draftListContentScope == .general
+    let siteID = store.activeProfileID
+    return WritingHomeWorkspace(
+      persistence: store.persistenceStatus, publishing: store.publishing,
+      maintenance: store.siteMaintenance, store: store, activeID: tabsState.activeDraftID,
+      resume: {
+        guard let id = tabsState.activeDraftID,
+          store.writingHomeDrafts().contains(where: { $0.draft.id == id })
+        else { return }
+        tabsState.isShowingWritingHome = false
+      },
+      open: { id in
+        guard let draft = store.draft(for: id),
+          store.draftListContentScope == (isLocal ? .general : .currentSite),
+          isLocal || store.activeProfileID == siteID,
+          draft.scope == (isLocal ? .general : .site(siteID)),
+          draft.softwareGuideID == nil, store.allowsLocalSearchHistory(for: id)
+        else { return }
+        tabsState.selectDraft(id)
+        syncWindowSelection()
+      },
+      create: createDraftInCurrentScope,
+      importSite: {
+        if let windowSession {
+          windowSession.selectSection(.sync) { store.selectSection($0) }
+        } else {
+          store.selectSection(.sync)
+        }
+      })
   }
 }

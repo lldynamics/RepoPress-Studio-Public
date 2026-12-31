@@ -25,7 +25,7 @@ private struct AssetResourceOperationState {
 }
 
 @MainActor
-public final class WorkbenchImageWorkbenchFeatureFacade: ObservableObject {
+public final class WorkbenchImageWorkbenchFeatureFacade: ObservableObject, ImageBatchCommands {
   private unowned let store: WorkbenchStore
   private var cancellables = Set<AnyCancellable>()
   @Published private var assetResourceOperationStatesByProfileID:
@@ -186,84 +186,14 @@ public final class WorkbenchImageWorkbenchFeatureFacade: ObservableObject {
     )
   }
 
-  public func optimizeSelectedDraftJPEGImages() {
-    store.optimizeSelectedDraftJPEGImages()
+  public func processSelectedDraftImages(_ operation: ImageBatchOperation) {
+    store.processSelectedDraftImages(operation)
   }
 
-  public func sanitizeSelectedDraftImagePrivacy() {
-    store.sanitizeSelectedDraftImagePrivacy()
-  }
-
-  public func sanitizeVisibleDraftImagePrivacy() {
-    store.sanitizeVisibleDraftImagePrivacy()
-  }
-
-  public func sanitizeVisibleDraftImagePrivacy(
-    includedAttachmentIDsByDraftID: [UUID: Set<UUID>]
+  public func processVisibleDraftImages(
+    _ operation: ImageBatchOperation, includedAttachmentIDsByDraftID selection: [UUID: Set<UUID>]?
   ) {
-    store.sanitizeVisibleDraftImagePrivacy(
-      includedAttachmentIDsByDraftID: includedAttachmentIDsByDraftID
-    )
-  }
-
-  public func optimizeVisibleDraftJPEGImages() {
-    store.optimizeVisibleDraftJPEGImages()
-  }
-
-  public func optimizeVisibleDraftJPEGImages(
-    includedAttachmentIDsByDraftID: [UUID: Set<UUID>]
-  ) {
-    store.optimizeVisibleDraftJPEGImages(
-      includedAttachmentIDsByDraftID: includedAttachmentIDsByDraftID
-    )
-  }
-
-  public func convertSelectedDraftImagesToWebP() {
-    store.convertSelectedDraftImagesToWebP()
-  }
-
-  public func convertVisibleDraftImagesToWebP() {
-    store.convertVisibleDraftImagesToWebP()
-  }
-
-  public func convertVisibleDraftImagesToWebP(
-    includedAttachmentIDsByDraftID: [UUID: Set<UUID>]
-  ) {
-    store.convertVisibleDraftImagesToWebP(
-      includedAttachmentIDsByDraftID: includedAttachmentIDsByDraftID
-    )
-  }
-
-  public func optimizeSelectedDraftSVGImages() {
-    store.optimizeSelectedDraftSVGImages()
-  }
-
-  public func optimizeVisibleDraftSVGImages() {
-    store.optimizeVisibleDraftSVGImages()
-  }
-
-  public func optimizeVisibleDraftSVGImages(
-    includedAttachmentIDsByDraftID: [UUID: Set<UUID>]
-  ) {
-    store.optimizeVisibleDraftSVGImages(
-      includedAttachmentIDsByDraftID: includedAttachmentIDsByDraftID
-    )
-  }
-
-  public func resizeSelectedDraftLargeImages() {
-    store.resizeSelectedDraftLargeImages()
-  }
-
-  public func resizeVisibleDraftLargeImages() {
-    store.resizeVisibleDraftLargeImages()
-  }
-
-  public func resizeVisibleDraftLargeImages(
-    includedAttachmentIDsByDraftID: [UUID: Set<UUID>]
-  ) {
-    store.resizeVisibleDraftLargeImages(
-      includedAttachmentIDsByDraftID: includedAttachmentIDsByDraftID
-    )
+    store.processVisibleDraftImages(operation, includedAttachmentIDsByDraftID: selection)
   }
 
   public func cancelBatchProcessing() {

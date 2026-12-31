@@ -61,7 +61,8 @@ final class MarkdownGhostTextOverlayView: NSView {
       forCharacterRange: NSRange(location: clampedCursor, length: 0),
       actualRange: nil
     )
-    if !screenRect.isEmpty {
+    // NSTextInputClient can return a valid, zero-width insertion caret.
+    if screenRect.height > 0, screenRect.minX.isFinite, screenRect.minY.isFinite {
       let windowRect = textView.window?.convertFromScreen(screenRect) ?? screenRect
       return convert(windowRect, from: nil)
     }

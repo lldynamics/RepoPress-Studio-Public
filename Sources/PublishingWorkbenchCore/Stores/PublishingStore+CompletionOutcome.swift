@@ -31,6 +31,14 @@ struct RemotePublishCompletionOutcome: Sendable {
 }
 
 extension PublishingStore {
+  func saveBeforeDeploymentCheck(store: WorkbenchStore) {
+    if !store.saveCurrentStateSynchronously() || store.hasUnsavedChanges,
+      let message = PublishExecutionPersistenceOutcome.requiresLocalRecovery.recoveryMessage
+    {
+      setPublishingActionMessage(message, status: .warning)
+    }
+  }
+
   /// Both publishing paths persist the accepted remote result together with
   /// the frozen document lifecycle and sync changes, before reporting success.
   func recordAcceptedRemotePublish(

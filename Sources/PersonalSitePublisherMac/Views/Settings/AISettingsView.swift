@@ -79,7 +79,7 @@ struct AISettingsView<SiteSections: View>: View {
           baseURL: aiProviderStringBinding(\.baseURL),
           baseURLDisplayValue: activeConnection.config.baseURL,
           model: aiProviderStringBinding(\.model),
-          modelDisplayValue: activeConnection.config.model,
+          modelDisplayValue: activeConnection.config.normalizedModel,
           requiresAPIKeyBinding: aiProviderBoolBinding(\.requiresAPIKey),
           requiresAPIKeyDisplayValue: activeConnection.config.requiresAPIKey
             ? String(localized: "开启")

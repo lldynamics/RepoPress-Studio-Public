@@ -4,17 +4,6 @@ import os
 
 private let logger = Logger(subsystem: "com.repopress", category: "DraftFullTextSavedQueryService")
 
-public enum DraftFullTextSearchField: String, CaseIterable, Hashable, Sendable {
-  case title
-  case summary
-  case body
-  case slug
-  case tags
-  case categories
-  case authors
-  case repositoryPath
-}
-
 public struct DraftFullTextSearchHitID: Hashable, Sendable {
   public var draftID: UUID
   public var field: DraftFullTextSearchField
@@ -269,15 +258,7 @@ public struct DraftFullTextSearchService: Sendable {
         }
       }
       let sources = searchSources(for: draft, fields: sourceFields)
-      guard
-        singleTerm
-          || parsedQuery.textTerms.allSatisfy({ term in
-            sources.contains { contains(term, in: $0.value) }
-          }),
-        !parsedQuery.excluded.text.contains(where: { term in
-          sources.contains { contains(term, in: $0.value) }
-        })
-      else {
+      guard matchesText(parsedQuery, in: sources, checkRequired: !singleTerm) else {
         continue
       }
 
@@ -324,6 +305,24 @@ public struct DraftFullTextSearchService: Sendable {
 
   public func parse(query: String) -> DraftFullTextSearchQuery {
     DraftFullTextSearchQuery(query)
+  }
+
+  /// For a list with its own sort order, skip ranking, ranges and snippets.
+  public func matches(_ query: DraftFullTextSearchQuery, draft: ArticleDraft) -> Bool {
+    guard query.hasCriteria, matchesFilters(query, draft: draft) else { return false }
+    if query.textTerms.isEmpty && query.excluded.text.isEmpty { return true }
+    let sources = searchSources(for: draft, fields: DraftFullTextSearchField.allCases)
+    return matchesText(query, in: sources, checkRequired: true)
+  }
+
+  private func matchesText(
+    _ query: DraftFullTextSearchQuery, in sources: [SearchSource], checkRequired: Bool
+  ) -> Bool {
+    func containsTerm(_ term: String) -> Bool {
+      sources.contains { contains(term, in: $0.value) }
+    }
+    return (!checkRequired || query.textTerms.allSatisfy(containsTerm))
+      && !query.excluded.text.contains(where: containsTerm)
   }
 
   private func searchSources(

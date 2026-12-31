@@ -5,6 +5,36 @@ import XCTest
 
 @MainActor
 final class WorkspaceSceneCommandRouterTests: XCTestCase {
+  func testShortcutConfirmationCannotReplaceOrConsumeAnotherRequest() async throws {
+    let center = ShortcutExecutionPromptCenter()
+    let body = "Body " + String(repeating: "x", count: 500)
+    center.requestConfirmation(.quickNote(text: body, title: "Title", isPrivate: true))
+    let original = try XCTUnwrap(center.ticket)
+    XCTAssertTrue(original.request.message.contains(String(localized: "私密")))
+    XCTAssertTrue(original.request.message.contains("Title"))
+    XCTAssertTrue(original.request.message.contains("Body"))
+    XCTAssertTrue(original.request.message.hasSuffix("…"))
+    center.requestConfirmation(.newArticle)
+    for _ in 0..<7 { center.requestConfirmation(.newArticle) }
+    XCTAssertNotNil(center.pendingAlert)
+    XCTAssertEqual(center.ticket?.id, original.id)
+    guard case .quickNote(let saved, _, true) = center.finish(original.id) else {
+      return XCTFail("Expected the original note")
+    }
+    XCTAssertEqual(saved, body)
+    XCTAssertNil(center.finish(original.id))
+    for _ in 0..<7 {
+      for _ in 0..<100 where center.ticket == nil { await Task.yield() }
+      let next = try XCTUnwrap(center.ticket)
+      XCTAssertNil(center.finish(original.id))
+      guard case .newArticle = center.finish(next.id) else {
+        return XCTFail("Expected the queued article")
+      }
+    }
+    await Task.yield()
+    XCTAssertNil(center.ticket)
+  }
+
   func testCoalescesMultiplePresentationChangesIntoOneDefaultRunLoopNotification() {
     let router = WorkspaceSceneCommandRouter()
     var notificationCount = 0

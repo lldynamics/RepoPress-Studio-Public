@@ -118,10 +118,50 @@ final class WorkbenchRecordPersistenceTests: XCTestCase {
         }
       })
     XCTAssertTrue(reachedCheckpoint, "注入点必须实际到达")
+    XCTAssertTrue(
+      try FileManager.default.contentsOfDirectory(
+        atPath: persistence.recordStoreDirectoryURL.path
+      ).isEmpty)
     XCTAssertEqual(
       try JSONDecoder.workbench.decode(
         WorkbenchSnapshot.self, from: Data(contentsOf: persistence.fileURL)),
       try normalized(snapshot))
+  }
+
+  func testRecoveryCopiesReferencedRecordsRefusesLinksAndRetiresOnlyVerifiedArchive() throws {
+    let (root, persistence, snapshot) = try fixture(title: "archive", body: "retained")
+    defer { try? FileManager.default.removeItem(at: root) }
+    XCTAssertEqual(try persistence.save(snapshot), .saved)
+    let store = persistence.recordStoreDirectoryURL
+    let id = try manifestStoreID(from: persistence.fileURL)
+    let active = store.appendingPathComponent(id)
+    let other = store.appendingPathComponent(UUID().uuidString)
+    let manager = FileManager.default
+    try manager.createDirectory(at: other, withIntermediateDirectories: false)
+    let outside = other.appendingPathComponent("unreferenced")
+    try Data("keep".utf8).write(to: outside)
+    let link = active.appendingPathComponent("Documents/link")
+    try manager.createSymbolicLink(at: link, withDestinationURL: outside)
+    let target = root.appendingPathComponent("export")
+    XCTAssertThrowsError(try persistence.exportRecoveryFiles(to: target))
+    try manager.removeItem(at: link)
+    XCTAssertThrowsError(try persistence.exportRecoveryFiles(to: active))
+    let result = try persistence.exportRecoveryFiles(to: target)
+    let copy = result.appendingPathComponent(store.lastPathComponent)
+    XCTAssertEqual(try manager.contentsOfDirectory(atPath: copy.path), [id])
+    XCTAssertEqual(
+      try persistence.loadStoredSnapshot(at: result.appendingPathComponent("workbench.json")),
+      try normalized(snapshot))
+    XCTAssertTrue(manager.fileExists(atPath: active.path))
+
+    let replacement = root.appendingPathComponent("replacement.json")
+    try JSONEncoder.workbench.encode(snapshot).write(to: replacement)
+    let archive = try persistence.installRecoverySnapshot(from: replacement)
+    XCTAssertFalse(manager.fileExists(atPath: active.path))
+    XCTAssertEqual(
+      try persistence.loadStoredSnapshot(at: archive.appendingPathComponent("workbench.json")),
+      try normalized(snapshot))
+    XCTAssertEqual(try Data(contentsOf: outside), Data("keep".utf8))
   }
 
   func testSavingAfterPrimaryDocumentDamageUsesFreshGenerationAndKeepsEvidence() throws {

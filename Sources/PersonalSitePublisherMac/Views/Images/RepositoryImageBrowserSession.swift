@@ -47,6 +47,7 @@ final class RepositoryImageBrowserSession: ObservableObject {
   }
   @Published var isLoading = false
   @Published var errorMessage: String?
+  @Published var importReport: RepositoryImageImportReport?
   @Published var scope: RepositoryImageBrowserScope = .all
   @Published var expandedPaths: Set<String> = []
   @Published var selectedPaths: Set<String> = []
@@ -152,6 +153,7 @@ final class RepositoryImageBrowserSession: ObservableObject {
     scope = .all
     query = ""
     errorMessage = nil
+    importReport = nil
     targetDraftID = preferredDraftID
     previewURL = nil
   }

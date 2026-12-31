@@ -1171,7 +1171,7 @@ window.RepoPressAreas.register('site', async ctx => {
     const destLabel = element('label', ui("导入目标"));
     destLabel.append(destSel);
     const review = element('div', '', 'area-form');
-    let cachedText = '';
+    fileInput.addEventListener('change', () => review.replaceChildren());
 
     const statusLabels = {
       new: ui("新增"),
@@ -1194,10 +1194,11 @@ window.RepoPressAreas.register('site', async ctx => {
       const f = fileInput.files?.[0];
       if (!f) { notice(ui("请先选择一个 .rpworkspaceexchange 文件。")); return; }
       if (f.size > 8 * 1024 * 1024) { notice(ui("交换包不能超过 8 MiB。")); return; }
-      cachedText = await f.text();
+      review.replaceChildren();
+      const cachedText = new TextDecoder('utf-8', { fatal: true }).decode(await f.arrayBuffer());
       notice(ui("正在校验摘要与对比现有文章…"));
       const plan = await api('site/exchange-preview', { data: cachedText });
-      review.replaceChildren();
+      if (fileInput.files?.[0] !== f) return;
       const s = plan.summary || {};
       review.append(element('p',
         ui("校验通过（v") + plan.manifest.version + ui("）· 共 ") + s.total + ui(" 篇：新增 ") + s.newCount
@@ -1253,8 +1254,7 @@ window.RepoPressAreas.register('site', async ctx => {
           if (c.slugInput && c.slugInput.value.trim()) slugOverrides[c.item.id] = c.slugInput.value.trim();
         }
         const imported = await api('site/exchange-import', {
-          data: cachedText,
-          selectedDraftIDs,
+          data: cachedText, previewSHA256: plan.previewSHA256, selectedDraftIDs,
           destination: destSel.value,
           slugOverrides,
           confirmed: true

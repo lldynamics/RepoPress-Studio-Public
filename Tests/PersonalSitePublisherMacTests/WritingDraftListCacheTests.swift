@@ -1013,6 +1013,57 @@ final class WritingDraftListCacheTests: XCTestCase {
 
 @MainActor
 extension WritingDraftListCacheTests {
+  func testWritingSearchChipsPreserveTermsAndReplaceOnlyAnUnfinishedPrefix() {
+    XCTAssertEqual(WritingDraftSearchToken.category.appending(to: ""), "category:")
+    XCTAssertEqual(WritingDraftSearchToken.tag.appending(to: "category:随笔"), "category:随笔 tag:")
+    XCTAssertEqual(
+      WritingDraftSearchToken.exclude.appending(to: "category:随笔 tag:"), "category:随笔 -tag:")
+    XCTAssertEqual(WritingDraftSearchToken.body.appending(to: "正文tag:"), "正文tag: body:")
+  }
+
+  func testMountedFieldSearchUsesPendingBodyAndProtectsMaskedMetadata() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: root.appendingPathComponent("workbench.json")),
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
+    store.updatePrivacySettings(PrivacyProtectionSettings(masksPrivateContent: true))
+    let live = ArticleDraft(
+      siteProfileID: store.activeProfileID, title: "Live entry", tags: ["Note"],
+      categories: ["Writing"], bodyMarkdown: "Saved version")
+    let archived = ArticleDraft(
+      siteProfileID: store.activeProfileID, title: "Archived entry", tags: ["Note", "Old"],
+      categories: ["Writing"], bodyMarkdown: "New phrase")
+    let masked = ArticleDraft(
+      siteProfileID: store.activeProfileID, title: "Masked entry", tags: ["Note"],
+      categories: ["Writing"], visibility: .private, bodyMarkdown: "New phrase")
+    store.setDrafts([live, archived, masked])
+    let state = WritingListWindowPresentationState()
+    let ui = EditorAccessibilityFixture(
+      WritingDraftColumn(
+        store: store, isCompact: true, selectedDraftID: nil,
+        onSelectDraft: { _ in }, onFocusDraft: { _, _ in }, writingListState: state
+      ).environmentObject(WorkspaceSceneCommandRouter()), width: 280, height: 850)
+    defer { ui.tearDown() }
+    func shows(_ title: String) -> Bool {
+      ui.elements().contains { ($0.accessibilityLabel() ?? "").contains(title) }
+    }
+    try await ui.wait { shows(live.title) && shows(archived.title) && shows(masked.title) }
+    let buffer = store.draftBodyEditorBuffer(for: live.id)
+    let staged = store.stageDraftBody("New phrase", for: live.id, baseRevision: buffer.revision)
+    XCTAssertEqual(staged?.wasAccepted, true)
+    let input = try XCTUnwrap(ui.element(identifier: "writing-draft-search"))
+    try input.enterText("category:Writing tag:Note -tag:Old body:\"New phrase\"")
+    try await ui.wait { shows(live.title) && !shows(archived.title) && !shows(masked.title) }
+    try input.enterText("tag:Note")
+    try await ui.wait { shows(live.title) && shows(archived.title) && !shows(masked.title) }
+    try input.enterText("New phrase")
+    try await ui.wait { !shows(live.title) && !shows(archived.title) }
+    try input.enterText("body:\"New phrase\"")
+    try await ui.wait { shows(live.title) && shows(archived.title) && !shows(masked.title) }
+  }
+
   func testMountedQuickFiltersAndSearchFollowLiveArticleState() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(
       "MountedWritingFilters-\(UUID().uuidString)", isDirectory: true)

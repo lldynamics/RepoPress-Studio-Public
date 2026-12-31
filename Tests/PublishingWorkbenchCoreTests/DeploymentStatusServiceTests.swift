@@ -212,6 +212,40 @@ final class DeploymentStatusServiceTests: XCTestCase {
     XCTAssertNil(publicRequests.first?.value(forHTTPHeaderField: "Authorization"))
   }
 
+  func testEndpointNoticesSurviveSnapshotReloadInBothLanguages() throws {
+    for language in ["zh-Hans", "en"] {
+      let locale = Locale(identifier: language)
+      let notices = [
+        CoreL10n.text("使用 Bearer Token 的状态端点必须使用 HTTPS；本次未发送 Token。", locale: locale),
+        CoreL10n.text("该端点要求 Bearer Token，但当前未保存 Token；本次未发起请求。", locale: locale),
+      ]
+      for notice in notices {
+        let signal = DeploymentStatusSignal(level: .failed, title: "Fixture", message: notice)
+        XCTAssertEqual(signal.message, notice)
+        let data = try JSONEncoder().encode(signal)
+        XCTAssertEqual(
+          try JSONDecoder().decode(DeploymentStatusSignal.self, from: data).message, notice)
+      }
+    }
+  }
+
+  func testEndpointNoticeDoesNotExemptRemoteCredentialsFromRedaction() throws {
+    let notice = CoreL10n.text("使用 Bearer Token 的状态端点必须使用 HTTPS；本次未发送 Token。")
+    for (message, secret) in [
+      (notice + "\nAuthorization: Bearer fixture-secret", "fixture-secret"),
+      ("Bearer Token-fixture-value", "Token-fixture-value"),
+      ("Authorization: Bearer Token", "Token"),
+    ] {
+      var signal = DeploymentStatusSignal(level: .failed, title: "Fixture", message: message)
+      XCTAssertFalse(signal.message.contains(secret))
+      // Simulate a snapshot written by a version that stored the original message.
+      signal.message = message
+      let data = try JSONEncoder().encode(signal)
+      let decoded = try JSONDecoder().decode(DeploymentStatusSignal.self, from: data)
+      XCTAssertFalse(decoded.message.contains(secret))
+    }
+  }
+
   func testDeploymentEndpointRejectsHTTPBeforeSendingBearerToken() async throws {
     let transport = SequencedDeploymentTransport(responses: [])
     let profile = deploymentProfile {

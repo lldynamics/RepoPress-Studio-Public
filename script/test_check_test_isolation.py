@@ -19,6 +19,22 @@ from check_test_isolation import (
 
 
 class TestCheckTestIsolation(unittest.TestCase):
+    def test_explicit_init_and_extension_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "ShareExtension").mkdir()
+            (root / "ShareExtension" / "Store.swift").write_text(
+                "struct Provider { init(store: KeychainTokenStore = .init()) {} }")
+            (root / "UITests").mkdir()
+            (root / "UITests" / "Calls.swift").write_text(
+                "let a = KeychainTokenStore.init(service: name)\n"
+                "let b = WorkbenchStore .init(safeMode: true)\n"
+                "let c = Provider.init()\n"
+                "let d: KeychainTokenStore = .init()\n"
+                "let e = KeychainTokenStore.init(inMemory: true)\n")
+            found = violations(root)
+            self.assertEqual(len(found), 4, found)
+
     def test_single_line_bare_calls_are_reported(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

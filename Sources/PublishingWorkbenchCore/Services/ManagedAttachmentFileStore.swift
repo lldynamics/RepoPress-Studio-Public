@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import PublishingDomainContracts
 
@@ -163,13 +164,33 @@ public struct ManagedAttachmentFileStore: Sendable {
       return
     }
 
-    let fileManager = FileManager.default
+    let folder = standardizedFileURL.deletingLastPathComponent().lastPathComponent
+    let name = standardizedFileURL.lastPathComponent
+    guard UUID(uuidString: folder)?.uuidString.lowercased() == folder.lowercased(),
+      folder.utf8.count == 36,
+      !name.isEmpty, name != ".", name != "..", !name.contains("\0"), !name.contains("/")
+    else { return }
+    let flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW
+    func failure() -> POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     do {
-      if fileManager.fileExists(atPath: standardizedFileURL.path) {
-        try fileManager.removeItem(at: standardizedFileURL)
+      let root = Darwin.open(standardizedRootURL.path, flags)
+      if root < 0 && errno == ENOENT { return }
+      guard root >= 0 else { throw failure() }
+      defer { Darwin.close(root) }
+      let directory = Darwin.openat(root, folder, flags)
+      if directory < 0 && errno == ENOENT { return }
+      guard directory >= 0 else { throw failure() }
+      defer { Darwin.close(directory) }
+      var info = stat()
+      if fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0 {
+        guard info.st_mode & S_IFMT == S_IFREG else { throw POSIXError(.EINVAL) }
+        if unlinkat(directory, name, 0) != 0 && errno != ENOENT { throw failure() }
+      } else if errno != ENOENT {
+        throw failure()
       }
-      let attachmentDirectoryURL = standardizedFileURL.deletingLastPathComponent()
-      try removeDirectoryIfEmpty(attachmentDirectoryURL, fileManager: fileManager)
+      if unlinkat(root, folder, AT_REMOVEDIR) != 0 && errno != ENOTEMPTY && errno != ENOENT {
+        throw failure()
+      }
     } catch {
       throw ManagedAttachmentFileStoreError.discardFailed(
         path: standardizedFileURL.path,

@@ -8,13 +8,6 @@ import PublishingGitCore
 public struct RepositoryWorktreePublishService: Sendable {
   private static let maximumBlobByteCount: Int64 = 100 * 1_024 * 1_024
 
-  private struct StagedEntry: Sendable {
-    let mode: String
-    let blobOID: String
-    let stage: String
-    let path: String
-  }
-
   let git: GitCommandRunner
   private let safetyAnalyzer: RepositoryPublishSafetyAnalyzer
   private let sitePreflightService: RepositoryPublishPreflightService
@@ -63,7 +56,7 @@ public struct RepositoryWorktreePublishService: Sendable {
     profile: SiteProfile,
     commitMessage: String,
     articleDraft: ArticleDraft? = nil,
-    pathScope: [String]? = nil,
+    pathScope: [String]? = nil, publishAsReady: Bool = false,
     buildAuthorization: RepositoryPublishBuildAuthorization? = nil
   ) throws -> RepositoryWorktreePublishConfirmation {
     let normalizedMessage = commitMessage.trimmedForPublishing
@@ -76,22 +69,29 @@ public struct RepositoryWorktreePublishService: Sendable {
     let scope = try normalizedPathScope(pathScope, root: root.standardizedFileURL)
     try executionPolicyService.validate(policy: profile.gitExecutionPolicy, rootURL: root)
     try transitionCoordinator.recoverIfNeeded(profile: profile, root: root)
-    let snapshot = try inspect(profile: profile, root: root, pathScope: scope)
-    let safetyReport = try validatedSafetyReport(snapshot: snapshot, profile: profile)
+    let overlay =
+      try publishAsReady
+      ? RepositoryDraftPublishOverlay(profile: profile, draft: articleDraft, scope: scope) : nil
+    defer { overlay?.remove() }
+    let snapshot = try inspect(profile: profile, root: root, pathScope: scope, overlay: overlay)
+    let safetyReport = try validatedSafetyReport(
+      snapshot: snapshot, profile: profile, overlay: overlay)
     let sitePreflightResult = try RepositoryScopedPreflight.validatedResult(
       profile: profile, snapshot: snapshot, pathScope: scope,
-      git: git, service: sitePreflightService, authorization: buildAuthorization)
+      git: git, service: sitePreflightService, authorization: buildAuthorization, overlay: overlay)
     let fileReviews = RepositoryWorktreeReviewService(git: git).capture(
-      entries: snapshot.entries, root: root, baseRevision: snapshot.headSHA
+      entries: snapshot.entries, root: root, baseRevision: snapshot.headSHA, overlay: overlay
     )
     let articleTarget = RepositoryWorktreeArticleVerificationTarget.capture(
-      draft: articleDraft, profile: profile, snapshot: snapshot
+      draft: overlay?.readyDraft ?? articleDraft, profile: profile, snapshot: snapshot,
+      overlay: overlay
     )
-    let afterPreflight = try inspect(profile: profile, root: root, pathScope: scope)
+    let afterPreflight = try inspect(
+      profile: profile, root: root, pathScope: scope, overlay: overlay)
     guard afterPreflight == snapshot else {
       throw RepositoryWorktreePublishError.snapshotDrift
     }
-    return RepositoryWorktreePublishConfirmation(
+    var review = RepositoryWorktreePublishConfirmation(
       snapshot: snapshot,
       commitMessage: normalizedMessage,
       safetyReport: safetyReport,
@@ -101,6 +101,8 @@ public struct RepositoryWorktreePublishService: Sendable {
       executionPolicy: profile.gitExecutionPolicy,
       pathScope: scope
     )
+    review.draftPromotion = overlay?.promotion
+    return review
   }
 
   /// Revalidates the complete frozen review, stages all reviewed paths,
@@ -112,6 +114,24 @@ public struct RepositoryWorktreePublishService: Sendable {
     buildAuthorization: RepositoryPublishBuildAuthorization? = nil,
     beforeMovingHead: (@Sendable (String) throws -> Void)? = nil
   ) throws -> RepositoryWorktreePublishResult {
+    let validated = try validateForCommit(
+      profile: profile, confirmation: confirmation, originalDraft: nil,
+      buildAuthorization: buildAuthorization)
+    return try commitAndPush(validated, beforeMovingHead: beforeMovingHead)
+  }
+
+  /// Only a successful revalidation can create this value. No files have been
+  /// promoted at this point, including while a build grant is being requested.
+  struct ValidatedPublication: Sendable {
+    fileprivate let profile: SiteProfile
+    fileprivate let confirmation: RepositoryWorktreePublishConfirmation
+    fileprivate let root: URL
+  }
+
+  func validateForCommit(
+    profile: SiteProfile, confirmation: RepositoryWorktreePublishConfirmation,
+    originalDraft: ArticleDraft?, buildAuthorization: RepositoryPublishBuildAuthorization?
+  ) throws -> ValidatedPublication {
     guard profile.gitExecutionPolicy == confirmation.executionPolicy else {
       throw RepositoryWorktreePublishError.snapshotDrift
     }
@@ -132,25 +152,59 @@ public struct RepositoryWorktreePublishService: Sendable {
     guard !confirmation.commitMessage.trimmedForPublishing.isEmpty else {
       throw RepositoryWorktreePublishError.invalidCommitMessage
     }
-    let current = try inspect(profile: profile, root: root, pathScope: scope)
+    let overlay: RepositoryDraftPublishOverlay?
+    if let promotion = confirmation.draftPromotion {
+      overlay = try RepositoryDraftPublishOverlay(
+        profile: profile, draft: originalDraft, scope: scope)
+      guard overlay?.promotion == promotion else {
+        overlay?.remove()
+        throw RepositoryWorktreePublishError.snapshotDrift
+      }
+    } else {
+      overlay = nil
+    }
+    defer { overlay?.remove() }
+    let current = try inspect(profile: profile, root: root, pathScope: scope, overlay: overlay)
     guard current == confirmation.snapshot else {
       throw RepositoryWorktreePublishError.snapshotDrift
     }
-    let currentSafetyReport = try validatedSafetyReport(snapshot: current, profile: profile)
+    let currentSafetyReport = try validatedSafetyReport(
+      snapshot: current, profile: profile, overlay: overlay)
     guard currentSafetyReport == confirmation.safetyReport else {
       throw RepositoryWorktreePublishError.snapshotDrift
     }
     let sitePreflightResult = try RepositoryScopedPreflight.validatedResult(
       profile: profile, snapshot: current, pathScope: scope,
-      git: git, service: sitePreflightService, authorization: buildAuthorization)
+      git: git, service: sitePreflightService, authorization: buildAuthorization, overlay: overlay)
     guard confirmation.sitePreflightResult != nil else {
       throw RepositoryWorktreePublishError.snapshotDrift
     }
     guard sitePreflightResult.outcome == confirmation.sitePreflightResult?.outcome else {
       throw RepositoryWorktreePublishError.snapshotDrift
     }
-    let afterPreflight = try inspect(profile: profile, root: root, pathScope: scope)
+    let afterPreflight = try inspect(
+      profile: profile, root: root, pathScope: scope, overlay: overlay)
     guard afterPreflight == confirmation.snapshot else {
+      throw RepositoryWorktreePublishError.snapshotDrift
+    }
+    return ValidatedPublication(profile: profile, confirmation: confirmation, root: root)
+  }
+
+  func commitAndPush(
+    _ validated: ValidatedPublication,
+    beforeMovingHead: (@Sendable (String) throws -> Void)? = nil
+  ) throws -> RepositoryWorktreePublishResult {
+    try Task.checkCancellation()
+    let profile = validated.profile
+    let confirmation = validated.confirmation
+    let root = validated.root
+    let current = confirmation.snapshot
+    let scope = confirmation.pathScope
+    // The on-disk article must now match the exact projected Git blob, modes,
+    // branch, origin and all other paths reviewed before promotion.
+    if confirmation.draftPromotion != nil,
+      try inspect(profile: profile, root: root, pathScope: scope) != current
+    {
       throw RepositoryWorktreePublishError.snapshotDrift
     }
 
@@ -218,6 +272,7 @@ public struct RepositoryWorktreePublishService: Sendable {
       throw RepositoryWorktreePublishError.snapshotDrift
     }
 
+    try Task.checkCancellation()
     // Persist the immutable receipt before the first durable ref mutation.
     // A failed receipt write prevents both the ref update and network push.
     try beforeMovingHead?(commitSHA)
@@ -295,10 +350,10 @@ public struct RepositoryWorktreePublishService: Sendable {
 
   private func validatedSafetyReport(
     snapshot: RepositoryWorktreePublishSnapshot,
-    profile: SiteProfile
+    profile: SiteProfile, overlay: RepositoryDraftPublishOverlay? = nil
   ) throws -> RepositoryPublishSafetyReport {
     let local = try RepositoryDraftSourceReview.validatedReport(
-      snapshot: snapshot, profile: profile, analyzer: safetyAnalyzer)
+      snapshot: snapshot, profile: profile, analyzer: safetyAnalyzer, overlay: overlay)
     let history = try RepositoryOutgoingPublicationReview.diagnostics(
       snapshot: snapshot, profile: profile, git: git, analyzer: safetyAnalyzer)
     return RepositoryPublishSafetyReport(diagnostics: local.diagnostics + history)
@@ -307,7 +362,7 @@ public struct RepositoryWorktreePublishService: Sendable {
   private func inspect(
     profile: SiteProfile,
     root: URL,
-    pathScope: [String]?
+    pathScope: [String]?, overlay: RepositoryDraftPublishOverlay? = nil
   ) throws -> RepositoryWorktreePublishSnapshot {
     let standardizedRoot = root.standardizedFileURL.resolvingSymlinksInPath()
     guard FileManager.default.fileExists(atPath: standardizedRoot.path) else {
@@ -396,9 +451,6 @@ public struct RepositoryWorktreePublishService: Sendable {
     )
     let repositoryEntries = try GitPorcelainStatusRecord.parseChanges(
       status, invalidRepository: RepositoryWorktreePublishError.invalidRepository)
-    guard !repositoryEntries.isEmpty || outgoingHistory != nil else {
-      throw RepositoryWorktreePublishError.noChanges
-    }
 
     // Unmerged and staged paths block every scope: the committed tree later
     // replaces the real index, so it must equal HEAD repository-wide.
@@ -423,8 +475,8 @@ public struct RepositoryWorktreePublishService: Sendable {
     let rawEntries: [GitPorcelainStatusRecord]
     let statusFingerprint: String
     if let pathScope {
-      let scopedPaths = Set(pathScope)
-      rawEntries = repositoryEntries.filter { scopedPaths.contains($0.path) }
+      rawEntries = try scopedRecords(
+        repositoryEntries, scope: pathScope, root: standardizedRoot, overlay: overlay)
       // Unrelated edits elsewhere in the worktree must not invalidate a
       // scoped review, so only the scoped records form the fingerprint.
       statusFingerprint = rawEntries.map { "\($0.status) \($0.path)\0" }.joined()
@@ -454,7 +506,7 @@ public struct RepositoryWorktreePublishService: Sendable {
       try frozenEntry(
         rawEntry,
         root: standardizedRoot,
-        respectsFileMode: respectsFileMode
+        respectsFileMode: respectsFileMode, overlay: overlay
       )
     }.sorted { lhs, rhs in
       if lhs.path == rhs.path {
@@ -493,10 +545,11 @@ public struct RepositoryWorktreePublishService: Sendable {
   private func frozenEntry(
     _ rawEntry: GitPorcelainStatusRecord,
     root: URL,
-    respectsFileMode: Bool
+    respectsFileMode: Bool, overlay: RepositoryDraftPublishOverlay?
   ) throws -> RepositoryWorktreePublishEntry {
     let kind = entryKind(status: rawEntry.status)
-    let fileURL = root.appendingPathComponent(rawEntry.path)
+    let fileRoot = overlay.flatMap { $0.path == rawEntry.path ? $0.root : nil } ?? root
+    let fileURL = fileRoot.appendingPathComponent(rawEntry.path)
     var isDirectory: ObjCBool = false
     let exists = FileManager.default.fileExists(
       atPath: fileURL.path,
@@ -532,7 +585,7 @@ public struct RepositoryWorktreePublishService: Sendable {
       ? currentMode
       : (trackedMode ?? currentMode)
     let blobOID = try output(
-      ["hash-object", "--path=\(rawEntry.path)", "--", rawEntry.path],
+      ["hash-object", "--path=\(rawEntry.path)", "--", fileURL.path],
       root: root
     ).trimmedForPublishing
     guard !blobOID.isEmpty else {
@@ -550,126 +603,6 @@ public struct RepositoryWorktreePublishService: Sendable {
       mode: mode,
       blobOID: blobOID
     )
-  }
-
-  private func stagedIndexMatches(
-    _ snapshot: RepositoryWorktreePublishSnapshot,
-    root: URL,
-    indexURL: URL
-  ) throws -> Bool {
-    let stagedPathOutput = try output(
-      ["diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD", "--"],
-      root: root,
-      indexURL: indexURL
-    )
-    let stagedPaths = Set(
-      stagedPathOutput.split(separator: "\0", omittingEmptySubsequences: true).map(String.init)
-    )
-    guard stagedPaths == Set(snapshot.paths) else { return false }
-
-    for entry in snapshot.entries {
-      let stageOutput = try output(
-        ["ls-files", "--stage", "-z", "--", entry.path],
-        root: root,
-        indexURL: indexURL
-      )
-      let stagedEntries = parseStagedEntries(stageOutput)
-      if entry.kind == .deleted {
-        guard stagedEntries.isEmpty else { return false }
-      } else {
-        guard stagedEntries.count == 1,
-          let staged = stagedEntries.first,
-          staged.stage == "0",
-          staged.path == entry.path,
-          staged.mode == entry.mode,
-          staged.blobOID == entry.blobOID
-        else {
-          return false
-        }
-      }
-      if let sourcePath = entry.sourcePath, sourcePath != entry.path {
-        let sourceStage = try output(
-          ["ls-files", "--stage", "-z", "--", sourcePath],
-          root: root,
-          indexURL: indexURL
-        )
-        guard sourceStage.isEmpty else { return false }
-      }
-    }
-    return true
-  }
-
-  private func worktreeHasNoChangesBeyondIndex(
-    root: URL, indexURL: URL, pathScope: [String]?
-  ) throws -> Bool {
-    let diffArguments = ["diff", "--quiet", "--"] + pathspecs(for: pathScope)
-    let diff = git.run(
-      diffArguments,
-      rootURL: root,
-      environmentOverrides: ["GIT_INDEX_FILE": indexURL.path]
-    )
-    guard diff.terminationStatus == 0 || diff.terminationStatus == 1 else {
-      throw gitFailure(arguments: diffArguments, result: diff)
-    }
-    guard diff.terminationStatus == 0 else { return false }
-    let untracked = try output(
-      ["ls-files", "--others", "--exclude-standard", "-z", "--"] + pathspecs(for: pathScope),
-      root: root,
-      indexURL: indexURL
-    )
-    return untracked.isEmpty
-  }
-
-  private func indexFingerprint(root: URL) throws -> String {
-    try output(["ls-files", "--stage", "-z"], root: root)
-  }
-
-  private func trackedMode(path: String, root: URL) throws -> String? {
-    parseStagedEntries(
-      try output(["ls-files", "--stage", "-z", "--", path], root: root)
-    ).first(where: { $0.stage == "0" && $0.path == path })?.mode
-  }
-
-  private func repositoryRespectsFileMode(root: URL) throws -> Bool {
-    let arguments = ["config", "--bool", "core.filemode"]
-    let result = git.run(arguments, rootURL: root)
-    if result.terminationStatus == 1,
-      !result.didTimeOut,
-      !result.wasOutputTruncated,
-      result.standardError.isEmpty
-    {
-      return true
-    }
-    guard result.terminationStatus == 0,
-      !result.didTimeOut,
-      !result.wasOutputTruncated
-    else {
-      throw gitFailure(arguments: arguments, result: result)
-    }
-    return result.standardOutput.trimmedForPublishing.lowercased() != "false"
-  }
-
-  private func usesGitLFS(path: String, root: URL) throws -> Bool {
-    let output = try self.output(
-      ["check-attr", "-z", "filter", "--", path],
-      root: root
-    )
-    let fields = output.split(separator: "\0", omittingEmptySubsequences: false)
-    return fields.count >= 3 && fields[2].lowercased() == "lfs"
-  }
-
-  private func parseStagedEntries(_ text: String) -> [StagedEntry] {
-    text.split(separator: "\0", omittingEmptySubsequences: true).compactMap { record in
-      guard let tabIndex = record.firstIndex(of: "\t") else { return nil }
-      let metadata = record[..<tabIndex].split(separator: " ")
-      guard metadata.count == 3 else { return nil }
-      return StagedEntry(
-        mode: String(metadata[0]),
-        blobOID: String(metadata[1]),
-        stage: String(metadata[2]),
-        path: String(record[record.index(after: tabIndex)...])
-      )
-    }
   }
 
   func validateRelativePath(_ path: String, root: URL) throws {

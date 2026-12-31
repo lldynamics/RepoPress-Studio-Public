@@ -67,7 +67,7 @@ final class AIProviderPresetModelsTests: XCTestCase {
           "http://127.0.0.1/__repopress_codex_app_server__",
           "codex-default"
         ),
-        (.openAICompatible, "https://api.openai.com/v1", "gpt-4.1-mini"),
+        (.openAICompatible, "https://api.openai.com/v1", "gpt-6-luna"),
         (.deepSeek, "https://api.deepseek.com", "deepseek-v4-flash"),
         (.anthropic, "https://api.anthropic.com/v1", "claude-sonnet-4-6"),
         (

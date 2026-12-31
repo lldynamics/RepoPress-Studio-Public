@@ -1,3 +1,4 @@
+import { withRegexWorker } from './regex-work.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { WorkbenchError } from './errors.mjs';
@@ -14,50 +15,12 @@ function sha256(text) {
   return createHash('sha256').update(String(text ?? '')).digest('hex');
 }
 
-export function evaluateRuleMatch(rule, item, feedTitle = '') {
-  if (!rule || !rule.enabled) return false;
-  if (rule.feed_id && rule.feed_id !== item.feed_id) return false;
-  const pattern = String(rule.pattern || '');
-  if (!pattern) return false;
-  let haystack = '';
-  if (rule.field === 'title') haystack = String(item.title || '');
-  else if (rule.field === 'body') haystack = String(item.body || '');
-  else if (rule.field === 'author') haystack = String(item.author || '');
-  else if (rule.field === 'feedTitle') haystack = String(feedTitle || '');
-  else if (rule.field === 'tag') {
-    const tags = Array.isArray(item.tags) ? item.tags : JSON.parse(item.tags_json || '[]');
-    haystack = tags.join(' ');
-  }
-  const lowerHay = haystack.toLowerCase();
-  const lowerPat = pattern.toLowerCase();
-  if (rule.operator === 'contains') return lowerHay.includes(lowerPat);
-  if (rule.operator === 'notContains') return !lowerHay.includes(lowerPat);
-  if (rule.operator === 'equals') return lowerHay.trim() === lowerPat.trim();
-  if (rule.operator === 'regex') {
-    if (pattern.length > 200) return false;
-    try {
-      return new RegExp(pattern, 'iu').test(haystack.slice(0, 16_000));
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
-
-export function applyRulesToEntry(rules, item, feedTitle = '') {
-  let read = Boolean(item.read);
-  let starred = Boolean(item.starred);
-  const tags = Array.isArray(item.tags) ? [...item.tags] : JSON.parse(item.tags_json || '[]');
-  for (const rule of rules) {
-    if (!evaluateRuleMatch(rule, { ...item, tags }, feedTitle)) continue;
-    if (rule.action === 'markRead') read = true;
-    else if (rule.action === 'star') starred = true;
-    else if (rule.action === 'addTag') {
-      const tag = String(rule.action_value || '').trim();
-      if (tag && !tags.some(t => t.toLowerCase() === tag.toLowerCase())) tags.push(tag);
-    }
-  }
-  return { read: read ? 1 : 0, starred: starred ? 1 : 0, tags };
+export async function applyFeedRules(rules, entries, feedID, feedTitle) {
+  const items = entries.map(({ title, body, author, tags }) => ({
+    feed_id: feedID, title, body: body.slice(0, 16_000), author, tags
+  }));
+  if (!rules.length) return items.map(({ tags }) => ({ tags, read: 0, starred: 0 }));
+  return withRegexWorker(run => run({ kind: 'feed', items, rules, feedTitle }));
 }
 
 export function validateRuleInput(payload = {}) {
@@ -143,6 +106,20 @@ function resolveSyncToken(syncConfig) {
   return '';
 }
 
+export function readingArticleURL(value) {
+  try {
+    const url = new URL(value);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return '';
+    return url.href;
+  } catch { return ''; }
+}
+
+export function readingMarkdownReference(title, rawURL) {
+  const label = String(title).replace(/[\r\n]+/gu, ' ').replace(/[\\[\]<>`]/gu, '\\$&');
+  const url = readingArticleURL(rawURL).replaceAll('(', '%28').replaceAll(')', '%29');
+  return url ? `[${label}](${url})` : label;
+}
+
 // Normalize both remote protocols before writing one SQLite page transaction.
 function externalFeed(feed, miniflux) {
   const id = String(feed.id ?? '');
@@ -159,7 +136,7 @@ function externalEntry(item, miniflux) {
   const id = String(item.id ?? '');
   if (!id || (miniflux && (!Number.isSafeInteger(item.id) || item.id <= 0 || item.status === 'removed'))) return null;
   const tags = Array.isArray(item.categories) ? item.categories : [];
-  const url = String((miniflux ? item.url : item.canonical?.[0]?.href || item.alternate?.[0]?.href) || '');
+  const url = readingArticleURL((miniflux ? item.url : item.canonical?.[0]?.href || item.alternate?.[0]?.href) || '');
   const stamp = miniflux ? Date.parse(item.published_at) : Number(item.published) * 1000;
   return { id, feed: String(miniflux ? item.feed_id : item.origin?.streamId), url,
     guid: String(miniflux ? item.hash || url || id : id), title: String(item.title || 'Untitled').slice(0, 400),

@@ -46,12 +46,18 @@ public final class RepositoryContentChangeMonitorCoordinator: ObservableObject {
   private var pendingImport = RepositoryContentChangeBatch()
   private var configurationTask: Task<Void, Never>?
 
-  public init(store: WorkbenchStore) {
+  public convenience init(store: WorkbenchStore) {
+    self.init(store: store, streamDriver: .live)
+  }
+
+  init(store: WorkbenchStore, streamDriver: RepositoryContentChangeMonitor.FSEventStreamDriver) {
     self.store = store
     let eventSink = EventSink()
     self.eventSink = eventSink
     self.monitors = [
-      RepositoryContentChangeMonitor { paths in eventSink.notify(paths: paths) }
+      RepositoryContentChangeMonitor(streamDriver: streamDriver) { paths in
+        eventSink.notify(paths: paths)
+      }
     ]
     eventSink.owner = self
     observeProfileChanges()

@@ -1,4 +1,6 @@
+import { escapeLike, relatedSearch, sanitizeFTSQuery } from './text-search.mjs';
 import { buildFolderGraph } from './library-folders.mjs';
+import { createNoteOnce } from './library-note-creation.mjs';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
@@ -69,40 +71,6 @@ function sliceSafeUTF16(text, start, maxLength) {
 
 function sha256Hex(value) {
   return createHash('sha256').update(value).digest('hex');
-}
-
-function extractHTMLText(html) {
-  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/iu.exec(html);
-  const title = titleMatch ? titleMatch[1].replace(/\s+/gu, ' ').trim() : '';
-  const cleaned = html
-    .replace(/<(script|style|noscript|svg|head)[^>]*>[\s\S]*?<\/\1>/giu, ' ')
-    .replace(/<br\s*\/?>/giu, '\n')
-    .replace(/<\/(?:p|div|h[1-6]|li|blockquote|article|section|tr)>/giu, '\n\n')
-    .replace(/<[^>]+>/gu, ' ')
-    .replace(/&nbsp;/giu, ' ')
-    .replace(/&lt;/gu, '<')
-    .replace(/&gt;/gu, '>')
-    .replace(/&quot;/gu, '"')
-    .replace(/&#39;/gu, "'")
-    .replace(/&amp;/gu, '&')
-    .replace(/[ \t]+\n/gu, '\n')
-    .replace(/\n{3,}/gu, '\n\n')
-    .trim();
-  return { title, body: cleaned };
-}
-
-function sanitizeFTSQuery(raw) {
-  const tokens = String(raw || '')
-    .trim()
-    .split(/\s+/u)
-    .map(t => t.replace(/["*^():]/gu, '').trim())
-    .filter(Boolean);
-  if (!tokens.length) return '';
-  return tokens.map(t => `"${t}"`).join(' AND ');
-}
-
-function escapeLike(value) {
-  return String(value ?? '').replace(/[\\%_]/gu, '\\$&');
 }
 
 function timeBucket(isoDate) {
@@ -243,17 +211,13 @@ export class LibraryStore {
 
   rankedFullTextIDs(query, limit = 120) {
     const db = this.ensureDB();
-    const ftsQuery = sanitizeFTSQuery(query);
-    if (!ftsQuery) return [];
-    try {
-      return db.prepare(`SELECT f.id FROM library_fts f
-        JOIN library_items i ON i.id = f.id
-        WHERE library_fts MATCH ? AND i.deleted_at IS NULL
-          AND NOT EXISTS (SELECT 1 FROM library_archived_notes a WHERE a.item_id = i.id)
-        ORDER BY bm25(library_fts) LIMIT ?`).all(ftsQuery, limit).map(row => row.id);
-    } catch {
-      return [];
-    }
+    const q = String(query || '').trim();
+    if (!q) return [];
+    const { source, condition, order, args } = relatedSearch(q);
+    return db.prepare(`SELECT library_items.id FROM ${source}
+      WHERE library_items.deleted_at IS NULL AND ${condition}
+        AND NOT EXISTS (SELECT 1 FROM library_archived_notes a WHERE a.item_id = library_items.id)
+      ORDER BY ${order} LIMIT :limit`).all({ ...args, limit }).map(row => row.id);
   }
 
   ensureDB() {
@@ -848,18 +812,8 @@ export class LibraryStore {
         ? 'title COLLATE NOCASE ASC, library_items.rowid ASC'
         : 'updated_at DESC, library_items.rowid ASC';
     const ranked = semanticIDs || [];
-    let fullText = '';
     if (semanticIDs && !ranked.length) return { items: [], pageSize: PAGE_SIZE, more: false };
-    if (q && mode === 'related' && !semanticIDs) {
-      const ftsQuery = sanitizeFTSQuery(q);
-      if (ftsQuery) {
-        try {
-          if (db.prepare('SELECT 1 FROM library_fts WHERE library_fts MATCH ? LIMIT 1').get(ftsQuery)) {
-            fullText = ftsQuery;
-          }
-        } catch {}
-      }
-    }
+    const fullText = q && mode === 'related' && !semanticIDs ? relatedSearch(q) : null;
     let usesExtendedFilter = Boolean((cleanKind && cleanKind !== 'all') || cleanSort !== 'updatedDesc' || isArchivedScope);
     if (isArchivedScope) {
       conditions.push('EXISTS (SELECT 1 FROM library_archived_notes a WHERE a.item_id = library_items.id)');
@@ -872,12 +826,12 @@ export class LibraryStore {
       args.ranked = JSON.stringify(ranked);
       order = 'ranked.key';
     } else if (fullText) {
-      from = '(SELECT id AS match_id, rank AS relevance, rowid AS ordinal FROM library_fts WHERE library_fts MATCH :fts) AS matches JOIN library_items ON library_items.id = matches.match_id';
-      args.fts = fullText;
-      order = 'matches.relevance, matches.ordinal';
+      from = fullText.source;
+      Object.assign(args, fullText.args);
+      conditions.push(fullText.condition);
+      order = fullText.order;
     } else if (q) {
       const fields = ['title', 'summary', 'tags_json'];
-      if (mode === 'related') fields.push('body');
       conditions.push(`(${fields.map(field => `library_items.${field} LIKE :pattern`).join(' OR ')})`);
       args.pattern = `%${q}%`;
     }
@@ -1051,39 +1005,32 @@ export class LibraryStore {
     return this.formatDocument(row, { offset, includeReference: reference || row.kind !== 'note' });
   }
 
-  createNote({ title = '', body = '', folder = '', folderID = '', tags = [] }) {
+  createNote({ title = '', body = '', folder = '', folderID = '', tags = [], operationID }) {
     if (typeof body !== 'string' || Buffer.byteLength(body, 'utf8') > MAX_NOTE_BYTES) {
       throw new WorkbenchError(413, 'Note exceeds 1 MiB.');
     }
     const db = this.ensureDB();
     const explicitFolderID = String(folderID || '').trim();
-    const resolvedFolder = explicitFolderID || String(folder || '').trim();
-    let allowRemoteAI = false;
-    let pinned = false;
-    if (resolvedFolder) {
-      const graph = buildFolderGraph(db);
-      if (graph.byID.has(resolvedFolder)) {
-        const inheritedRole = graph.effectiveRoleFor(resolvedFolder);
-        if (inheritedRole === 'core') {
-          allowRemoteAI = true;
-          pinned = true;
-        } else if (inheritedRole === 'aiSearchable') {
-          allowRemoteAI = true;
-        }
-      } else if (explicitFolderID) {
-        throw new WorkbenchError(409, '找不到目标文件夹。');
-      }
-    }
-    const cleanTags = Array.isArray(tags) ? tags.map(t => String(t || '').trim()).filter(Boolean) : [];
-    const row = this.insertItem({
+    const note = {
       kind: 'note',
       title: String(title || '').trim() || '无标题笔记',
       body,
-      folder: resolvedFolder,
-      tags: cleanTags,
-      allowRemoteAI,
-      pinned
-    });
+      folder: explicitFolderID || String(folder || '').trim(),
+      tags: Array.isArray(tags) ? tags.map(t => String(t || '').trim()).filter(Boolean) : []
+    };
+    const row = libraryTransaction(db, () => createNoteOnce(db, operationID, note, () => {
+      if (note.folder) {
+        const graph = buildFolderGraph(db);
+        if (graph.byID.has(note.folder)) {
+          const role = graph.effectiveRoleFor(note.folder);
+          note.allowRemoteAI = role === 'core' || role === 'aiSearchable';
+          note.pinned = role === 'core';
+        } else if (explicitFolderID) {
+          throw new WorkbenchError(409, '找不到目标文件夹。');
+        }
+      }
+      return this.insertItem(note);
+    }));
     return this.formatDocument(row, { includeReference: false });
   }
 

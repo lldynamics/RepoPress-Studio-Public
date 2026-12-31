@@ -25,10 +25,7 @@ struct MacMarkdownComposerView: View {
   @StateObject var editorState: WorkbenchMarkdownEditorFeatureFacade
   @StateObject var editorSessionState: MarkdownComposerEditorSessionState
   @StateObject var externalBrowserPreviewCoordinator: ExternalBrowserPreviewCoordinator
-  /// Stored as reference state rather than an observed object so delayed
-  /// whole-document statistics invalidate only the formatting toolbar that
-  /// observes this model, not the complete composer hierarchy.
-  @State var editorStatisticsState = MarkdownComposerStatisticsState()
+  var editorStatisticsState: MarkdownComposerStatisticsState { editorSessionState.statistics }
   @StateObject var zenModeController = ZenModeController()
   @StateObject var articleInfoAssist = ArticleInfoAssistController()
   @Environment(\.workspaceWritingFocus) var windowFocus
@@ -141,7 +138,7 @@ struct MacMarkdownComposerView: View {
     )
   }
 
-  private var editorWorkspaceLifecycle: some View {
+  var editorWorkspaceContent: some View {
     VStack(spacing: 0) {
       MacMarkdownEditorToolbar(
         isFocusModeActive: focusBinding,
@@ -215,181 +212,8 @@ struct MacMarkdownComposerView: View {
         onCancel: discardPendingFindReplacePreview
       )
     }
-    .onChange(of: commandActions.sceneCommandPresentation, initial: true) { _, _ in
-      guard isActiveEditorPane else { return }
-      sceneCommandRouter.registerMarkdownEditor(
-        commandActions,
-        owner: sceneCommandOwnerID
-      )
-    }
-    .onChange(of: isActiveEditorPane) { _, isActive in
-      if isActive { activateEditorPane() }
-    }
-    .task {
-      await restoreEditorAfterMount()
-    }
-    .task(id: duplicateTitleWarningResolutionKey) { await resolveDuplicateTitleWarning() }
-    .task(id: markdownSelectionBubbleTaskID) {
-      let selection = selectedRange
-      guard selection.length > 0, !Task.isCancelled else { return }
-
-      guard
-        let selectionGeneration = selectionBubblePresentationState.selectionDidChange(
-          to: selection
-        )
-      else {
-        return
-      }
-      do {
-        try await Task.sleep(for: MarkdownSelectionBubblePresentationState.presentationDelay)
-      } catch {
-        return
-      }
-      guard !Task.isCancelled else { return }
-      selectionBubblePresentationState.revealIfCurrentSelection(
-        selection,
-        generation: selectionGeneration
-      )
-    }
-    .onChange(of: editorState.editorFocusRequest?.id) { _, _ in
-      applyEditorFocusRequest()
-    }
-    .onReceive(
-      NotificationCenter.default.publisher(for: .markdownLocalPreviewDiagnosticJumpRequested)
-    ) {
-      notification in
-      guard let request = notification.object as? MarkdownLocalPreviewDiagnosticJumpRequest,
-        request.draftID == draft.id,
-        workspaceWindowIsKey
-      else {
-        return
-      }
-      jumpToMarkdownLine(request.line)
-    }
-    .onChange(of: workspaceWindowIsKey) { _, isKeyWindow in
-      // A legacy Store request can arrive while this editor is behind a
-      // sheet. It remains unconsumed until this window becomes key; owned
-      // requests still reject every non-owner and every replay.
-      if !isKeyWindow { editorSessionState.liveEditingController.pause() }
-      guard isKeyWindow else { return }
-      syncActiveEditorSelection()
-      applyEditorFocusRequest()
-    }
-    .onChange(of: selectedRange) { oldRange, newRange in
-      // AppKit coalesces text and selection bindings separately. Re-evaluate
-      // when the caret arrives after the text so a valid slash trigger is not
-      // lost merely because the body observer ran with the previous range.
-      checkSlashCommandTrigger()
-      selectionBubblePresentationState.selectionDidChange(to: newRange)
-      if !NSEqualRanges(oldRange, newRange) {
-        if let selectionEditPreview,
-          !NSEqualRanges(selectionEditPreview.range, newRange)
-        {
-          self.selectionEditPreview = nil
-          isInlineSelectionAIAction = false
-        }
-      }
-      syncActiveEditorSelection()
-      refreshMarkdownCursorContextSnapshot()
-      syncCompletionPopoverDismissalState()
-      saveCurrentEditorSession()
-      cancelInlineGhostText()
-    }
-    .onChange(of: editorBody) { _, _ in
-      aiActions.invalidateInlineStructuredEditReviewIfStale(for: draft, body: editorBody)
-      cancelInlineGhostText()
-      zenModeController.handleTypingActivity()
-      checkSlashCommandTrigger()
-      refreshMarkdownCursorContextSnapshot()
-      syncCompletionPopoverDismissalState()
-      pendingFindReplacePreview = nil
-    }
   }
 
-  private var editorWorkspaceDocumentLifecycle: some View {
-    editorWorkspaceLifecycle
-      .onChange(of: isRealtimeAnalysisEnabled) { _, isEnabled in
-        if isEnabled {
-          scheduleMarkdownAnalysis(isAutomatic: true)
-        } else {
-          invalidateMarkdownAnalysis()
-        }
-      }
-      .onChange(of: isFrontMatterSelection) { _, isSelected in
-        if isSelected {
-          guard workspaceWindowIsKey, let windowID = workspaceWindowSession?.windowID else {
-            return
-          }
-          store.clearActiveEditorSelection(
-            for: draft.id,
-            windowID: windowID
-          )
-        } else {
-          syncActiveEditorSelection()
-        }
-      }
-      .onChange(of: findQuery) { _, _ in
-        editorSessionState.findReplacePlanningCoordinator.cancel()
-        findReplaceMessage = ""
-        refreshFindMatchSnapshot()
-        saveCurrentEditorSession()
-      }
-      .onChange(of: findOptions) { _, _ in
-        editorSessionState.findReplacePlanningCoordinator.cancel()
-        findReplaceMessage = ""
-        refreshFindMatchSnapshot()
-        saveCurrentEditorSession()
-      }
-      .onChange(of: replacementText) { _, _ in
-        editorSessionState.findReplacePlanningCoordinator.cancel()
-        saveCurrentEditorSession()
-      }
-      .onChange(of: isFindReplacePresented) { _, _ in
-        if !isFindReplacePresented {
-          findScopeSnapshot = nil
-          if findScope == .selection { findScope = .body }
-          discardPendingFindReplacePreview()
-        }
-        saveCurrentEditorSession()
-      }
-      .onChange(of: editorBodyRevision) { _, _ in
-        editorSessionState.findReplacePlanningCoordinator.cancel()
-        if pendingFindReplacePreview != nil { pendingFindReplacePreview = nil }
-        refreshFindMatchSnapshot()
-      }
-      .modifier(
-        MarkdownDocumentSynchronizationModifier(
-          editorDocument: editorDocument,
-          editorBody: editorBody,
-          canonicalFrontMatter: canonicalFrontMatter,
-          onEditorDocumentChange: applyEditorDocument,
-          onEditorBodyChange: handleEditorBodyChange,
-          onCanonicalFrontMatterChange: handleCanonicalFrontMatterChange
-        )
-      )
-      .onChange(of: draft.bodyMarkdown) { _, _ in
-        aiActions.invalidateInlineStructuredEditReviewIfStale(for: draft, body: editorBody)
-        syncEditorBodyFromStore()
-      }
-      .onChange(of: draft.editorObservationProjection) { _, _ in
-        aiActions.invalidateInlineStructuredEditReviewIfStale(for: draft, body: editorBody)
-      }
-      .onChange(of: editorEditRequest?.id) { _, requestID in
-        if pendingDuplicateTitleRemoval?.requestID != requestID {
-          pendingDuplicateTitleRemoval = nil
-        }
-        if let pending = pendingAttachmentInsertion, pending.requestID != requestID {
-          cancelAttachmentImport()
-        }
-      }
-      .onChange(of: editorBufferRevision) { _, _ in
-        syncEditorBodyFromStore()
-      }
-      .onChange(of: draft.id) { oldDraftID, _ in
-        handleComposerDraftChange(from: oldDraftID)
-        configureSplitPreviewCallbacks()
-      }
-  }
   var body: some View {
     editorWorkspaceDocumentLifecycle
       .onAppear {
@@ -548,8 +372,9 @@ struct MacMarkdownComposerView: View {
           },
           onEditRequestHandled: handleEditorEditRequestOutcome,
           onEditRequestWillApply: articleInformationEditAdmission,
-          onGhostTextAccepted: { _ in
-            acceptInlineGhostText()
+          onGhostTextAccepted: { prefix in
+            guard draft.id == statisticsDraftID else { return }
+            acceptInlineGhostText(prefix)
           },
           onGhostTextDismissed: {
             dismissInlineGhostText()
@@ -743,9 +568,9 @@ struct MacMarkdownComposerView: View {
 
       Divider()
       MacMarkdownEditorStatusBar(
-        draft: $draft,
-        store: store,
+        draft: $draft, store: store,
         statisticsState: editorStatisticsState,
+        pasteHint: editorPasteHint,
         diagnosticCount: inlineDiagnostics.count,
         onShowDiagnostics: showDiagnostics,
         cursorPosition: markdownCursorPosition,
@@ -756,6 +581,7 @@ struct MacMarkdownComposerView: View {
         onApplyCompletion: applyMarkdownCompletion,
         onInsertCompletionTrigger: insertMarkdownCompletionTrigger,
         onFormatChineseTypography: formatChineseTypography,
+        onCopyCode: copyCurrentCodeBlock,
         onCopyForWeChatAndZhihu: copyForWeChatAndZhihu
       )
     }

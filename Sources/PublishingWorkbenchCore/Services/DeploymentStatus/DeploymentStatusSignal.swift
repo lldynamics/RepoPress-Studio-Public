@@ -18,6 +18,23 @@ public struct DeploymentStatusSignal: Identifiable, Codable, Hashable, Sendable 
   /// Optional so snapshots written before this field was introduced remain valid.
   public var diagnostic: DeploymentStatusSignalDiagnostic?
 
+  // These fixed notices name the authentication scheme. Match the entire
+  // localized notice, even when the snapshot was saved in another language.
+  private static let endpointNotices = ["zh-Hans", "en"].flatMap { language in
+    let locale = Locale(identifier: language)
+    return [
+      CoreL10n.text("使用 Bearer Token 的状态端点必须使用 HTTPS；本次未发送 Token。", locale: locale),
+      CoreL10n.text("该端点要求 Bearer Token，但当前未保存 Token；本次未发起请求。", locale: locale),
+    ]
+  }
+
+  private static func sanitizedMessage(_ message: String) -> String {
+    if let notice = endpointNotices.first(where: { $0.utf8.elementsEqual(message.utf8) }) {
+      return notice
+    }
+    return DeploymentLogExcerptPolicy.redactedAndBoundedMessage(message)
+  }
+
   private enum CodingKeys: String, CodingKey {
     case id
     case level
@@ -54,7 +71,7 @@ public struct DeploymentStatusSignal: Identifiable, Codable, Hashable, Sendable 
     self.id = id
     self.level = level
     self.title = title
-    self.message = DeploymentLogExcerptPolicy.redactedAndBoundedMessage(message)
+    self.message = Self.sanitizedMessage(message)
     self.urlText = urlText
     self.logExcerpt = DeploymentLogExcerptPolicy.boundedEntries(logExcerpt)
     self.expectedBranch = expectedBranch
@@ -72,7 +89,7 @@ public struct DeploymentStatusSignal: Identifiable, Codable, Hashable, Sendable 
     id = try container.decode(UUID.self, forKey: .id)
     level = try container.decode(DeploymentStatusLevel.self, forKey: .level)
     title = try container.decode(String.self, forKey: .title)
-    message = DeploymentLogExcerptPolicy.redactedAndBoundedMessage(
+    message = Self.sanitizedMessage(
       try container.decode(String.self, forKey: .message)
     )
     urlText = try container.decodeIfPresent(String.self, forKey: .urlText)

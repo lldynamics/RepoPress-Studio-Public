@@ -200,7 +200,7 @@ if [[ "$arguments" == *" -d "* && "$arguments" == *" --entitlements "* ]]; then
       cat "${DIRECT_TEST_ROOT:?}/ShareExtension/Distribution.entitlements"
     fi
   else
-    if [[ "${FIXTURE_MAIN_APP_SANDBOX:-}" == "true" ]]; then
+    if [[ "${FIXTURE_MAIN_APP_SANDBOX:-}" == "true" || -n "${FIXTURE_EXTRA_RIGHT:-}" ]]; then
       python3 - "${DIRECT_TEST_ROOT:?}/Packaging/DirectDistribution.entitlements" <<'PY'
 import plistlib
 from pathlib import Path
@@ -209,7 +209,8 @@ import sys
 path = Path(sys.argv[1])
 with path.open("rb") as handle:
     entitlements = plistlib.load(handle)
-entitlements["com.apple.security.app-sandbox"] = True
+import os
+entitlements[os.getenv("FIXTURE_EXTRA_RIGHT") or "com.apple.security.app-sandbox"] = True
 plistlib.dump(entitlements, sys.stdout.buffer, fmt=plistlib.FMT_XML, sort_keys=False)
 PY
     else
@@ -462,6 +463,35 @@ grep -Fq "configure before release" <<<"$dry_output" \
 grep -Fq "did not build, sign, contact Apple, or prove notarization" <<<"$dry_output" \
   || fail "dry-run overstated its evidence"
 
+assert_notice_pin_rejected() {
+  local identity="$1" field="$2" value="$3" diagnostic="$4" output
+  python3 - "$ROOT_DIR/Package.resolved" "$FIXTURE_ROOT/Package.resolved" "$identity" "$field" "$value" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+source, fixture, identity, field, value = sys.argv[1:]
+payload = json.loads(Path(source).read_text(encoding="utf-8"))
+state = next(pin["state"] for pin in payload["pins"] if pin["identity"] == identity)
+if value:
+    state[field] = value
+else:
+    del state[field]
+Path(fixture).write_text(json.dumps(payload) + "\n", encoding="utf-8")
+PY
+  if output="$(env "${common_environment[@]}" bash "$ROOT_DIR/script/package_direct_release.sh" --dry-run 2>&1)"; then
+    fail "accepted an invalid $identity $field pin"
+  fi
+  grep -Fq "$diagnostic" <<<"$output" || fail "unexpected $identity $field diagnostic: $output"
+}
+assert_notice_pin_rejected swift-tree-sitter revision 0000000000000000000000000000000000000000 \
+  "NOTICE-MANIFEST dependency declaration does not match Package.resolved for swift-tree-sitter"
+assert_notice_pin_rejected swift-tree-sitter revision 08ef81e "requires a full revision-only pin"
+assert_notice_pin_rejected swift-tree-sitter branch main "requires a full revision-only pin"
+assert_notice_pin_rejected swift-tree-sitter version 0.25.0 "requires a full revision-only pin"
+assert_notice_pin_rejected tree-sitter version "" "lacks version or revision for third-party notice dependency: tree-sitter"
+cp "$ROOT_DIR/Package.resolved" "$FIXTURE_ROOT/"
+
 github_dry_output="$(env "${common_environment[@]}" bash "$ROOT_DIR/script/package_direct_release.sh" --github-releases --dry-run)"
 grep -Fq '/releases/download/v1.2-build3' <<<"$github_dry_output" \
   || fail "GitHub ZIP directory must use the configured version and build"
@@ -480,6 +510,22 @@ env "${common_environment[@]}" \
   bash "$ROOT_DIR/script/package_direct_release.sh" \
   --prepare --output-dir "$FIXTURE_ROOT/artifacts/prepare" >/dev/null
 prepared_app="$FIXTURE_ROOT/artifacts/prepare/prepared-RepoPress-Studio-1.2/RepoPress Studio.app"
+prepare_lock="$FIXTURE_ROOT/artifacts/prepare/.repopress-direct.build-lock"
+mkdir "$prepare_lock"
+touch "$prepared_app/keep-while-locked"
+if env "${common_environment[@]}" bash "$ROOT_DIR/script/package_direct_release.sh" \
+  --prepare --output-dir "$FIXTURE_ROOT/artifacts/prepare" >"$TMP_DIR/locked-prepare.log" 2>&1; then
+  fail "prepare ignored an active output lock"
+fi
+grep -Fq "packaging lock is busy" "$TMP_DIR/locked-prepare.log" || fail "unexpected lock failure"
+rmdir "$prepare_lock"
+if env "${common_environment[@]}" PERSONAL_SITE_PUBLISHER_CLOUD_PROVISIONING_PROFILE=fixture \
+  bash "$ROOT_DIR/script/package_direct_release.sh" \
+  --prepare --output-dir "$FIXTURE_ROOT/artifacts/prepare" >"$TMP_DIR/cloud-prepare.log" 2>&1; then
+  fail "prepare allowed ad-hoc CloudKit signing"
+fi
+grep -Fq 'CloudKit requires a signed release build' "$TMP_DIR/cloud-prepare.log" || fail "unexpected cloud failure"
+[[ -f "$prepared_app/keep-while-locked" ]] || fail "rejected prepare replaced the existing app"
 [[ -x "$prepared_app/Contents/MacOS/PersonalSitePublisherMac" ]] \
   || fail "prepare mode did not create the inspection app"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :PersonalSitePublisherDistributionChannel' \
@@ -592,6 +638,21 @@ if sandbox_output="$(env "${common_environment[@]}" \
 fi
 grep -Fq "signed app unexpectedly enables App Sandbox" <<<"$sandbox_output" \
   || fail "sandbox-enabled main app failed without an explicit diagnostic"
+
+sandbox_rejected_output="$FIXTURE_ROOT/artifacts/rejected-extra-right"
+if sandbox_output="$(env "${common_environment[@]}" \
+  FIXTURE_EXTRA_RIGHT="com.apple.security.network.server" \
+  DIRECT_DISTRIBUTION_APPLICATION_IDENTITY="$identity" \
+  DIRECT_DISTRIBUTION_NOTARY_PROFILE="Fixture-Notary" \
+  REPOPRESS_UPDATE_FEED_URL="https://updates.example.invalid/stable-appcast.xml" \
+  REPOPRESS_UPDATE_PUBLIC_ED_KEY="IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI=" \
+  REPOPRESS_UPDATE_DOWNLOAD_URL_PREFIX="https://updates.example.invalid/downloads" \
+  bash "$ROOT_DIR/script/package_direct_release.sh" \
+    --release --output-dir "$sandbox_rejected_output" 2>&1)"; then
+  fail "release mode accepted a main app with an unrecorded permission"
+fi
+grep -Fq "signed app entitlement key mismatch" <<<"$sandbox_output" \
+  || fail "main app with extra permission failed without an explicit diagnostic"
 
 python3 - "$TMP_DIR/codesign.log" <<'PY'
 from pathlib import Path

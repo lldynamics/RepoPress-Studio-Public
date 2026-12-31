@@ -1350,6 +1350,35 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     XCTAssertEqual(requestCount, 0)
   }
 
+  func testSharedStreamBufferPreservesUsageTruncationAndImmediateRetry() throws {
+    var message = AIPublishingChatMessage(role: .assistant, content: "")
+    var buffer = ChatStreamBuffer(interval: .seconds(90))
+    buffer.append(.init(contentDelta: "  甲", tokenUsage: .init(totalTokens: 2)), to: &message)
+    XCTAssertFalse(buffer.flush(into: &message, force: false))
+    XCTAssertEqual(message.content, "")
+    buffer.append(.init(contentDelta: "乙 ", finishReason: .outputTokenLimit), to: &message)
+    buffer.append(.init(contentDelta: "", tokenUsage: .init(totalTokens: 9)), to: &message)
+    XCTAssertTrue(buffer.flush(into: &message, force: true))
+    XCTAssertFalse(buffer.flush(into: &message, force: true))
+    XCTAssertEqual(message.content, "  甲乙 ")
+    XCTAssertEqual(message.tokenUsage?.totalTokens, 9)
+    try ChatStreamBuffer.finish(&message)
+    XCTAssertEqual(message.content, "甲乙")
+    XCTAssertTrue(message.isTruncated)
+    XCTAssertFalse(message.allowsDraftAppend)
+
+    var retry = ChatStreamBuffer(interval: .seconds(90), immediate: true)
+    var replacement = AIPublishingChatMessage(role: .assistant, content: "")
+    retry.append(.init(contentDelta: "新"), to: &replacement)
+    XCTAssertTrue(retry.flush(into: &replacement, force: false))
+    retry.didPublish()
+    retry.append(.init(contentDelta: "", tokenUsage: .init(totalTokens: 4)), to: &replacement)
+    XCTAssertFalse(retry.flush(into: &replacement, force: false))
+    XCTAssertTrue(retry.flush(into: &replacement, force: true))
+    XCTAssertEqual(replacement.content, "新")
+    XCTAssertEqual(replacement.tokenUsage?.totalTokens, 4)
+  }
+
   func testStoreBatchesRapidStreamingMessagePublications() async throws {
     let streamLines =
       (0..<80).flatMap { _ in
@@ -2411,7 +2440,7 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     let library = KnowledgeLibraryService(
       rootURL: directory.appendingPathComponent("knowledge", isDirectory: true)
     )
-    _ = try await commitKnowledgeTestDocument(
+    _ = try await TestWorkbenchFactory.commitKnowledgeDocument(
       title: "蓝鲸航线资料",
       text: "BlueWhaleRoute 的首版研究结论应保持在本次授权后的请求中。",
       allowsRemoteAIUse: true,
@@ -2451,7 +2480,7 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     var previewFingerprint: String?
     AIOutboundPayloadApprovalBroker.shared.testingDecisionProvider = { preview in
       previewFingerprint = preview.fingerprint
-      _ = try? await self.commitKnowledgeTestDocument(
+      _ = try? await TestWorkbenchFactory.commitKnowledgeDocument(
         title: "无关资料",
         text: "这次授权窗口新增的无关资料不应进入已冻结上下文。",
         allowsRemoteAIUse: true,
@@ -2485,7 +2514,7 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     let library = KnowledgeLibraryService(
       rootURL: directory.appendingPathComponent("knowledge", isDirectory: true)
     )
-    let documentID = try await commitKnowledgeTestDocument(
+    let documentID = try await TestWorkbenchFactory.commitKnowledgeDocument(
       title: "显式文章资料",
       text: "这段资料只在用户明确 @ 引用时进入文章对话。",
       allowsRemoteAIUse: true,
@@ -2605,28 +2634,5 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     )
     config.capabilityProbeEvidence = evidence
     return config
-  }
-
-  private func commitKnowledgeTestDocument(
-    title: String,
-    text: String,
-    allowsRemoteAIUse: Bool,
-    library: KnowledgeLibraryService
-  ) async throws -> UUID {
-    let hash = KnowledgeChunkingService.contentHash(for: text)
-    let candidate = KnowledgeImportCandidate(
-      kind: .markdown,
-      title: title,
-      sourceName: "\(title).md",
-      allowsRemoteAIUse: allowsRemoteAIUse,
-      originalContentHash: hash,
-      normalizedText: text,
-      normalizedContentHash: hash,
-      sections: [KnowledgeExtractedSection(headingPath: title, text: text)]
-    )
-    let result = try await library.commit(
-      KnowledgeImportPreview(sourceName: "fixture", candidates: [candidate])
-    )
-    return try XCTUnwrap(result.documentIDs.first)
   }
 }

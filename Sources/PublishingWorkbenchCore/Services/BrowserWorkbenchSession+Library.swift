@@ -256,9 +256,7 @@ extension BrowserWorkbenchSession {
       let pinnedIDs = try await library.pinnedDocumentInventory()
       if path.hasSuffix("/open"), let note = try await library.activeEditableNote(id: documentID) {
         var notePayload = browserNote(note, in: library, offset: try Self.readingOffset(payload))
-        if let doc = try await library.activeDocumentInventory().first(where: {
-          $0.id == documentID
-        }) {
+        if let doc = try await library.activeDocumentInventory(documentID: documentID).first {
           notePayload.merge(
             browserDocumentMetadataFields(for: doc, folders: folders, pinnedIDs: pinnedIDs)
           ) { _, new in new }
@@ -342,9 +340,7 @@ extension BrowserWorkbenchSession {
         var notePayload = browserNote(created, in: library)
         let folders = try await library.folderInventory()
         let pinnedIDs = try await library.pinnedDocumentInventory()
-        if let doc = try await library.activeDocumentInventory().first(where: {
-          $0.id == created.id
-        }) {
+        if let doc = try await library.activeDocumentInventory(documentID: created.id).first {
           notePayload.merge(
             browserDocumentMetadataFields(for: doc, folders: folders, pinnedIDs: pinnedIDs)
           ) { _, new in new }

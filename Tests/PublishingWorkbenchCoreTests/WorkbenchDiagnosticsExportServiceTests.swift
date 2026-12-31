@@ -3,6 +3,23 @@ import XCTest
 @testable import PublishingWorkbenchCore
 
 final class WorkbenchDiagnosticsExportServiceTests: XCTestCase {
+  func testSharedDiagnosticsStripMultilineKeysAndProxyCredentials() {
+    let input = [
+      "proxy-authorization: Basic encoded-value", "Authorization: Token provider-value",
+      "glpat-" + String(repeating: "a", count: 24), "-----BEGIN DSA " + "PRIVATE KEY-----",
+      "private-material", "-----END DSA PRIVATE KEY-----", "visible",
+    ].joined(separator: "\n")
+    for output in [
+      WorkbenchDiagnosticsExportService.redactedText(input),
+      DeploymentLogExcerptPolicy.redactedAndBoundedMessage(input),
+    ] {
+      XCTAssertTrue(output.contains("visible"))
+      for secret in ["encoded-value", "provider-value", "glpat-", "private-material"] {
+        XCTAssertFalse(output.contains(secret))
+      }
+    }
+  }
+
   func testQuotedCredentialsAreRemovedWithoutLosingAdjacentFields() {
     let input = #"{"api_key":"one, two","access_token":"a\"b c","password":"four","ok":42}"#
     let result = WorkbenchDiagnosticsExportService.redactedText(input)

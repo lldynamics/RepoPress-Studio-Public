@@ -1,7 +1,6 @@
 import AppKit
 import PublishingBrowserWorkbenchCore
 import SwiftUI
-import SystemConfiguration
 
 /// SwiftUI can restore a WindowGroup before a launch notification arrives.
 /// Delay mounting its sheets and editor until explicitly requested in menu-only mode.
@@ -101,6 +100,7 @@ struct BrowserWorkbenchMenu: View {
   let enqueueShortcut: (WorkbenchShortcutRequest) -> Void
   let openSettingsAction: (() -> Void)?
   @AppStorage(BrowserWorkbenchController.remoteOriginKey) var remoteAddress = ""
+  @AppStorage("BrowserWorkbenchLANHTTPSAddress") var lanAddress: String?
   @AppStorage("BrowserWorkbenchDirectLAN") var directLAN = false
   @AppStorage("BrowserWorkbenchHTTP") var directHTTP = false
   @AppStorage("BrowserWorkbenchHTTPAddress") var httpAddress = ""
@@ -134,15 +134,18 @@ struct BrowserWorkbenchMenu: View {
     Binding {
       currentMethod
     } set: { selection in
+      if selection == .tls, lanAddress == nil {
+        lanAddress = currentMethod == .tls ? remoteAddress : ""
+      }
       directHTTP = selection == .http
       directLAN = selection == .tls
       if selection == .tls {
         loadLANIdentities(quietIfEmpty: true)
       }
-      if directHTTP, httpAddress.isEmpty, let host = SCDynamicStoreCopyLocalHostName(nil) as String?
-      {
-        httpAddress = "http://\(host).local:18463"
+      if selection == .http, httpAddress.isEmpty {
+        httpAddress = Self.suggestedWiFiAddress ?? ""
       }
+      browser.clearConnectionFailure()
     }
   }
 
@@ -167,7 +170,13 @@ struct BrowserWorkbenchMenu: View {
   }
 
   var configuredAddress: String {
-    (directHTTP ? httpAddress : remoteAddress).trimmingCharacters(in: .whitespacesAndNewlines)
+    let address: String
+    switch currentMethod {
+    case .http: address = httpAddress
+    case .tls: address = lanAddress ?? remoteAddress
+    case .proxy: address = remoteAddress
+    }
+    return address.trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
   var hasConnectionSettings: Bool {
@@ -216,16 +225,22 @@ struct BrowserWorkbenchMenu: View {
       }
       if !showingDevices {
         pairingSection
+      } else if browser.pairingState == .paired {
+        pairingSuccess
       }
       if let message = browser.message {
         messageBanner(message)
       }
       DisclosureGroup(isExpanded: $showingDevices) {
-        connectionSettings
-          .padding(.top, WorkbenchSpacing.control)
+        ScrollView {
+          connectionSettings
+            .padding(.top, WorkbenchSpacing.control)
+            .padding(.trailing, WorkbenchSpacing.control)
+        }
+        .frame(height: 290)
       } label: {
         hasActiveDeviceConnection || hasConnectionSettings
-          ? Text("连接配置") : Text("连接其他设备")
+          ? Text("连接配置") : Text("地址与证书设置")
       }
       Divider()
       footerSection
@@ -236,11 +251,17 @@ struct BrowserWorkbenchMenu: View {
     .accessibilityIdentifier("browser-workbench-menu")
     .onAppear {
       browser.refreshDevices()
+      // Older versions used the same address field for TLS and a proxy.
+      if currentMethod == .tls, lanAddress == nil {
+        lanAddress = remoteAddress
+        remoteAddress = ""
+      }
       if showingDevices && directLAN {
         loadLANIdentities(quietIfEmpty: true)
       }
     }
     .onChange(of: showingDevices) { _, expanded in
+      if expanded { showingDeviceManagement = false }
       if expanded && directLAN && identities.isEmpty {
         loadLANIdentities(quietIfEmpty: true)
       }
@@ -252,7 +273,11 @@ struct BrowserWorkbenchMenu: View {
       confirmingStop = false
       copiedActiveAddress = false
     }
-    .onChange(of: configuredAddress) { _, _ in browser.clearConnectionFailure() }
+    .onChange(of: configuredAddress) { _, address in
+      // The first Wi-Fi click can fill the address and report a failure
+      // before SwiftUI publishes that address. Keep the new recovery action.
+      if address != browser.failedAddress { browser.clearConnectionFailure() }
+    }
     .onChange(of: identityID) { _, _ in browser.clearConnectionFailure() }
   }
 
@@ -365,6 +390,9 @@ struct BrowserWorkbenchMenu: View {
   @ViewBuilder
   private var pairingSection: some View {
     if hasActiveDeviceConnection || hasConnectionSettings {
+      if !showingDeviceManagement, browser.pairingURL == nil {
+        quickPairContext
+      }
       Button {
         showingDeviceManagement = false
         if hasActiveDeviceConnection {
@@ -377,6 +405,8 @@ struct BrowserWorkbenchMenu: View {
       }
       .disabled(browserActionsDisabled)
       .accessibilityIdentifier("browser-workbench-quick-pair")
+    } else if !showingDeviceManagement {
+      connectionShortcuts
     }
     switch browser.pairingState {
     case .pending(let link) where !showingDeviceManagement:
@@ -387,10 +417,7 @@ struct BrowserWorkbenchMenu: View {
         .foregroundStyle(.workbenchSecondary)
         .accessibilityIdentifier("browser-workbench-pairing-expired")
     case .paired:
-      Label("设备配对成功", systemImage: "checkmark.circle")
-        .font(.workbenchBody)
-        .foregroundStyle(WorkbenchTheme.success)
-        .accessibilityIdentifier("browser-workbench-pairing-success")
+      pairingSuccess
     case .pending, nil:
       EmptyView()
     }

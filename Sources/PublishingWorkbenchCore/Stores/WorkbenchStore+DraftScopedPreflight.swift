@@ -10,13 +10,6 @@ private struct DraftScopedPreflightSnapshot: Sendable {
   let cacheSnapshot: DraftPreflightSnapshot
 }
 
-private func hasSamePreflightInputs(_ lhs: [ArticleDraft], _ rhs: [ArticleDraft]) -> Bool {
-  guard lhs.count == rhs.count else { return false }
-  return zip(lhs, rhs).allSatisfy { current, snapshot in
-    current.hasSamePreflightInput(as: snapshot)
-  }
-}
-
 /// One shared computation has independent cancellable waiters. Superseding
 /// the computation wakes them immediately, even while its worker is awaiting
 /// a separate word-count task which it does not own.
@@ -190,16 +183,17 @@ extension WorkbenchStore {
       publishingStore.publishSession.draftPreflightGenerations[draftID] == generation
     else { return nil }
 
-    guard let draftSnapshot = draft(for: draftID) else { return nil }
-    let profileSnapshot = profile(for: draftSnapshot)
-    let sameSiteDrafts =
-      drafts
-      .filter { $0.belongs(toSiteProfileID: draftSnapshot.siteProfileID) }
-      .sorted { $0.id.uuidString < $1.id.uuidString }
-    let repositoryReportSnapshot = repositoryReport(for: profileSnapshot)
     guard let requestKey = draftScopedPreflightRequestKey(for: draftID),
-      !requestKey.hasPendingBody
+      !requestKey.hasPendingBody, let draftSnapshot = draft(for: draftID)
     else { return nil }
+    let profileSnapshot = requestKey.profile
+    let sameSiteDrafts =
+      draftSnapshot.isGeneralDraft
+      ? []
+      : drafts.filter {
+        $0.belongs(toSiteProfileID: draftSnapshot.siteProfileID)
+      }
+    let repositoryReportSnapshot = repositoryReport(for: profileSnapshot)
     let context = DraftExecutionContext(
       draftID: draftID,
       profileID: profileSnapshot.id,
@@ -233,24 +227,26 @@ extension WorkbenchStore {
         return ([generalDraftPublishingIssue], nil)
       }
 
-      let duplicateIndex = PreflightDuplicateIndex(
-        drafts: snapshot.sameSiteDrafts,
-        profile: snapshot.profile
-      )
+      // Preserve the deterministic order used by duplicate and link reports.
+      // Materialize each UUID string once, away from UI rendering.
+      let ordered = snapshot.sameSiteDrafts.indices
+        .map { (id: snapshot.sameSiteDrafts[$0].id.uuidString, index: $0) }
+        .sorted { $0.id < $1.id }
+        .map { snapshot.sameSiteDrafts[$0.index] }
+      guard !Task.isCancelled else { return nil }
+      let duplicateIndex = PreflightDuplicateIndex(drafts: ordered, profile: snapshot.profile)
       let baseIssues = preflightService.run(
         draft: snapshot.draft,
-        allDrafts: snapshot.sameSiteDrafts,
+        allDrafts: ordered,
         profile: snapshot.profile,
         repositoryReport: snapshot.repositoryReport,
         includeRepositoryReadiness: true,
         duplicateIndex: duplicateIndex
       )
+      guard !Task.isCancelled else { return nil }
       let linkAuditReport =
         cachedLinkAuditReport
-        ?? SiteLinkAuditService().report(
-          drafts: snapshot.sameSiteDrafts,
-          profile: snapshot.profile
-        )
+        ?? SiteLinkAuditService().report(drafts: ordered, profile: snapshot.profile)
       return (
         linkAuditReport.mergingPreflightIssues(baseIssues, for: snapshot.draft),
         linkAuditReport
@@ -265,37 +261,25 @@ extension WorkbenchStore {
       }
     )
 
-    guard let currentDraft = draft(for: draftID) else { return nil }
-    let currentBodyBuffer = draftBodyEditorBuffer(for: draftID)
-    let currentSameSiteDrafts =
-      drafts
-      .filter { $0.belongs(toSiteProfileID: currentDraft.siteProfileID) }
-      .sorted { $0.id.uuidString < $1.id.uuidString }
-    let currentProfile = profile(for: currentDraft)
-    let currentRepositoryReport = repositoryReport(for: currentProfile)
-
-    guard
-      !Task.isCancelled,
-      let calculation,
+    guard !Task.isCancelled, let calculation,
       publishingStore.publishSession.draftPreflightGenerations[draftID] == generation,
       isCurrentDraftPreflightSnapshot(snapshot.cacheSnapshot),
+      let currentDraft = draft(for: draftID),
       currentDraft.hasSamePreflightInput(as: snapshot.draft),
-      currentBodyBuffer.revision == snapshot.context.bodyRevision,
-      !currentBodyBuffer.isDirty,
-      currentProfile == snapshot.profile,
-      hasSamePreflightInputs(currentSameSiteDrafts, snapshot.sameSiteDrafts),
-      currentRepositoryReport == snapshot.repositoryReport
-    else {
-      return nil
-    }
+      DraftMarkdownSnapshot.sameSource(currentDraft.bodyMarkdown, snapshot.draft.bodyMarkdown),
+      repositoryReport(for: snapshot.profile) == snapshot.repositoryReport
+    else { return nil }
 
     if let linkAuditReport = calculation.1 {
-      replaceSiteLinkAuditSnapshotIfCurrent(
-        linkAuditReport,
-        key: linkAuditKey,
-        drafts: snapshot.sameSiteDrafts,
-        profile: snapshot.profile
-      )
+      let siteID = snapshot.draft.siteProfileID
+      guard
+        drafts.lazy.filter({ $0.belongs(toSiteProfileID: siteID) }).count
+          == snapshot.sameSiteDrafts.count,
+        hasCurrentSiteLinkAuditInputs(drafts: snapshot.sameSiteDrafts, profile: snapshot.profile)
+      else { return nil }
+      if cachedLinkAuditReport == nil {
+        installCurrentSiteLinkAudit(linkAuditReport, key: linkAuditKey)
+      }
     }
     let result = DraftPreflightResult(context: snapshot.context, issues: calculation.0)
     let completedSnapshot = DraftPreflightSnapshot(

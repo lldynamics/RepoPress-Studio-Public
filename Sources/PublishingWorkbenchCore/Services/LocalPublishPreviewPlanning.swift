@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import PublishingCoreSupport
 
 struct DraftRepositoryDeletionEvidence: Hashable, Sendable {
   let contentSHA256: String
@@ -151,8 +152,9 @@ extension LocalPublishPreviewService {
         } else {
           existingContent = ""
         }
-        let status: PublishFileDiffStatus = exists
-          ? (existingContent == newContent ? .unchanged : .modified)
+        let status: PublishFileDiffStatus =
+          exists
+          ? (MarkdownSourceEquality.matches(existingContent, newContent) ? .unchanged : .modified)
           : .added
         diffs.append(
           PublishFileDiff(
@@ -284,15 +286,16 @@ extension LocalPublishPreviewService {
     let newLines = new.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     var lines: [String] = ["--- repository", "+++ publish-package"]
     let maxCount = max(oldLines.count, newLines.count)
-    let changedIndexes = Set((0..<maxCount).filter { index in
-      let oldLine = index < oldLines.count ? oldLines[index] : nil
-      let newLine = index < newLines.count ? newLines[index] : nil
-      return oldLine != newLine
-    })
+    let changedIndexes = Set(
+      (0..<maxCount).filter { index in
+        guard index < oldLines.count, index < newLines.count else { return true }
+        return !MarkdownSourceEquality.matches(oldLines[index], newLines[index])
+      })
     let contextRadius = 3
-    let includedIndexes = Set(changedIndexes.flatMap { changedIndex in
-      max(0, changedIndex - contextRadius)...min(maxCount - 1, changedIndex + contextRadius)
-    })
+    let includedIndexes = Set(
+      changedIndexes.flatMap { changedIndex in
+        max(0, changedIndex - contextRadius)...min(maxCount - 1, changedIndex + contextRadius)
+      })
     var skippedUnchangedLineCount = 0
 
     for index in 0..<maxCount {
@@ -306,7 +309,7 @@ extension LocalPublishPreviewService {
       }
       let oldLine = index < oldLines.count ? oldLines[index] : nil
       let newLine = index < newLines.count ? newLines[index] : nil
-      if oldLine == newLine {
+      if !changedIndexes.contains(index) {
         if let oldLine {
           lines.append(" \(oldLine)")
         }

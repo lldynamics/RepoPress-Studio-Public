@@ -191,11 +191,13 @@ public struct AIUsageLedgerService: Sendable {
     conversations: [AIConversation],
     additionalRecords: [AIUsageRecord] = [],
     pricingByModelID: [String: AIModelDescriptor] = [:],
+    connections: [AIConnectionProfile] = [],
     now: Date = Date(),
     calendar: Calendar = Calendar(identifier: .gregorian)
   ) -> AIUsageDashboardSummary {
     var combined = additionalRecords
     for conversation in conversations {
+      let config = connections.first { $0.id == conversation.connectionProfileID }?.config
       for message in conversation.messages {
         guard message.role == .assistant, let usage = message.tokenUsage else { continue }
         let prompt = max(0, usage.promptTokens ?? 0)
@@ -210,7 +212,7 @@ public struct AIUsageLedgerService: Sendable {
           modelID: modelID,
           promptTokens: prompt,
           completionTokens: completion,
-          descriptor: pricingByModelID[modelID]
+          descriptor: pricingByModelID[modelID], config: config
         )
         combined.append(
           AIUsageRecord(
@@ -283,8 +285,14 @@ public struct AIUsageLedgerService: Sendable {
     modelID: String,
     promptTokens: Int,
     completionTokens: Int,
-    descriptor: AIModelDescriptor? = nil
+    descriptor: AIModelDescriptor? = nil,
+    config: AIProviderConfig? = nil
   ) -> Double? {
+    if let estimate = config?.lunaTextCostUSD(
+      modelID: modelID, input: promptTokens, output: completionTokens, descriptor: descriptor)
+    {
+      return estimate
+    }
     if let inputPrice = descriptor?.inputPricePerMillionUSD,
       let outputPrice = descriptor?.outputPricePerMillionUSD,
       inputPrice >= 0, outputPrice >= 0
@@ -345,6 +353,7 @@ public struct AIBatchMaintenanceCostEstimator: Sendable {
     profile: SiteProfile,
     modelID: String,
     descriptor: AIModelDescriptor? = nil,
+    config: AIProviderConfig? = nil,
     relatedDraftCount: Int = 0,
     maximumBodyCharacters: Int = AIBatchMaintenanceService.maximumBodyCharacters
   ) -> AIBatchMaintenanceCostEstimate {
@@ -368,6 +377,8 @@ public struct AIBatchMaintenanceCostEstimator: Sendable {
 
     var totalInputTokens = 0
     var truncatedCount = 0
+    let perArticleOutput = Self.outputRange(for: operation)
+    var lunaCost: (low: Double, high: Double)?
     for draft in drafts {
       if draft.bodyMarkdown.count > bodyLimit {
         truncatedCount += 1
@@ -378,26 +389,27 @@ public struct AIBatchMaintenanceCostEstimator: Sendable {
         + String(draft.summary.prefix(500)) + "\n"
         + draft.tags.prefix(30).joined(separator: ",") + "\n"
         + boundedBody
-      totalInputTokens +=
-        styleOverhead + relatedIndexOverhead + Self.tokenizer.tokenCount(articleText)
+      let input = styleOverhead + relatedIndexOverhead + Self.tokenizer.tokenCount(articleText)
+      totalInputTokens += input
+      // The long-context threshold applies to a single request, never the aggregate batch.
+      if let low = config?.lunaTextCostUSD(
+        modelID: modelID, input: input, output: perArticleOutput.low, descriptor: descriptor),
+        let high = config?.lunaTextCostUSD(
+          modelID: modelID, input: input, output: perArticleOutput.high, descriptor: descriptor)
+      {
+        lunaCost = ((lunaCost?.low ?? 0) + low, (lunaCost?.high ?? 0) + high)
+      }
     }
 
-    let perArticleOutput = Self.outputRange(for: operation)
     let outputLow = perArticleOutput.low * drafts.count
     let outputHigh = perArticleOutput.high * drafts.count
-
-    let costLow = AIUsageLedgerService.estimatedCostUSD(
-      modelID: modelID,
-      promptTokens: totalInputTokens,
-      completionTokens: outputLow,
-      descriptor: descriptor
-    )
-    let costHigh = AIUsageLedgerService.estimatedCostUSD(
-      modelID: modelID,
-      promptTokens: totalInputTokens,
-      completionTokens: outputHigh,
-      descriptor: descriptor
-    )
+    func aggregateCost(output: Int) -> Double? {
+      AIUsageLedgerService.estimatedCostUSD(
+        modelID: modelID, promptTokens: totalInputTokens, completionTokens: output,
+        descriptor: descriptor)
+    }
+    let costLow = lunaCost?.low ?? aggregateCost(output: outputLow)
+    let costHigh = lunaCost?.high ?? aggregateCost(output: outputHigh)
 
     return AIBatchMaintenanceCostEstimate(
       articleCount: drafts.count,
@@ -433,6 +445,7 @@ extension WorkbenchStore {
 extension WorkbenchAIStore {
   func recordNonChatUsage(
     modelID: String,
+    config: AIProviderConfig? = nil,
     operationKind: AIUsageOperationKind,
     tokenUsage: AIChatTokenUsage?,
     fallbackPromptMessages: [AIChatMessage]? = nil,
@@ -464,7 +477,7 @@ extension WorkbenchAIStore {
     let cost = AIUsageLedgerService.estimatedCostUSD(
       modelID: trimmedModel,
       promptTokens: promptTokens,
-      completionTokens: completionTokens
+      completionTokens: completionTokens, config: config
     )
     let record = AIUsageRecord(
       modelID: trimmedModel,

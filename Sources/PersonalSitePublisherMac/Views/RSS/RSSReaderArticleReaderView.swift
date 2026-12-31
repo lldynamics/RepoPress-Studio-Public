@@ -582,7 +582,7 @@ struct RSSArticleReader: View {
 
   private var feedIcon: some View {
     RSSFeedIconView(
-      cachedFileURL: feedIconURL?.isFileURL == true ? feedIconURL : nil, remoteURL: feedIconURL,
+      source: .init(cachedFileURL: feedIconURL),
       fallbackSystemImage: "dot.radiowaves.left.and.right",
       fallbackTint: WorkbenchTheme.secondaryText
     )

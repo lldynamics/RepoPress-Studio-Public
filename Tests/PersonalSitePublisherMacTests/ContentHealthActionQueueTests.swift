@@ -75,7 +75,7 @@ final class ContentHealthActionQueueTests: XCTestCase {
         remainingSuggestion,
       ] + regularRiskRows
 
-    let queue = ContentHealthActionQueue(
+    let queue = LegacyHealthQueue(
       rows: rows,
       duplicateMarkdownPaths: [duplicateRisk.normalizedMarkdownPath]
     )
@@ -96,6 +96,18 @@ final class ContentHealthActionQueueTests: XCTestCase {
       + queue.suggestionRows.map(\.draftID)
     XCTAssertEqual(Set(partitionedIDs), Set(rows.map(\.draftID)))
     XCTAssertEqual(partitionedIDs.count, rows.count)
+
+    let current = projectedIssues(rows)
+    let members = current.flatMap(\.articles)
+    XCTAssertEqual(current.first?.section, .errors)
+    XCTAssertEqual(current.first?.articles.map(\.draftID), [blocking.draftID])
+    XCTAssertEqual(Set(members.map(\.draftID)), Set(partitionedIDs))
+    XCTAssertEqual(members.count, partitionedIDs.count)
+    XCTAssertEqual(
+      Set(members.filter { $0.aiFixItem != nil }.map(\.draftID)),
+      [blocking.draftID, publicRisk.draftID, remainingAutomaticFix.draftID])
+    XCTAssertEqual(
+      members.first { $0.draftID == publicRisk.draftID }?.issues.first?.category, .publicRisk)
   }
 
   func testHighestRiskQueueStopsAtTenItems() {
@@ -113,11 +125,26 @@ final class ContentHealthActionQueueTests: XCTestCase {
       )
     }
 
-    let queue = ContentHealthActionQueue(rows: rows, duplicateMarkdownPaths: [])
+    let queue = LegacyHealthQueue(rows: rows, duplicateMarkdownPaths: [])
 
-    XCTAssertEqual(queue.highestRiskRows.count, ContentHealthActionQueue.highestRiskLimit)
+    XCTAssertEqual(queue.highestRiskRows.count, LegacyHealthQueue.highestRiskLimit)
     XCTAssertEqual(queue.highestRiskRows.first?.warningCount, 15)
     XCTAssertEqual(queue.suggestionRows.count, 5)
+
+    let current = projectedIssues(rows)
+    XCTAssertEqual(current.count, 1)
+    XCTAssertEqual(current.first?.affectedArticleCount, 15)
+    XCTAssertEqual(current.first?.occurrenceCount, 120)
+    XCTAssertEqual(
+      current.first?.articles.map(\.warningCount).sorted(), Array(1...15))
+  }
+
+  private func projectedIssues(
+    _ articles: [ContentHealthArticleRowModel], maintenance: [MaintenanceActionItem] = []
+  ) -> [ContentHealthIssueSelection] {
+    ContentHealthIssueListProjection.rows(
+      articles: articles, siteIssues: [], maintenanceItems: maintenance,
+      grouping: .actionQueue, profileName: "Site", search: "")
   }
 
   func testHeaderSwitchesToTwoByTwoSummaryBeforeInspectorCausesCompression() {
@@ -152,18 +179,17 @@ final class ContentHealthActionQueueTests: XCTestCase {
       targetPath: nil, systemImage: "tag"
     )
 
-    let maintenanceOnly = ContentHealthVisibleSummary(
-      rows: [], siteIssues: [], maintenanceItems: [maintenance], passingDraftCount: 0
-    )
-    XCTAssertEqual(maintenanceOnly.errorCount, 0)
-    XCTAssertEqual(maintenanceOnly.warningCount, 0)
-    XCTAssertEqual(maintenanceOnly.maintenanceCount, 1)
+    let maintenanceOnly = projectedIssues([], maintenance: [maintenance])
+    XCTAssertEqual(maintenanceOnly.filter { $0.section == .errors }.count, 0)
+    XCTAssertEqual(maintenanceOnly.filter { $0.section == .warnings }.count, 0)
+    XCTAssertEqual(maintenanceOnly.map(\.section), [.maintenance])
+    XCTAssertEqual(maintenanceOnly.flatMap(\.maintenanceItems).map(\.id), ["maintenance"])
 
-    let articleOnly = ContentHealthVisibleSummary(
-      rows: [article], siteIssues: [], maintenanceItems: [], passingDraftCount: 0
-    )
-    XCTAssertEqual(articleOnly.errorCount, 1)
-    XCTAssertEqual(articleOnly.maintenanceCount, 0)
+    let articleOnly = projectedIssues([article])
+    XCTAssertEqual(articleOnly.map(\.section), [.errors])
+    XCTAssertEqual(articleOnly.first?.occurrenceCount, 1)
+    XCTAssertEqual(articleOnly.first?.articles.map(\.draftID), [article.draftID])
+    XCTAssertTrue(articleOnly.flatMap(\.maintenanceItems).isEmpty)
   }
 
   func testPresentationServiceBuildsSnapshotAndFilteredRowsAsynchronously() async throws {
@@ -218,6 +244,34 @@ final class ContentHealthActionQueueTests: XCTestCase {
     XCTAssertEqual(presentation.rows.first?.issues, [error])
   }
 
+  func testDuplicatePathIndicatorOnlyIncludesVisibleDraftsAndUsesLastRowForEachID() {
+    let a = UUID()
+    let b = UUID()
+    let c = UUID()
+    func summary(_ id: UUID, _ path: String, _ severity: PreflightSeverity) -> DraftPreflightSummary
+    {
+      DraftPreflightSummary(
+        draftID: id, draftTitle: "Article", markdownPath: path,
+        issues: [PreflightIssue(severity: severity, title: "Test", message: "Review")])
+    }
+    var snapshot = ContentHealthSnapshot(
+      id: UUID(), generatedAt: Date(), profileID: UUID(), profileName: "Site",
+      publicRiskDraftSummaries: [], aiFixQueueItems: [], sitePreflightIssues: [],
+      contentHealthSummaries: [
+        summary(a, "/posts/same.md", .error), summary(b, "posts/same.md", .warning),
+        summary(c, "posts/other.md", .error),
+      ], slugChangeImpacts: [:], errorCount: 2, warningCount: 1, passingDraftCount: 0)
+    func duplicates(_ severity: ContentHealthSeverityFilter) -> Set<UUID> {
+      ContentHealthArticlePresentation(
+        snapshot: snapshot, filter: .overview, severityFilter: severity
+      ).duplicatePathDraftIDs
+    }
+    XCTAssertEqual(duplicates(.all), [a, b])
+    XCTAssertEqual(duplicates(.errors), [])
+    snapshot.contentHealthSummaries.append(summary(a, "posts/last.md", .warning))
+    XCTAssertEqual(duplicates(.all), [b])
+  }
+
   func testRootCauseGroupsMergeArticlesAndKeepStableSeverityOrder() {
     let publicRisk = makeRow(
       title: "Z public risk",
@@ -239,15 +293,25 @@ final class ContentHealthActionQueueTests: XCTestCase {
       issues: [.init(severity: .error, title: "摘要为空", message: "需要补全", field: "summary")]
     )
 
-    let groups = ContentHealthRootCausePresentation.groups(
-      rows: [publicRisk, anotherMissingSummary, missingSummary]
-    )
-
+    let rows = [publicRisk, anotherMissingSummary, missingSummary]
+    let groups = projectedIssues(rows)
+    XCTAssertEqual(groups.map(\.section), [.errors, .warnings])
+    XCTAssertEqual(groups.map(\.title), ["摘要为空", "公开风险"])
+    XCTAssertEqual(groups.map(\.affectedArticleCount), [2, 1])
     XCTAssertEqual(
-      groups.map(\.id), ["root-cause:field.summary", "root-cause:category.public-risk"])
+      groups.first?.articles.map(\.draftTitle).sorted(), ["A missing summary", "B missing summary"])
+    XCTAssertEqual(groups.last?.articles.map(\.draftID), [publicRisk.draftID])
+    XCTAssertEqual(groups.map(\.id), projectedIssues(rows.reversed()).map(\.id))
+    XCTAssertEqual(Set(groups.map(\.id)).count, 2)
+    let mixed = makeRow(
+      title: "Both", issues: missingSummary.issues + publicRisk.issues + missingSummary.issues)
+    let combined = projectedIssues([mixed] + rows)
+    XCTAssertEqual(combined.map(\.id), groups.map(\.id))
+    XCTAssertEqual(combined.map(\.occurrenceCount), [4, 2])
+    XCTAssertEqual(combined.map(\.affectedArticleCount), [3, 2])
     XCTAssertEqual(
-      groups.first?.rows.map(\.draftTitle), ["A missing summary", "B missing summary"])
-    XCTAssertEqual(groups.first?.title, "文章元数据不完整")
+      combined.first?.articles.first { $0.draftID == mixed.draftID }?.issues,
+      missingSummary.issues + missingSummary.issues)
   }
 
   private func makeRow(
@@ -760,5 +824,96 @@ final class ContentHealthInspectorActionsTests: XCTestCase {
       id: "ai", priority: .high, draftID: UUID(), draftTitle: "Article", markdownPath: "post.md",
       needsSummary: true, needsTags: false, frontMatterIssueCount: 1, issueTitles: ["Summary"],
       recommendedAction: .suggestSummary)
+  }
+}
+
+// Frozen comparison for the former article queue. The live issue list must
+// retain every affected draft and action, including those below the old cutoff.
+extension ContentHealthArticleRowModel {
+  fileprivate var publicRiskIssueCount: Int { issues.filter(\.isPublicRiskIssue).count }
+}
+
+private struct LegacyHealthQueue: Sendable {
+  static let highestRiskLimit = 10
+
+  let blockingRows: [ContentHealthArticleRowModel]
+  let highestRiskRows: [ContentHealthArticleRowModel]
+  let automaticFixRows: [ContentHealthArticleRowModel]
+  let suggestionRows: [ContentHealthArticleRowModel]
+  let automaticFixTotalCount: Int
+  let prioritizedAutomaticFixCount: Int
+
+  init(
+    rows: [ContentHealthArticleRowModel],
+    duplicateMarkdownPaths: Set<String>
+  ) {
+    let sortedRows = rows.sorted {
+      Self.isHigherRisk(
+        $0,
+        than: $1,
+        duplicateMarkdownPaths: duplicateMarkdownPaths
+      )
+    }
+    let blockingRows = sortedRows.filter { $0.errorCount > 0 }
+    let nonBlockingRows = sortedRows.filter { $0.errorCount == 0 }
+    let highestRiskRows = Array(nonBlockingRows.prefix(Self.highestRiskLimit))
+    let prioritizedIDs = Set((blockingRows + highestRiskRows).map(\.draftID))
+    let remainingRows = nonBlockingRows.filter { !prioritizedIDs.contains($0.draftID) }
+    let automaticFixRows =
+      remainingRows
+      .filter { $0.aiFixItem != nil }
+      .sorted(by: Self.isHigherAIFixPriority)
+    let automaticFixIDs = Set(automaticFixRows.map(\.draftID))
+    let suggestionRows = remainingRows.filter { !automaticFixIDs.contains($0.draftID) }
+    let automaticFixTotalCount = rows.filter { $0.aiFixItem != nil }.count
+
+    self.blockingRows = blockingRows
+    self.highestRiskRows = highestRiskRows
+    self.automaticFixRows = automaticFixRows
+    self.suggestionRows = suggestionRows
+    self.automaticFixTotalCount = automaticFixTotalCount
+    prioritizedAutomaticFixCount = automaticFixTotalCount - automaticFixRows.count
+  }
+
+  private static func isHigherRisk(
+    _ lhs: ContentHealthArticleRowModel,
+    than rhs: ContentHealthArticleRowModel,
+    duplicateMarkdownPaths: Set<String>
+  ) -> Bool {
+    if lhs.errorCount != rhs.errorCount {
+      return lhs.errorCount > rhs.errorCount
+    }
+    if lhs.publicRiskIssueCount != rhs.publicRiskIssueCount {
+      return lhs.publicRiskIssueCount > rhs.publicRiskIssueCount
+    }
+    let lhsHasDuplicatePath = duplicateMarkdownPaths.contains(lhs.normalizedMarkdownPath)
+    let rhsHasDuplicatePath = duplicateMarkdownPaths.contains(rhs.normalizedMarkdownPath)
+    if lhsHasDuplicatePath != rhsHasDuplicatePath {
+      return lhsHasDuplicatePath
+    }
+    if lhs.warningCount != rhs.warningCount {
+      return lhs.warningCount > rhs.warningCount
+    }
+    let titleComparison = lhs.draftTitle.localizedStandardCompare(rhs.draftTitle)
+    if titleComparison != .orderedSame {
+      return titleComparison == .orderedAscending
+    }
+    return lhs.draftID.uuidString < rhs.draftID.uuidString
+  }
+
+  private static func isHigherAIFixPriority(
+    _ lhs: ContentHealthArticleRowModel,
+    than rhs: ContentHealthArticleRowModel
+  ) -> Bool {
+    guard let lhsItem = lhs.aiFixItem, let rhsItem = rhs.aiFixItem else {
+      return lhs.aiFixItem != nil
+    }
+    if lhsItem.priority != rhsItem.priority {
+      return lhsItem.priority < rhsItem.priority
+    }
+    if lhsItem.frontMatterIssueCount != rhsItem.frontMatterIssueCount {
+      return lhsItem.frontMatterIssueCount > rhsItem.frontMatterIssueCount
+    }
+    return lhs.draftTitle.localizedStandardCompare(rhs.draftTitle) == .orderedAscending
   }
 }

@@ -16,8 +16,13 @@ extension WorkbenchStore {
   /// Other drafts retain their queued tasks, failures, and unsaved editor text.
   @discardableResult
   public func saveDraftImmediately(draftID: UUID) -> Bool {
+    saveDraftImmediately(draftID: draftID, restoring: nil)
+  }
+
+  func saveDraftImmediately(draftID: UUID, restoring applied: AppliedDraftPromotion?) -> Bool {
     guard prepareExplicitDraftSave(draftID: draftID) else { return false }
-    let siteFilesSucceeded = flushPendingSiteDraftFileWrites(targetDraftID: draftID)
+    let siteFilesSucceeded = flushPendingSiteDraftFileWrites(
+      targetDraftID: draftID, restoring: applied)
     let snapshotSucceeded =
       persistenceStore.flush(
         input: persistenceStore.persistence.snapshotInput(from: self)
@@ -60,9 +65,8 @@ extension WorkbenchStore {
       siteFilesSucceeded = flushPendingSiteDraftFileWrites(targetDraftID: draftID)
     }
     let savedBinding = draft(for: draftID)?.repositoryBinding
-    // The body commit also starts a derived word-count update. Drain this
-    // draft's update before freezing the checkpoint, so that it cannot make
-    // a successful explicit save appear superseded immediately afterward.
+    // A normal body commit already knows its count. Drain any outstanding
+    // legacy or template count before freezing the checkpoint.
     if savedDraft.wordCountNeedsRefresh, draftWordCountRefreshTasks[draftID] == nil {
       scheduleDraftWordCountRefresh(for: draftID, bodyMarkdown: savedDraft.bodyMarkdown)
     }
@@ -97,7 +101,7 @@ extension WorkbenchStore {
 
   private func prepareExplicitDraftSave(draftID: UUID) -> Bool {
     guard acceptsDraftEditorWrites,
-      drafts.contains(where: { $0.id == draftID }),
+      draft(for: draftID) != nil,
       !siteDraftFileWritesInProgress.contains(draftID)
     else { return false }
 

@@ -140,12 +140,15 @@
       sseTimer = null;
       const connect = async () => {
         const sessionToken = ctx.getToken();
+        const current = ctx.capturePairing?.() ?? (() => true);
         if (sseStopped || !sessionToken || sseController) return;
         const controller = new AbortController();
         sseController = controller;
         const headers = requestHeaders('events', sessionToken);
         let idleTimer;
         let stalled = false;
+        // A suspended or custom stream can keep read() pending after abort.
+        controller.signal.addEventListener('abort', () => clearTimeout(idleTimer), { once: true });
         function resetIdleTimer() {
           clearTimeout(idleTimer);
           idleTimer = setTimeout(() => {
@@ -160,7 +163,7 @@
             credentials: 'same-origin', redirect: 'error', referrerPolicy: 'no-referrer',
             signal: controller.signal
           });
-          if (sseController !== controller || controller.signal.aborted || ctx.getToken() !== sessionToken) return;
+          if (!current() || sseController !== controller || controller.signal.aborted || ctx.getToken() !== sessionToken) return;
           if (response.status === 401) {
             ctx.onExpired();
             ctx.onNotice(uiFn("此设备的会话已失效，请从 Mac 菜单栏重新配对。未提交的修改保留在本标签页。"));
@@ -174,11 +177,14 @@
           ctx.onRenderControls();
           ctx.onSSEConnected(reconnected);
           const reader = response.body.getReader();
+          controller.signal.addEventListener('abort', () => {
+            if (typeof reader.cancel === 'function') void reader.cancel().catch(() => {});
+          }, { once: true });
           const decoder = new TextDecoder('utf-8');
           const parser = createSSEParser((eventName, parsed) => ctx.onSSEEvent(eventName, parsed));
           while (!sseStopped && ctx.getToken() === sessionToken) {
             const { value, done } = await reader.read();
-            if (done || controller.signal.aborted || ctx.getToken() !== sessionToken) break;
+            if (done || !current() || controller.signal.aborted || ctx.getToken() !== sessionToken) break;
             lastSSEActivityAt = Date.now();
             resetIdleTimer();
             parser.feed(decoder.decode(value, { stream: true }));
@@ -189,7 +195,7 @@
           clearTimeout(idleTimer);
           if (sseController === controller) {
             sseController = null;
-            if (!sseStopped && ctx.getToken() === sessionToken && (stalled || !controller.signal.aborted)) {
+            if (current() && !sseStopped && ctx.getToken() === sessionToken && (stalled || !controller.signal.aborted)) {
               if (ctx.isOnline()) ctx.onOffline();
               const delay = sseBackoff;
               sseBackoff = Math.min(maxBackoff, sseBackoff * 2);
@@ -204,6 +210,8 @@
 
     async function api(path, payload = {}, callerSignal = undefined) {
       const isPair = path === 'pair';
+      const current = ctx.capturePairing?.(isPair) ?? (() => true);
+      if (!current()) throw new Error(uiFn("浏览器会话已更改。"));
       const requestToken = ctx.getToken();
       if (!isPair && !requestToken) throw new Error(uiFn("请重新配对这台设备。"));
       const headers = requestHeaders(path, requestToken);
@@ -221,11 +229,25 @@
       }
       const timeout = setTimeout(() => abort.abort(), timeoutForRequest(path, ctx.standalone));
       try {
-        response = await fetchFn('/api/' + path, {
+        const request = {
           method: 'POST', headers, body: JSON.stringify(payload), cache: 'no-store',
           credentials: 'same-origin', redirect: 'error', referrerPolicy: 'no-referrer',
           signal: abort.signal
-        });
+        };
+        try {
+          response = await fetchFn('/api/' + path, request);
+        } catch (error) {
+          // Retry a fresh Linux loopback pairing once if fetch failed before headers.
+          // HTTP errors, incomplete bodies and edits never enter this recovery path.
+          if (!isPair || !ctx.standalone || requestToken || error?.name !== 'TypeError' ||
+              globalThis.location?.protocol !== 'http:' || globalThis.location.hostname !== '127.0.0.1' ||
+              globalThis.document?.documentElement?.dataset?.workbenchEdition === 'nas' ||
+              typeof payload?.code !== 'string' || !/^[a-f0-9]{64}$/.test(payload.code) ||
+              abort.signal.aborted) throw error;
+          await new Promise(resolve => setTimeout(resolve, 400));
+          if (abort.signal.aborted || !current() || ctx.getToken() !== requestToken) throw error;
+          response = await fetchFn('/api/pair', request);
+        }
         if (response.ok && (path === 'site/backup-export' || path === 'site/backup-download') && payload.download) {
           result = await response.blob();
         } else {
@@ -237,13 +259,14 @@
           abortErr.name = 'AbortError';
           throw abortErr;
         }
+        if (!current()) throw new Error(uiFn("浏览器会话已更改。"));
         if (ctx.getToken() === requestToken) ctx.onOffline();
         throw new Error(uiFn("未收到 Mac 的完整响应。请检查服务与网络，刷新后核对操作结果。"));
       } finally {
         clearTimeout(timeout);
         if (callerSignal) callerSignal.removeEventListener('abort', onCallerAbort);
       }
-      if (!isPair && ctx.getToken() !== requestToken) throw new Error(uiFn("浏览器会话已更改。"));
+      if (!current() || (!isPair && ctx.getToken() !== requestToken)) throw new Error(uiFn("浏览器会话已更改。"));
       if (headers['X-RepoPress-Site'] && headers['X-RepoPress-Site'] !== ctx.getSiteID() && path !== 'site/switch') {
         throw new Error(uiFn("工作区已切换。"));
       }

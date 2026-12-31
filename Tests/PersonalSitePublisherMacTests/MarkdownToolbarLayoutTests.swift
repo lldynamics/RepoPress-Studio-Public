@@ -3,6 +3,25 @@ import XCTest
 @testable import PersonalSitePublisherMac
 
 final class MarkdownToolbarLayoutTests: XCTestCase {
+  func testPinnedFormattingToolsRecoverFromCorruptionAndPreserveIntentionalEmptyRows() {
+    for raw in ["{", "null", #"["obsolete","formatMenu"]"#] {
+      let restored = MarkdownFormattingToolSelection(data: Data(raw.utf8))
+      XCTAssertEqual(restored.pinned, MarkdownToolbarLayout.essentialItems)
+    }
+
+    var selection = MarkdownFormattingToolSelection(data: Data("[]".utf8))
+    XCTAssertTrue(selection.pinned.isEmpty)
+    XCTAssertEqual(MarkdownFormattingToolSelection(data: selection.data), selection)
+    selection.toggle(.image)
+    selection.toggle(.bold)
+    selection.move(.bold, by: -1)
+    let restored = MarkdownFormattingToolSelection(data: selection.data)
+    XCTAssertEqual(restored.pinned, [.bold, .image])
+    let reachable = restored.primary + restored.insertItems + restored.formatItems
+    XCTAssertEqual(Set(reachable), Set(MarkdownToolbarFormattingItem.allCases))
+    XCTAssertEqual(reachable.count, Set(reachable).count)
+  }
+
   func testPrimaryFormattingItemsHaveAStableOrder() {
     XCTAssertEqual(
       MarkdownToolbarLayout.primaryFormattingItems,

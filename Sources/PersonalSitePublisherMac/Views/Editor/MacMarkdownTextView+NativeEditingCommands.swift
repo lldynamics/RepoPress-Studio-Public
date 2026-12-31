@@ -428,6 +428,23 @@ extension MacMarkdownTextView.Coordinator {
     return MarkdownTextEditRequestOutcome(id: request.id, wasApplied: true)
   }
 
+  func acceptGhostText(_ unit: MarkdownGhostAcceptance, in textView: NSTextView) -> Bool {
+    guard let onGhostTextAccepted, allowsLiveBodyChanges, hasValidDocumentBodyMapping,
+      !isShowingReadOnlyPresentation, !isWritingToolsActive(in: textView),
+      !isApplyingCollaborativeEdits, textView.isEditable,
+      MarkdownGhostTextCommandPolicy.shouldAccept(
+        ghostText: ghostText, selectedRange: textView.selectedRange(),
+        bodyUTF16Offset: bodyUTF16Offset, hasMarkedText: textView.hasMarkedText()
+      )
+    else { return false }
+    let prefix = unit.prefix(in: ghostText)
+    // The composer validates the live draft and performs one native edit.
+    // Clear the old overlay before it installs the remaining suggestion.
+    updateGhostText("", in: textView)
+    onGhostTextAccepted(prefix)
+    return true
+  }
+
   func textView(
     _ textView: NSTextView,
     doCommandBy commandSelector: Selector
@@ -437,19 +454,8 @@ extension MacMarkdownTextView.Coordinator {
     // completion, dismissing it, or falling through to smart indentation.
     guard !textView.hasMarkedText() else { return false }
     if commandSelector == #selector(NSResponder.insertTab(_:)),
-      MarkdownGhostTextCommandPolicy.shouldAccept(
-        ghostText: ghostText,
-        selectedRange: textView.selectedRange(),
-        bodyUTF16Offset: bodyUTF16Offset,
-        hasMarkedText: textView.hasMarkedText()
-      )
+      acceptGhostText(.all, in: textView)
     {
-      let acceptedText = ghostText
-      // The SwiftUI owner schedules one undoable NSTextView edit. Inserting
-      // here as well would duplicate completion text.
-      ghostText = ""
-      ghostTextOverlayView?.ghostText = ""
-      onGhostTextAccepted?(acceptedText)
       return true
     }
     if commandSelector == #selector(NSResponder.cancelOperation(_:)),
@@ -458,8 +464,7 @@ extension MacMarkdownTextView.Coordinator {
         hasMarkedText: textView.hasMarkedText()
       )
     {
-      ghostText = ""
-      ghostTextOverlayView?.ghostText = ""
+      updateGhostText("", in: textView)
       onGhostTextDismissed?()
       return true
     }

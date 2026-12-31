@@ -459,6 +459,11 @@ def expect_manifest_dump_preserves_swiftpm_sandbox() -> None:
     assert spec is not None and spec.loader is not None
     gate = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(gate)
+    for literal in (r'#/["/*]/#', r'/["]/', r'"nested \(foo("/*"))"'):
+        source = f'let expression = {literal}\nimport PublishingDomainContracts\n'
+        assert gate._source_import_sites(source) == [
+            {"module": "PublishingDomainContracts", "line": 2, "exported": False}
+        ], source
     with patch.object(gate.subprocess, "run") as run:
         run.return_value = subprocess.CompletedProcess([], 0, stdout="{}", stderr="")
         gate._run_dump_package(ROOT)

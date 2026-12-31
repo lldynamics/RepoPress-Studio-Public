@@ -3,10 +3,6 @@
 (() => {
   const $ = id => document.getElementById(id);
   const sessionPrefix = workbenchSourceOnly ? 'repopress.standalone.' : 'repopress.';
-  const recoveryPrefix = sessionPrefix + 'recovery.';
-  const recoveryKey = id => recoveryPrefix + id;
-  const scopedRecoveryKey = (id, site) => site ? recoveryKey(id) + '.' + site : recoveryKey(id);
-  const tokenKey = sessionPrefix + 'session';
   const activeKey = sessionPrefix + 'article';
   const activeSiteKey = sessionPrefix + 'article-site';
   const localVisibilityKey = sessionPrefix + 'localDraftSite';
@@ -17,10 +13,10 @@
   const Recovery = window.RepoPressRecovery;
   const Publish = window.RepoPressPublish;
   const Search = window.RepoPressSearch;
-  const sessionStore = Core.createSessionStore();
-  const { stored, remember, failedWrites, memory } = sessionStore;
-  const RepoPressWorkbenchStash = Core.createStash();
-  window.RepoPressWorkbenchStash = RepoPressWorkbenchStash;
+  const pairing = window.RepoPressPairingFence = window.RepoPressPairing.createFence(window);
+  const sessionStore = Core.createSessionStore(undefined, pairing);
+  const { stored, remember } = sessionStore;
+  const RepoPressWorkbenchStash = window.RepoPressWorkbenchStash = Core.createStash({ fence: pairing });
 
   function safePreview(html, image, link) {
     if (typeof window.RepoPressWriting?.safePreview === 'function') {
@@ -31,59 +27,19 @@
     return Core.fallbackSafePreview(html, image, link);
   }
   if (window.RepoPressWriting && typeof window.RepoPressWriting.safePreview !== 'function') {
-    window.RepoPressWriting.safePreview = safePreview;
+    window.RepoPressWriting.safePreview = (html, image, link) => Core.fallbackSafePreview(html, image, link);
   }
 
-  const deviceSession = 'remembered-device';
-  let token = stored(tokenKey);
-  let canRemember = false;
-  const plainHTTP = location.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
-  const deviceKeyName = sessionPrefix + 'rememberedBrowser';
-  const deviceNameKey = sessionPrefix + 'deviceName';
-  let deviceProfile = null;
-  function deviceKey() {
-    try { return localStorage.getItem(deviceKeyName); } catch { return null; }
-  }
-  function savedDeviceName() {
-    try { return localStorage.getItem(deviceNameKey) || ''; } catch { return ''; }
-  }
-  let rememberBannerDismissed = false;
-  try { rememberBannerDismissed = sessionStorage.getItem('repopress.rememberBannerDismissed') === '1'; } catch {}
+  const sessionContext = { host:window, prefix:sessionPrefix, store:sessionStore, pairing, stash:RepoPressWorkbenchStash };
+  const browserSession = window.RepoPressSession.connect(sessionContext);
+  const { deviceSession, deviceKey, plainHTTP, tabID } = browserSession;
+  let token = browserSession.savedToken;
+  const pairingGuide = window.RepoPressTools.pairingGuide({ $, ui, sessionPrefix });
   if (document.documentElement.dataset.workbenchHost === 'linux' && 'serviceWorker' in navigator) {
     window.addEventListener('load', () => {
       navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
     }, { once: true });
   }
-  const standalonePWA = Boolean(window.navigator?.standalone === true || matchMedia('(display-mode: standalone)').matches);
-  if ($('pair-standalone-hint')) {
-    $('pair-standalone-hint').hidden = !standalonePWA;
-  }
-  $('mobile-remember-now')?.addEventListener('click', () => {
-    $('remember-device')?.click();
-  });
-  $('mobile-remember-dismiss')?.addEventListener('click', () => {
-    rememberBannerDismissed = true;
-    try { sessionStorage.setItem('repopress.rememberBannerDismissed', '1'); } catch {}
-    if ($('mobile-remember-banner')) $('mobile-remember-banner').hidden = true;
-  });
-
-  function syncMobileRememberBanner() {
-    const banner = $('mobile-remember-banner');
-    if (!banner) return;
-    const isMobileViewport = matchMedia('(max-width:899px)').matches || matchMedia('(pointer:coarse)').matches;
-    const inPhoneEditor = matchMedia('(max-width:650px)').matches && $('workspace').classList.contains('editing') && areas.writing;
-    banner.hidden = !(token && canRemember && token !== deviceSession && isMobileViewport && !rememberBannerDismissed && !inPhoneEditor);
-  }
-  function updateDeviceProfile(profile) {
-    if (!/^[0-9A-F]{8}$/.test(profile?.id) || typeof profile.name !== 'string') return;
-    deviceProfile = profile;
-    if (savedDeviceName() === profile.name) return;
-    try {
-      if (profile.name) localStorage.setItem(deviceNameKey, profile.name);
-      else localStorage.removeItem(deviceNameKey);
-    } catch {}
-  }
-  let pendingPairCode = null;
   let articles = [];
   let writingHandoff = null;
   let article = null;
@@ -127,17 +83,32 @@
   let inspectorRequested = expanded.matches;
   let splitInspectorMode = 'auto';
   let measuredBody;
-  let lineStarts = [0];
-  const articleHistories = new Map();
-  let editHistory = null;
-  let beforeSelection = null;
+  let metrics = Core.writingMetrics('');
+  let editorRevision = 0;
 
+  const versionHistory = window.RepoPressVersions.connect({
+    $, ui, perform, api, notice, document, capturePairing: pairing.capture,
+    allowPartial: workbenchIsLinux && !workbenchSourceOnly, restorePreview: Recovery.restorePreview,
+    state: () => ({ article, token, site: currentSiteID, articleSite: articleSiteID,
+      localDraft: currentIsLocalDraft, composing, conflict, revision: editorRevision }),
+    confirm: message => window.confirm(message),
+    snapshot, changed, editorStillMatches, queueDraftRefresh, validateDoc, showArticle,
+    preserveEdits() {
+      reviewBeforeSave = true;
+      clearTimeout(autosaveTimer);
+      stash();
+    }
+  });
+  const canEditBody = () => token && article && areas.writing && !$('editor').hidden && !busy && !needsWritingSiteRefresh && !refreshingWritingSite;
   const writing = window.RepoPressWriting.connect({
-    api, articles: () => articles, reveal: revealEditorPanel, refreshStatus: renderControls,
+    api, articles: () => articles, reveal: revealEditorPanel, refreshStatus: renderControls, canEdit: canEditBody,
+    canFetchCompletions: () => !isSourceOnlyEditor() && cap('completions') && online && navigator.onLine,
+    slashCandidates: trigger => editorTools.slashCandidates(trigger),
+    applyCompletion: edit => applyBodyEdit(edit, 'completion'),
     getDocument: () => ({ id: article.id, version: article.version, body: $('body').value, localDraft: currentIsLocalDraft, attachments: article.attachments })
   });
   const areas = window.RepoPressAreas.connect({
-    onLeaveWriting: () => { resetComparison(); $('workspace').classList.remove('focused-writing', 'split-editing'); $('focus-writing').setAttribute('aria-pressed','false'); clearPreview(); writing.closeOutline(); },
+    onLeaveWriting: () => { resetComparison(); $('workspace').classList.remove('focused-writing', 'split-editing'); $('focus-writing').setAttribute('aria-pressed','false'); clearPreview(); writing.closeOutline(); writing.closeCompletionPopover(); },
     api, notice, onWriting: returning => (returning ? returnToWriting() : showList()),
     canNavigate: () => Boolean(token) && !busy && !saveBusy && !composing,
     recoveryScope: () => token ? areaRecoveryScope : null,
@@ -167,43 +138,15 @@
     onSessionStatus: renderControls
   });
 
-  function bodySelection() {
-    const field = $('body');
-    return [field.selectionStart, field.selectionEnd, field.selectionDirection];
-  }
-
-  function openHistory(id, text) {
-    let history = articleHistories.get(id);
-    if (!history || history.text !== text) history = { text, undo: [], redo: [], typedAt: 0 };
-    history.typedAt = 0;
-    articleHistories.delete(id);
-    articleHistories.set(id, history);
-    if (articleHistories.size > 6) articleHistories.delete(articleHistories.keys().next().value);
-    editHistory = history;
-    beforeSelection = null;
-  }
-
-  function recordBodyEdit(inputType, selection) {
-    Core.recordBodyEdit(editHistory, $('body').value, inputType, selection, bodySelection(), performance.now());
-  }
-
-  function replayEdit(redo) {
-    if (!article || !editHistory || composing || busy) return;
-    const field = $('body');
-    const source = redo ? editHistory.redo : editHistory.undo;
-    if (!source.length || field.value !== editHistory.text) return;
-    const step = source.pop();
-    const removed = redo ? step.removed : step.added;
-    const inserted = redo ? step.added : step.removed;
-    field.setRangeText(inserted, step.start, step.start + removed.length);
-    field.focus({ preventScroll: true });
-    field.setSelectionRange(...(redo ? step.after : step.before));
-    (redo ? editHistory.undo : editHistory.redo).push(step);
-    editHistory.typedAt = 0;
-    editHistory.text = field.value;
-    beforeSelection = null;
-    editorChanged();
-  }
+  const bodyEdits = window.RepoPressEvents.createHistory({
+    $, Core, writing, editorChanged,
+    opened: () => { editorRevision++; },
+    canReplay: () => article && !composing && !busy,
+    updateMetrics(previous, text, step) {
+      if (metrics.text === previous) metrics = Core.writingMetrics(text, metrics, step);
+    }
+  });
+  const { bodySelection, openHistory, recordBodyEdit, replayEdit } = bodyEdits;
 
   function switchInspectorTab(tab, focusTab = false) {
     const valid = inspectorTabAvailable(tab) ? tab : 'info';
@@ -442,7 +385,7 @@
   }
 
   function initSplitters() {
-    UI.initSplitters($);
+    window.RepoPressTools.initSplitters($);
   }
 
   function renderSEOCards(seo) {
@@ -456,12 +399,12 @@
       const width = $('editor').getBoundingClientRect().width;
       if (width > 0 && width < 840) splitInspectorMode = 'folded';
     }
-    const visible = Boolean(token && article && inspectorRequested && splitInspectorMode !== 'folded' &&
+    const visible = Boolean(token && article && !$('editor').hidden && inspectorRequested && splitInspectorMode !== 'folded' &&
       (!narrow.matches || $('workspace').classList.contains('editing')));
     $('workspace').classList.toggle('inspector-open', visible);
     $('inspector').hidden = !visible;
     $('article-info').setAttribute('aria-expanded', String(visible));
-    $('details-toggle').disabled = !article;
+    $('details-toggle').disabled = !article || $('editor').hidden;
     $('details-toggle').setAttribute('aria-expanded', String(visible));
     $('detail-title').textContent = article?.title || '—';
     $('detail-summary').textContent = article?.summary || '—';
@@ -470,6 +413,7 @@
     $('detail-date').textContent = Number.isFinite(date) ? new Date(date).toLocaleString(document.documentElement.lang) : '—';
   }
 
+  let editorTools;
   let headings = [], headingTimer, headingArticleID, currentHeading;
   function rebuildHeadings() {
     clearTimeout(headingTimer);
@@ -489,12 +433,12 @@
     headingArticleID = article?.id;
     headingTimer = available ? setTimeout(rebuildHeadings, 180) : null;
   }
-
   function renderCursor() {
     const field = $('body');
     const cursor = field.selectionDirection === 'backward' ? field.selectionStart : field.selectionEnd;
-    const pos = Core.findLineColumn(lineStarts, cursor);
+    const pos = Core.findLineColumn(metrics.lineStarts, cursor);
     $('cursor-position').textContent = article ? ui("行 ") + pos.line + ui("，列 ") + pos.column : '—';
+    editorTools?.updatePasteHint(canEditBody() && !composing && !conflict, online && navigator.onLine, isSourceOnlyEditor());
     if (headingTimer) return;
     const path = Core.headingPath(headings, cursor);
     if (path.at(-1) === currentHeading) return;
@@ -518,60 +462,20 @@
     ]);
   };
 
-  let diagnosedSource = null;
-  let diagnosticLines = new Set();
-  function colorSource(text) {
-    const mirror = $('source-colors'), nodes = document.createDocumentFragment();
-    const plain = text.length > 120000 || text.split('\n',3001).length > 3000;
-    mirror.parentElement.classList.toggle('plain',plain);
-    if (plain) { mirror.replaceChildren(); return; }
-    let fenced = false;
-    let lineNumber = 0;
-    for (const line of text.split('\n')) {
-      lineNumber++;
-      const hasIssue = diagnosedSource === text && diagnosticLines.has(lineNumber);
-      const fence = /^ {0,3}(```|~~~)/.test(line);
-      const heading = !fenced && line.match(/^ {0,3}(#{1,6})\s/);
-      const marker = !fenced && line.match(/^(\s*(?:[-*+]|\d+[.)]|>)\s+)/);
-      if (hasIssue) {
-        const span = document.createElement('span');
-        span.className = 'md-diagnostic';
-        span.textContent = line;
-        nodes.append(span);
-      } else if (heading || marker || fence || fenced) {
-        const span = document.createElement('span');
-        span.className = heading ? 'md-heading' : marker ? 'md-marker' : 'md-code';
-        if (heading) span.dataset.level = heading[1].length;
-        span.textContent = marker ? marker[0] : line;
-        nodes.append(span);
-        if (marker) nodes.append(line.slice(marker[0].length));
-      } else { nodes.append(line); }
-      nodes.append('\n');
-      if (fence) fenced = !fenced;
-    }
-    mirror.replaceChildren(nodes); mirror.scrollTop = $('body').scrollTop;
-  }
-  let colorSourceFrame = 0;
+  let diagnosedSource = null, diagnosticLines = new Set();
+  const sourceHighlight = window.RepoPressEditor.connectSourceHighlight($('body'), $('source-colors'));
   function scheduleColorSource(text) {
-    if (colorSourceFrame) cancelAnimationFrame(colorSourceFrame);
-    colorSourceFrame = requestAnimationFrame(() => {
-      colorSourceFrame = 0;
-      colorSource(text);
-    });
+    sourceHighlight.update(text, diagnosedSource === text ? diagnosticLines : null);
   }
-
-  $('body').addEventListener('scroll',() => {
-    $('source-colors').scrollTop = $('body').scrollTop;
-    $('source-colors').scrollLeft = $('body').scrollLeft;
-  }, { passive: true });
   function renderStatistics() {
     const text = article ? $('body').value : null;
     if (measuredBody !== text) {
       measuredBody = text;
       updateHeadings(text);
       scheduleColorSource(text || '');
-      lineStarts = Core.computeLineStarts(text || '');
-      const count = Core.countWritingUnits(text || '');
+      if (!$('editor-find-bar').hidden) invalidateEditorFindMatches();
+      if (metrics.text !== (text || '')) metrics = Core.writingMetrics(text || '');
+      const { count } = metrics;
       let goalSuffix = '';
       if (text !== null && article?.id) {
         let goal = Number(article.wordGoal || 0);
@@ -603,7 +507,7 @@
     if (narrow.matches) $('workspace').classList.remove('editing');
     if (!expanded.matches) inspectorRequested = false;
     renderInspector();
-    ($('drafts').querySelector('[aria-current="page"]') || $('search')).focus();
+    ($('drafts').querySelector('[aria-current="page"]') || $('drafts').querySelector('button[data-id]') || $('search')).focus();
   }
 
   let noticeTimer = null;
@@ -624,10 +528,6 @@
 
   function checkedState() {
     return typeof article?.siteDraft === 'boolean' ? $('site-draft').checked : undefined;
-  }
-
-  function parseAuthorsInput(raw) {
-    return Core.parseAuthorsInput(raw);
   }
 
   function showLocalDate(value) {
@@ -707,7 +607,7 @@
         $('edit-tags').value.split('\n').map(tag => tag.trim()).filter(Boolean)
     };
     if (authorsEl) {
-      out.authors = authorsEl.value === authorsInitial ? (article.authors || []) : parseAuthorsInput(authorsEl.value);
+      out.authors = authorsEl.value === authorsInitial ? (article.authors || []) : Core.parseAuthorsInput(authorsEl.value);
     }
     if (dateEl) {
       out.date = dateEl.value.trim();
@@ -722,60 +622,24 @@
     return out;
   }
 
-  // A second window inherits sessionStorage from its opener. Reuse a writer ID only on reload.
-  const isReload = performance.getEntriesByType('navigation')[0]?.type === 'reload';
-  let writerID = (isReload && stored('repopress.writer')) || Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
-  const tabID = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2,'0')).join('');
-  const ownCheckpointKey = (id, site) => [id, site, writerID].filter(Boolean).join(':');
-  remember('repopress.writer', writerID);
-  let lastCheckpointTime = 0;
   let sourceCheckpoint = null;
 
   function changed() {
     return Boolean(article && stashDiffersFromServer(snapshot(), article));
   }
 
-  let stashDebounceTimer = null;
-  function scheduleStash() {
-    clearTimeout(stashDebounceTimer);
-    stashDebounceTimer = null;
-    if (($('body')?.value?.length || 0) <= 32768) {
-      stash();
-      return;
+  const checkpoints = window.RepoPressSession.createCheckpoints(sessionContext, {
+    currentSite: () => currentSiteID, onStatus: renderControls,
+    capture() {
+      if (!article) return null;
+      const draft = snapshot();
+      return {
+        dirty: stashDiffersFromServer(draft, article),
+        copy: { ...draft, siteId:articleSiteID, sourceCheckpoint, reviewBeforeSave, recoveredForManualSave, mergedForManualSave }
+      };
     }
-    stashDebounceTimer = setTimeout(() => {
-      stashDebounceTimer = null;
-      stash();
-      renderControls();
-    }, 250);
-  }
-
-  function stash() {
-    clearTimeout(stashDebounceTimer);
-    stashDebounceTimer = null;
-    if (!article) return;
-    const key = ownCheckpointKey(article.id, articleSiteID);
-    const storageKey = scopedRecoveryKey(article.id, articleSiteID);
-    const previous = readStash(article.id, articleSiteID);
-    if (!changed()) {
-      if (previous?.checkpoint?.key === key) void RepoPressWorkbenchStash.remove(previous.checkpoint);
-      remember(storageKey, null);
-      return;
-    }
-    lastCheckpointTime = Math.max(Date.now(), lastCheckpointTime + 1, (previous?.checkpoint?.savedAt || 0) + 1);
-    const copy = {...snapshot(), siteId:articleSiteID, sourceCheckpoint, reviewBeforeSave, recoveredForManualSave, mergedForManualSave,
-      checkpoint:{key, savedAt:lastCheckpointTime}};
-    remember(storageKey, JSON.stringify(copy));
-    void RepoPressWorkbenchStash.put({...copy, draftId:key, savedAt:lastCheckpointTime});
-  }
-
-  function readStash(id, site = currentSiteID) {
-    try {
-      const copy = JSON.parse(stored(scopedRecoveryKey(id,site)) ?? stored(recoveryKey(id)));
-      return typeof copy?.body === 'string' && typeof copy.version === 'string' &&
-        (!copy.siteId || !site || copy.siteId === site) ? copy : null;
-    } catch { return null; }
-  }
+  });
+  const { readStash, ownCheckpointKey, flush:stash } = checkpoints;
 
   function clearPlan() {
     publish.clearPlan();
@@ -785,11 +649,17 @@
     writing.resetPreview();
   }
 
+  const formatBar = $('format-toolbar');
+  const renderFormatControls = window.RepoPressEditor.connectFormatControls(formatBar);
+  const outlineAction = formatBar.querySelector('button[data-action="outline"]');
+  const areaButtons = $('workspace').querySelectorAll('.rail button[data-area]');
   function renderControls() {
     const dirty = changed();
     const blocked = busy || saveBusy || !token || composing || needsWritingSiteRefresh || refreshingWritingSite;
-    for (const button of $('workspace').querySelectorAll('.rail button[data-area]')) {
-      button.disabled = busy || saveBusy || !token || composing;
+    window.workbenchStudio?.syncHome(blocked,article);
+    const areaDisabled = busy || saveBusy || !token || composing;
+    for (const button of areaButtons) {
+      if (button.disabled !== areaDisabled) button.disabled = areaDisabled;
     }
     refreshWritingSiteWhenIdle();
     if (draftRefreshPending && !blocked) scheduleDraftRefresh();
@@ -798,13 +668,14 @@
     const stages = {draft:ui("草稿"), ready:ui("待发布"), pendingChanges:ui("有更新待发布"),
       pushed:ui('已推送'), deployed:ui('部署已确认'),
       waitingForDeployment:ui("正在等待网站部署"), verifyingArticle:ui("正在核验文章版本"),
-      verifiedOnline:ui("已上线"), needsAttention:ui("已推送，尚未确认上线")};
+      verifiedOnline:ui("已上线"), needsAttention:ui("发布需要核对")};
     const stage = stages[article?.publicationStage];
     $('publication-stage').hidden = !stage || currentIsLocalDraft ||
       (article?.publicationStage === 'draft' && $('site-draft').checked);
     $('publication-stage').textContent = stage && dirty ? ui('已保存版本') + ' · ' + stage : (stage || '');
     $('article-kind').hidden = Boolean(stage && !currentIsLocalDraft && !$('site-draft').checked) || typeof article?.siteDraft !== 'boolean' && !currentIsLocalDraft;
     $('article-kind').textContent = currentIsLocalDraft ? ui("本地草稿") : $('site-draft').checked ? ui("网站草稿") : ui("正式文章");
+    const { profile:deviceProfile, canRemember } = browserSession;
     $('device-profile').hidden = !token || !deviceProfile;
     $('device-profile').textContent = deviceProfile?.id || '';
     $('device-profile').title = ui("设备资料");
@@ -813,8 +684,11 @@
     $('resume-writing').disabled = blocked || dirty || Boolean(conflict) || publish.hasPlan();
     $('remember-device').hidden = !token || !canRemember || token === deviceSession;
     $('remember-device').disabled = blocked;
-    syncMobileRememberBanner();
-    $('pin-article').disabled = !article || !areas.writing || !pinKey;
+    pairingGuide.render({
+      connected: Boolean(token) && online && !initialWorkspacePending, canRemember,
+      remembered: token === deviceSession, blocked, writing: areas.writing
+    });
+    $('pin-article').disabled = $('editor').hidden || !areas.writing || !pinKey;
     $('reopen-tab').disabled = blocked;
     const activeTab = $('pinned-tabs').querySelector('[aria-current]')?.parentElement;
     if (activeTab) activeTab.dataset.dirty = String(dirty);
@@ -836,19 +710,11 @@
     $('workspace').hidden = !token;
     $('workbench-toolbar').hidden = !token;
     renderStatistics();
-    for (const button of $('format-toolbar').querySelectorAll('button[data-format], button[data-fmt]')) {
-      const kind = button.dataset.format || button.dataset.fmt;
-      button.disabled = blocked || !article;
-      if (kind === 'undo' || kind === 'redo') {
-        button.disabled ||= !editHistory?.[kind].length;
-      }
-    }
-    for (const select of $('format-toolbar').querySelectorAll('select')) select.disabled = blocked || !article;
-    const outlineAction = $('format-toolbar').querySelector('button[data-action="outline"]');
+    renderFormatControls(blocked || !article, bodyEdits.current);
     if (outlineAction) outlineAction.disabled = blocked || !article || Boolean(conflict);
     const findAction = $('open-find');
     if (findAction) findAction.disabled = blocked || !article;
-    $('show-outline').disabled = $('preview').disabled = blocked || !article || Boolean(conflict);
+    $('show-outline').disabled = $('preview').disabled = blocked || $('editor').hidden || Boolean(conflict);
     $('preview').hidden = !cap('preview');
     $('show-outline').hidden = !cap('outline');
     if (outlineAction) outlineAction.hidden = !cap('outline');
@@ -877,19 +743,18 @@
     }
     $('empty-new').disabled = $('new').disabled = $('refresh').disabled = blocked;
     $('confirm-publish').disabled = blocked || !publish.hasPlan() || dirty || (!$('warning-panel').hidden && !$('acknowledge').checked);
-    $('save').disabled = blocked || saveBusy || !article || (!dirty && !article.filePending) || Boolean(conflict);
+    $('save').disabled = blocked || $('editor').hidden || (!dirty && !article.filePending) || Boolean(conflict);
     $('upload').disabled = blocked || !article || Boolean(conflict);
     $('upload').hidden = !cap('mediaUpload');
+    if (article && !$('body').value) flow.updateEditorHint(!isSourceOnlyEditor() && online && navigator.onLine);
     $('prepare').hidden = !cap('singlePublish');
     $('site-preview').hidden = Boolean(capabilities && capabilities.sitePreview !== true);
     for (const id of ['site-preview', 'prepare']) {
-      $(id).disabled = blocked || !article || dirty || Boolean(conflict);
+      $(id).disabled = blocked || $('editor').hidden || dirty || Boolean(conflict);
     }
-    for (const id of ['version-list','restore-version', 'load-versions', 'create-version', 'replace-batch']) $(id).disabled = blocked || !article || dirty;
-    $('load-versions').disabled = $('version-list').disabled = blocked || !article;
-    $('restore-version').disabled ||= !Boolean($('version-diff').dataset.snapshot) ||
-      $('version-diff').dataset.snapshot !== $('version-list').value;
-    $('replace-all').disabled = blocked || !article;
+    versionHistory.update(blocked, dirty);
+    $('replace-batch').disabled = blocked || !article || dirty;
+    $('editor-replace-one').disabled = $('editor-replace-all').disabled = blocked || !article;
     $('transfer-draft').hidden = !currentIsLocalDraft;
     $('transfer-draft').disabled = blocked || !article || dirty || Boolean(conflict);
     $('prepare').disabled ||= currentIsLocalDraft || article?.siteDraft === true;
@@ -898,8 +763,6 @@
     $('merge').disabled = $('use-remote').disabled = blocked || !conflict;
     $('preview-merge').hidden = !conflictBase;
     $('preview-merge').disabled = blocked || !conflict || !conflictBase;
-    $('empty-editor').hidden = Boolean(article);
-    $('editor').hidden = !article;
     $('conflict').hidden = !conflict;
     const recoverySite = currentSiteID || (!token && stored(activeSiteKey)) || '';
     const recoveryID = stored(scopedActiveKey(recoverySite)) || stored(activeKey);
@@ -907,7 +770,7 @@
     $('recovery-panel').hidden = !recovery;
     $('recovery-body').value = recovery?.body || '';
     $('recovery-title').textContent = recovery?.title || ui("恢复副本");
-    $('history-copies').disabled = $('find-copies').disabled = $('article-history').disabled = !article || !areas.writing || blocked;
+    $('history-copies').disabled = $('find-copies').disabled = $('article-history').disabled = $('editor').hidden || !areas.writing || blocked;
     $('review-copy').hidden = !article || !reviewBeforeSave || !dirty;
     $('review-copy').disabled = blocked;
     $('project-save-state').hidden = !article?.filePending;
@@ -916,8 +779,8 @@
       const { status, dot: dotState } = Publish.savePresentation({
         article, local: currentIsLocalDraft, linux: workbenchIsLinux, dirty, composing,
         offline: !online || !navigator.onLine, conflict, saving: savingArticle,
-        pendingCheckpoint: stashDebounceTimer !== null,
-        checkpointFailed: failedWrites.has(scopedRecoveryKey(article.id, articleSiteID)),
+        pendingCheckpoint: checkpoints.pending,
+        checkpointFailed: checkpoints.failed(article.id, articleSiteID),
         review: reviewBeforeSave, merged: mergedForManualSave, recovered: recoveredForManualSave
       }, ui);
       if ($('save-state').textContent !== status) $('save-state').textContent = status;
@@ -1031,6 +894,7 @@
   $('reopen-tab').onclick = reopenTab;
 
   function selectTab(id) {
+    if (window.workbenchStudio.resume(id)) return;
     if (id === article?.id) {
       $('body').focus({ preventScroll: true });
       return;
@@ -1166,7 +1030,7 @@
       grid.append(cell);
     }
     const today = new Date();
-    const index = month === localMonth(today) ? today.getDate() - 1 : 0;
+    const index = month === Core.localMonth(today) ? today.getDate() - 1 : 0;
     grid.querySelectorAll('button')[index]?.click();
   }
   let writingStatsDays = 180;
@@ -1282,9 +1146,8 @@
       host.replaceChildren(Object.assign(document.createElement('p'), { className: 'muted', textContent: err.message }));
     }
   }
-  function localMonth(date) { return Core.localMonth(date); }
   $('show-calendar').onclick = () => perform(async () => {
-    $('calendar-month').value ||= localMonth(new Date());
+    $('calendar-month').value ||= Core.localMonth(new Date());
     await loadCalendar();
     void loadWritingStats();
     $('calendar-dialog').showModal();
@@ -1358,9 +1221,8 @@
     field.scrollIntoView({block:'nearest'});
   }
 
-  function literalPattern(text) {
-    return Core.literalPattern(text);
-  }
+  const {literalPattern} = Core;
+  const copySearch = query => window.RepoPressFlow.articleSearch(query, workbenchSourceOnly).matchCopy;
 
   function searchArticles() {
     const query = $('search').value.trim();
@@ -1387,14 +1249,6 @@
   }
   const displayedHits = new WeakMap();
   let localSearchTimer;
-  function hitForCopy(original, copy, pattern) {
-    return Core.hitForCopy(original, copy, pattern);
-  }
-
-  function groupKeyForArticle(item, groupBy) {
-    return Core.groupKeyForArticle(item, groupBy, ui);
-  }
-
   function syncWritingFilterPills() {
     const bar = $('writing-filter-pills');
     if (!bar) return;
@@ -1414,7 +1268,7 @@
   }
 
   function localVisibilityScope() {
-    return currentSiteID && JSON.stringify([currentSiteID, areaRecoveryScope, deviceProfile?.id]);
+    return currentSiteID && JSON.stringify([currentSiteID, areaRecoveryScope, browserSession.profile?.id]);
   }
 
   function setLocalVisibility(visible) {
@@ -1454,7 +1308,7 @@
   };
 
   function showWritingHandoff(position) {
-    const row = Core.writingHandoffRow(position, articles, deviceProfile?.id);
+    const row = Core.writingHandoffRow(position, articles, browserSession.profile?.id);
     writingHandoff = row ? { ...position, siteID: currentSiteID } : null;
     const resume = $('resume-writing');
     resume.hidden = !row;
@@ -1483,12 +1337,16 @@
   function renderList() {
     const visibleRow = window.RepoPressFlow.visibleRow($('drafts'));
     const repeated = window.RepoPressFlow.repeatedTitles(articles);
+    const rows = UI.writingRows($('drafts'), currentSiteID, (button, data) => {
+      if (data.hit) displayedHits.set(button, data.hit);
+      window.RepoPressFlow.renderCard(button, data, fieldLabels, ui);
+    });
     // Share only this render's tab reads, including missing copies.
     const tabCopies = new Map();
     const pinned = renderPins(tabCopies);
     syncWritingFilterPills();
     const filter = $('search').value.trim();
-    const pattern = filter && literalPattern(filter);
+    const matchCopy = filter && copySearch(filter);
     const scope = $('article-filter').value;
     const sortBy = $('draft-sort')?.value || 'updatedDesc';
     const groupBy = $('listGroupBy')?.value || 'none';
@@ -1507,20 +1365,12 @@
         if (['ready','published','pushed'].includes(item.articleState)) totals[item.articleState]++;
       }
       if (!Core.matchesWritingFilter(scope, item, local, pinned.has(item.id))) continue;
-      const hit = filter && !searchPending && !searchError && hitForCopy(searchHits.get(item.id), local, pattern);
+      const hit = filter && !searchPending && !searchError && matchCopy(searchHits.get(item.id), local);
       if (filter && !hit) continue;
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.dataset.id = item.id;
-      if (hit) displayedHits.set(button, hit);
-      window.RepoPressFlow.renderCard(button, item, local, siteDraft, hit, summary, formatShortDraftDate, fieldLabels, ui);
-      if (repeated.has((item.title || '').trim().normalize())) {
-        const path = item.relativePath || item.path || item.route || item.folder || ui('无目录');
-        button.append(window.RepoPressFlow.node('small', path + ' · ' + item.id.slice(-6), 'draft-origin'));
-      }
-      if (item.id === article?.id) button.setAttribute('aria-current', 'page');
-      const li = document.createElement('li');
-      li.append(button);
+      const origin = repeated.has((item.title || '').trim().normalize())
+        ? (item.relativePath || item.path || item.route || item.folder || ui('无目录')) + ' · ' + item.id.slice(-6) : '';
+      const date = formatShortDraftDate(item.updatedAt || item.date);
+      const li = rows.card({item, local, siteDraft, hit, summary, origin, date}, item.id === article?.id);
       entries.push({ item, li, local });
     }
     tabCopies.clear();
@@ -1534,19 +1384,15 @@
     } else {
       const groups = new Map();
       for (const entry of entries) {
-        const key = groupKeyForArticle(entry.item, groupBy);
+        const key = Core.groupKeyForArticle(entry.item, groupBy, ui);
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(entry.li);
       }
       for (const [label, groupItems] of groups) {
-        const header = document.createElement('li');
-        header.className = 'list-group-header';
-        header.setAttribute('role', 'presentation');
-        header.textContent = label;
-        domRows.push(header, ...groupItems);
+        domRows.push(rows.header(label), ...groupItems);
       }
     }
-    $('drafts').replaceChildren(...domRows);
+    rows.apply(domRows);
     if (visibleRow) window.RepoPressFlow.followRow($('drafts'));
     $('article-count').textContent = entries.length === articles.length
       ? articles.length + ui(" 篇") : entries.length + ' / ' + articles.length + ui(" 篇");
@@ -1650,15 +1496,10 @@
     } else {
       populateReplaceTargets();
     }
-    $('version-panel').open = false;
-    delete $('version-diff').dataset.snapshot;
-    $('version-list').replaceChildren();
-    $('version-list').hidden = true;
-    $('version-diff').textContent = '';
+    versionHistory.reset();
     $('edit-title').value = copy?.title ?? value.title;
     $('edit-slug').value = copy?.slug ?? value.slug ?? '';
     $('edit-categories').value = (copy?.categories ?? value.categories ?? []).join('\n');
-    $('restore-version').hidden = true;
     $('edit-summary').value = copy?.summary ?? value.summary ?? '';
     $('edit-tags').value = (copy?.tags ?? value.tags ?? []).join('\n');
     showLocalDate(copy?.date ?? initialDate);
@@ -1681,6 +1522,7 @@
 
     const row = articles.find(item => item.id === value.id);
     if (row) {
+      if (row.version) row.version = value.version;
       row.title = value.title;
       if (value.route) row.route = value.route;
       if (typeof value.summary === 'string') row.summary = value.summary;
@@ -1744,7 +1586,7 @@
       renderCursor();
     }
     window.dispatchEvent(new CustomEvent('workbench:draft-opened', {
-      detail: { id: article.id, title: article.title, localDraft: currentIsLocalDraft, article }
+      detail: { id: article.id, title: article.title, localDraft: currentIsLocalDraft, article, restored: !!copy }
     }));
     if (activeInspectorTab === 'preflight' && !$('inspector').hidden) {
       void refreshPreflightAndStatus();
@@ -1752,8 +1594,9 @@
   }
 
   const transport = Transport.createTransport({
+    capturePairing: pairing.capture,
     standalone: workbenchIsLinux,
-    getToken: () => token,
+    getToken: () => pairing.active() ? token : null,
     getSiteID: () => currentSiteID,
     getTabID: () => tabID,
     getDeviceKey: deviceKey,
@@ -1761,7 +1604,7 @@
     deviceSession,
     isOnline: () => online,
     setOnline: value => { online = value; },
-    onExpired: () => expired(),
+    onExpired: () => lifecycle.expire(),
     onOffline: () => markOffline(),
     onSiteRefresh: () => queueWritingSiteRefresh(),
     onSSEConnected: reconnected => {
@@ -1774,9 +1617,14 @@
     ui
   });
 
-  function stopSSE() { transport.stopSSE(); }
   function startSSE() { transport.startSSE(); }
-  function api(path, payload = {}, signal = undefined) { return transport.api(path, payload, signal); }
+  async function api(path, payload = {}, signal = undefined) {
+    const current = pairing.capture(path === 'pair');
+    if (!current()) throw new Error(ui("浏览器会话已更改。"));
+    const result = await transport.api(path, payload, signal);
+    if (!current()) throw new Error(ui("浏览器会话已更改。"));
+    return result;
+  }
 
   let publicationRefreshTimer;
   function schedulePublicationRefresh() {
@@ -1790,8 +1638,7 @@
         if (!current || current !== article || currentIsLocalDraft || session !== token || site !== currentSiteID) return;
         const doc = await api('open',{id:current.id});
         if (session === token && site === currentSiteID && article === current && doc.version === current.version) {
-          article.publicationStage = doc.publicationStage;
-          article.articleState = doc.articleState;
+          Publish.updateProgress(article, doc);
           renderControls();
         }
       } catch { /* The next workspace refresh reloads the article and its status. */ }
@@ -1854,12 +1701,11 @@
     }
   }
 
-  function expired() {
+  function resetWorkspace() {
     draftRefreshPending = false;
     clearTimeout(draftRefreshTimer);
     draftRefreshTimer = null;
     setLocalVisibility(false);
-    resetComparison();
     tabPositions.clear();
     openTabs = [];
     closedTabs = [];
@@ -1871,23 +1717,12 @@
     $('taskCenterBtn')?.setAttribute('aria-expanded', 'false');
     taskFeed.length = 0;
     renderTaskCenter();
-    stopSSE();
-    clearTimeout(autosaveTimer);
-    stash();
     searchPending = false; searchError = '';
-    closeBodyMatches();
-    closeEditorFindBar(false);
-    areas.reset();
     hasAreaList = false;
     capabilities = null;
     editorCapabilities = null;
     initialWorkspacePending = false;
     publish.trackArticle(null);
-    window.dispatchEvent(new Event('workbench-disconnect'));
-    $('recycled-list').replaceChildren();
-    token = null;
-    deviceProfile = null;
-    $('device-dialog').close();
     online = false;
     currentIsLocalDraft = false;
     currentSiteID = '';
@@ -1895,39 +1730,12 @@
     articleSiteID = '';
     writingListRequest++;
     needsWritingSiteRefresh = false;
-    remember(tokenKey, null);
-    try { localStorage.removeItem(deviceKeyName); } catch {}
-    clearPreview();
-    clearPlan();
-    writing.closeOutline();
-    $('calendar-dialog').close();
-    $('calendar-grid').replaceChildren();
-    $('calendar-day').replaceChildren();
-    $('pinned-tabs').replaceChildren();
-    article = conflict = conflictBase = null;
+    clearWritingEditor();
     renderPublishReceipt(null);
     articles = [];
     showWritingHandoff(null);
     searchEpoch++; clearTimeout(searchTimer); searchHits.clear();
-    for (const id of ['edit-title', 'edit-summary', 'edit-tags','edit-slug','edit-categories', 'find-text', 'replace-text', 'metaDate', 'metaAuthors']) {
-      if ($(id)) $(id).value = '';
-    }
-    if ($('metaCover')) $('metaCover').replaceChildren(new Option(ui("无封面"), ''));
-    if ($('seoCards')) $('seoCards').replaceChildren();
-    if ($('galleryList')) $('galleryList').replaceChildren();
-    for (const id of ['replace-targets', 'version-list', 'version-diff']) $(id).replaceChildren();
-    $('body').value = '';
-    $('article-title').textContent = $('remote-body').textContent = '';
-    $('workspace').classList.remove('editing');
     inspectorRequested = expanded.matches;
-    articleHistories.clear();
-    editHistory = beforeSelection = null;
-    $('search').placeholder = ui('当前站点全文搜索');
-    $('site-name').textContent = ui("当前站点");
-    $('article-filter').value = 'all';
-    $('search').value = '';
-    renderList();
-    renderControls();
   }
 
   function queueWritingSiteRefresh() {
@@ -1966,19 +1774,16 @@
   async function list() {
     const request = ++writingListRequest;
     const includeLocal = Boolean($('includeLocalToggle')?.checked);
-    const payload = includeLocal ? { includeLocal: true } : {};
-    const review = selectedReviewFilter();
-    if (review) payload.reviewFilter = review;
-    const result = await api('list', payload);
+    let preferenceEpoch = environment.preferences.epoch;
+    const result = await api('list', { includeLocal, writingSync:true, reviewFilter:selectedReviewFilter() });
     if (request !== writingListRequest) return;
     if (!Array.isArray(result?.drafts)) throw new Error(ui("无法读取文章列表，请刷新重试。"));
     if (!$('new-dialog').open) {
       $('new-template').replaceChildren(new Option(ui("空白文章"),''), ...(result.templates || []).map(t=>new Option(t.title,t.id)));
     }
-    canRemember = result.canRemember === true;
+    browserSession.acceptList(result);
     editorCapabilities = result.editorCapabilities || null;
     capabilities = result.capabilities && typeof result.capabilities === 'object' ? result.capabilities : null;
-    updateDeviceProfile(result.device);
     hasAreaList = Array.isArray(result.areas);
     const nextSiteID = result.siteID || '';
     const nextRecoveryScope = typeof result.recoveryScope === 'string' && /^[a-f0-9]{64}$/.test(result.recoveryScope)
@@ -1987,6 +1792,7 @@
         (areaRecoveryScope && areaRecoveryScope !== nextRecoveryScope)) {
       areas.reset();
       changeWritingSite(nextSiteID);
+      preferenceEpoch = environment.preferences.epoch;
     } else currentSiteID = nextSiteID;
     areaRecoveryScope = nextRecoveryScope;
     publish.trackArticle(article?.id);
@@ -2009,6 +1815,8 @@
       box.querySelector('datalist').replaceChildren(...options.map(term => new Option(term,term)));
     }
     articles = result.drafts.filter(item => typeof item?.id === 'string' && typeof item.title === 'string');
+    window.workbenchStudio?.syncOffline('list');
+    environment.preferences.fromList(result.writingPreferences, preferenceEpoch);
     if (comparedID) {
       const row = articles.find(item => item.id === comparedID);
       if (!row) resetComparison();
@@ -2045,12 +1853,13 @@
   }
 
   function changeWritingSite(site) {
+    environment.preferences.clear();
     setLocalVisibility(false);
     clearTimeout(autosaveTimer);
     if (changed()) {
       reviewBeforeSave = true;
       stash();
-      if (failedWrites.has(scopedRecoveryKey(article.id,articleSiteID))) {
+      if (checkpoints.failed(article.id, articleSiteID)) {
         notice(ui("修改仅在内存中，请先复制正文再离开"));
       }
     }
@@ -2065,9 +1874,10 @@
   }
 
   function clearWritingEditor() {
+    versionHistory.reset();
     resetComparison();
     clearTimeout(autosaveTimer);
-    clearTimeout(stashDebounceTimer);
+    checkpoints.cancel();
     articleSiteID = '';
     article = conflict = conflictBase = sourceCheckpoint = null;
     currentIsLocalDraft = reviewBeforeSave = recoveredForManualSave = false;
@@ -2077,8 +1887,7 @@
     closeBodyMatches();
     closeEditorFindBar(false);
     recovery.close();
-    articleHistories.clear();
-    editHistory = beforeSelection = null;
+    bodyEdits.clear();
     $('body').value = '';
     $('article-title').textContent = $('remote-body').textContent = '';
     $('workspace').classList.remove('editing', 'focused-writing');
@@ -2107,10 +1916,7 @@
     ownCheckpointKey,
     getOpenArticleID: () => article?.id || null,
     notice,
-    rotateWriterID() {
-      writerID = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
-      remember('repopress.writer', writerID);
-    }
+    rotateWriterID: checkpoints.rotateWriterID
   });
 
   function markOffline() {
@@ -2123,6 +1929,7 @@
   }
 
   async function openArticle(id, forceReview = false) {
+    if (!forceReview && window.workbenchStudio.resume(id)) return true;
     if (article && id !== article.id) await saveBeforeArticleChange();
     const navigation = listNavigationEpoch, session = token, site = currentSiteID;
     const rowHint = articles.find(item => item.id === id);
@@ -2133,14 +1940,16 @@
     if (!stillViewing()) return false;
     stash();
     const resolved = await recovery.resolveCopyForOpen({ id, site, serverDoc: result, forceReview, stillViewing });
-    if (resolved.cancelled) return false;
+    if (resolved.cancelled || !stillViewing() || !pairing.active()) return false;
     showArticle(result, resolved.copy);
     return true;
   }
 
   async function refresh() {
     const keepListVisible = narrow.matches && article && !$('workspace').classList.contains('editing');
+    const keepHome = article && !$('empty-editor').hidden;
     await list();
+    if (keepHome && article) return;
     const id = article?.id || stored(scopedActiveKey(currentSiteID)) || stored(activeKey);
     if (id && articles.some(item => item.id === id)) {
       await openArticle(id);
@@ -2157,10 +1966,15 @@
   }
 
   const environment = {
-    $, ui, api, notice, modal:createWritingModal, cap, perform, readStash,
+    $, ui, api, notice, modal:createWritingModal, cap, perform, readStash, stash,
+    recoveryScope: () => areaRecoveryScope,
+    rememberedDevice: () => token === deviceSession && browserSession.canRemember && !!deviceKey() && !!browserSession.profile?.id && !!areaRecoveryScope,
+    cleanArticle: () => articleSiteID === currentSiteID && !currentIsLocalDraft && !needsWritingSiteRefresh &&
+      !composing && !sourceCheckpoint && !reviewBeforeSave && !recoveredForManualSave && !mergedForManualSave,
+    refreshControls:renderControls, sourceOnly:workbenchSourceOnly,
     filter:applyWritingFilter, search:searchArticles, format:applyFormat, activeTab:openInspectorTab,
     setCompactHeading, setLocalVisibility, list, renderList, snapshot, editorStillMatches,
-    session: () => token, scope: localVisibilityScope, nas:workbenchIsNAS, full:workbenchIsLinux && !workbenchSourceOnly,
+    session: () => pairing.active() ? token : null, scope: localVisibilityScope, nas:workbenchIsNAS, full:workbenchIsLinux && !workbenchSourceOnly,
     state: () => ({ rows:articles, current:article, site:currentSiteID, dirty:changed(), conflict, online,
       busy:busy || saveBusy || composing, writing:areas.writing, private:article?.isPrivate }),
     select: (name, options) => areas.select(name, options),
@@ -2177,31 +1991,38 @@
       }
     }
   };
+  environment.preferences = window.RepoPressTools.writingPreferences(environment);
   const flow = window.RepoPressFlow.connect(environment);
   const flushOfflineCaptureQueue = () => flow.capture.flush();
 
-  async function readPendingSharedCapture() {
-    if (typeof caches === 'undefined') return null;
+  async function readPendingSharedCapture(current) {
+    if (!current() || typeof caches === 'undefined') return null;
     try {
       const cache = await caches.open('repopress-pending-share-v1');
+      if (!current()) return null;
       const hit = await cache.match('/_pending_share');
-      if (!hit) return null;
+      if (!current() || !hit) return null;
       const payload = await hit.json();
+      if (!current()) return null;
       await cache.delete('/_pending_share');
-      return payload && typeof payload === 'object' ? payload : null;
+      return current() && payload && typeof payload === 'object' ? payload : null;
     } catch { return null; }
   }
 
   async function openCapture() {
     if (!workbenchIsNAS || location.pathname !== '/capture' || $('nas-capture')) return;
+    const current = window.RepoPressPairingFence?.capture() ?? (() => true);
+    if (!current()) return;
     const params = new URLSearchParams(location.search || location.hash.slice(1));
-    const shared = params.get('shared') === '1' ? await readPendingSharedCapture() : null;
+    const shared = params.get('shared') === '1' ? await readPendingSharedCapture(current) : null;
+    if (!current() || $('nas-capture')) return;
     const initTitle = (shared?.title || params.get('title') || '').slice(0, 200);
     const initURL = (shared?.url || params.get('url') || '').trim();
     const initText = shared?.text || params.get('text') || '';
     const sharedFiles = Array.isArray(shared?.files) ? shared.files : [];
 
     const dialog = document.createElement('dialog');
+    const live = () => current() && dialog.open;
     dialog.id = 'nas-capture';
     dialog.className = 'library-dialog nas-capture-dialog';
     const heading = document.createElement('h2');
@@ -2249,6 +2070,7 @@
     folderLabel.append(folderSelect);
     if (token && navigator.onLine) {
       void api('library/collections').then(col => {
+        if (!live()) return;
         for (const f of (col?.folders || [])) {
           folderSelect.append(new Option(f.displayPath || f.name, f.id));
         }
@@ -2299,12 +2121,14 @@
       voiceBtn.type = 'button';
       voiceBtn.textContent = ui('语音速记');
       voiceBtn.onclick = async () => {
+        if (!live()) return;
         if (activeRecorder && activeRecorder.state === 'recording') {
           activeRecorder.stop();
           return;
         }
         try {
           activeStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          if (!live()) { stopVoiceStream(); return; }
           const chunks = [];
           const preferred = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg'].find(t => MediaRecorder.isTypeSupported?.(t));
           const recorder = preferred ? new MediaRecorder(activeStream, { mimeType: preferred }) : new MediaRecorder(activeStream);
@@ -2312,34 +2136,40 @@
           const startedAt = Date.now();
           voiceBtn.textContent = ui('停止录音') + ' 00:00';
           voiceTimer = setInterval(() => {
+            if (!live()) { stopVoiceStream(); return; }
             const sec = Math.floor((Date.now() - startedAt) / 1000);
             voiceBtn.textContent = ui('停止录音') + ' ' + String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0');
           }, 500);
-          recorder.ondataavailable = e => { if (e.data?.size) chunks.push(e.data); };
+          recorder.ondataavailable = e => { if (live() && e.data?.size) chunks.push(e.data); };
           recorder.onstop = async () => {
+            if (!live() || activeRecorder !== recorder) return;
             const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
             stopVoiceStream();
             voiceBtn.textContent = ui('正在转写…');
             voiceBtn.disabled = true;
             try {
               const data = window.RepoPressAreas?.fileToBase64 ? await window.RepoPressAreas.fileToBase64(blob) : await asBase64(blob);
+              if (!live()) return;
               const res = await api('library/voice-note', { data, confirmed: true, createNote: false });
+              if (!live()) return;
               const transcript = res.plainText || res.markdown || '';
               if (transcript) {
                 body.value = body.value.trim() ? (body.value.trimEnd() + '\n\n' + transcript) : transcript;
                 status.textContent = ui('语音转写已插入正文。');
               }
             } catch (err) {
-              status.textContent = err.message || ui('语音转写失败。');
+              if (live()) status.textContent = err.message || ui('语音转写失败。');
             } finally {
-              voiceBtn.disabled = false;
-              voiceBtn.textContent = ui('语音速记');
+              if (live()) {
+                voiceBtn.disabled = false;
+                voiceBtn.textContent = ui('语音速记');
+              }
             }
           };
           recorder.start();
         } catch (err) {
           stopVoiceStream();
-          status.textContent = err.message || ui('无法访问麦克风。');
+          if (live()) status.textContent = err.message || ui('无法访问麦克风。');
         }
       };
     }
@@ -2354,39 +2184,48 @@
     save.type = 'button';
     save.className = 'primary';
     save.textContent = ui('保存笔记');
+    let pendingRequest;
     save.onclick = async () => {
+      if (!live() || save.disabled) return;
       const mode = modeSelect?.value || 'note';
       if (!(body.value.trim() || title.value.trim() || sharedFiles.length || (mode === 'clip' && initURL))) return;
       const tags = tagsInput.value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
       const folderID = folderSelect.value || null;
-      save.disabled = cancel.disabled = true;
+      const session = token, scope = localVisibilityScope();
+      const valid = () => live() && token === session && localVisibilityScope() === scope;
+      const request = flow.capture.prepare({
+        mode, title: title.value, body: body.value, url: initURL, folderID, tags
+      }, pendingRequest);
+      pendingRequest = request;
+      const controls = [save, cancel, closeX, title, body, tagsInput, folderSelect, modeSelect, voiceBtn].filter(Boolean);
+      const enabled = controls.filter(control => !control.disabled);
+      for (const control of enabled) control.disabled = true;
+      let targetID = null;
       try {
         if (!navigator.onLine || !online) throw Object.assign(new Error('offline'), { offline: true });
-        let targetID = null;
-        if (sharedFiles.length) {
-          for (const sf of sharedFiles) {
-            const preview = await api('library/import-preview', { name: sf.name, data: sf.dataBase64, folderID });
-            if (preview?.ticket) {
-              const confirmed = await api('library/import-confirm', { ticket: preview.ticket, folderID, tags, confirmed: true });
-              targetID = confirmed?.id || targetID;
-            }
+        for (const sf of sharedFiles) {
+          const preview = await api('library/import-preview', { name: sf.name, data: sf.dataBase64, folderID });
+          if (!valid()) return;
+          if (preview?.ticket) {
+            const confirmed = await api('library/import-confirm', { ticket: preview.ticket, folderID, tags, confirmed: true });
+            if (!valid()) return;
+            targetID = confirmed?.id || targetID;
           }
         }
         if (mode === 'clip' && initURL) {
           status.textContent = ui('正在抓取网页正文…');
           const preview = await api('library/import-preview', { kind: 'webpage', url: initURL, folderID });
+          if (!valid()) return;
           const confirmed = await api('library/import-confirm', { ticket: preview.ticket, folderID, tags, confirmed: true });
           targetID = confirmed?.id || targetID;
-        } else if (body.value.trim() || title.value.trim() || !sharedFiles.length) {
-          const created = await api('library/create', { title: title.value, body: body.value, folderID, tags });
+        } else if (request.body.trim() || request.title.trim() || !sharedFiles.length) {
+          const created = await flow.capture.create(request);
           targetID = created?.id || targetID;
         }
-        dialog.close();
-        if (targetID) await areas.select('library', { documentID: targetID });
-        notice(ui('笔记已保存到 Mac。'));
       } catch (error) {
+        if (!valid()) return;
         if (error?.offline || !navigator.onLine || !error?.status) {
-          if (sharedFiles.length || !flow.capture.enqueue({ mode, title:title.value, body:body.value, url:initURL, folderID, tags })) {
+          if (sharedFiles.length || !flow.capture.enqueue(request)) {
             status.textContent = ui('无法离线保存附件或队列已满，请保留内容并联网重试。');
             return;
           }
@@ -2395,8 +2234,20 @@
         } else {
           status.textContent = error.message;
         }
+        return;
       } finally {
-        save.disabled = cancel.disabled = false;
+        if (live()) {
+          for (const control of enabled) control.disabled = false;
+          if (!valid()) status.textContent = ui('工作区已切换。');
+        }
+      }
+      if (!valid()) return;
+      dialog.close();
+      notice(ui('笔记已保存到 Mac。'));
+      // A failed navigation after an acknowledged creation is not a failed save.
+      if (targetID) {
+        try { await areas.select('library', { documentID: targetID }); }
+        catch (error) { if (current() && token === session) notice(error.message, true); }
       }
     };
     if (voiceBtn) actionsRow.append(voiceBtn);
@@ -2404,9 +2255,17 @@
 
     content.append(titleLabel, folderLabel, tagsLabel, bodyLabel, filesNote, status, actionsRow);
     dialog.oncancel = e => { if (save.disabled) e.preventDefault(); };
-    dialog.onclose = () => {
+    const disconnect = event => {
+      if (!event.detail?.explicit) return;
       stopVoiceStream();
-      history.replaceState(history.state, '', '/');
+      dialog.close();
+      dialog.remove();
+    };
+    window.addEventListener('workbench-disconnect', disconnect);
+    dialog.onclose = () => {
+      window.removeEventListener('workbench-disconnect', disconnect);
+      stopVoiceStream();
+      if (current()) history.replaceState(history.state, '', '/');
       dialog.remove();
     };
     dialog.append(header, content);
@@ -2466,10 +2325,7 @@
       if (!areas.writing || session !== token || current !== article ||
           busy || saveBusy || composing || changed() || conflict || publish.hasPlan() || $('outline-dialog').open || !$('preview-panel').hidden) return;
       if (value.version === current.version) {
-        const statusChanged = current.publicationStage !== value.publicationStage || current.articleState !== value.articleState;
-        current.publicationStage = value.publicationStage;
-        current.articleState = value.articleState;
-        if (statusChanged) await list();
+        if (Publish.updateProgress(current, value)) { renderControls(); await list(); }
         return;
       }
       const body = $('body');
@@ -2488,50 +2344,6 @@
       renderControls();
       processPairingLink();
     }
-  }
-
-  async function pair(code) {
-    const result = await api('pair', { code, name: savedDeviceName() });
-    if (typeof result?.token !== 'string' || !result.token) throw new Error(ui("未收到会话凭据，请重新配对。"));
-    // Stash under the old site before a replacement session loads its workspace.
-    if (token) expired();
-    else stopSSE();
-    token = result.token;
-    updateDeviceProfile(result.device);
-    remember(tokenKey, token);
-    $('pair-code').value = '';
-    initialWorkspacePending = true;
-    renderControls();
-    try { await loadInitialWorkspace(); }
-    finally { startSSE(); }
-  }
-
-  function receivePairingLink() {
-    const fragment = new URLSearchParams(location.hash.slice(1));
-    if (!fragment.has('code')) return;
-    history.replaceState(history.state, '', location.pathname + location.search);
-    const code = fragment.get('code').trim();
-    if (code && code.length <= 256) {
-      pendingPairCode = code;
-      processPairingLink();
-    }
-  }
-
-  function processPairingLink() {
-    if (!pendingPairCode || busy || saveBusy || composing || checkingForeground) return;
-    const code = pendingPairCode;
-    pendingPairCode = null;
-    perform(async () => {
-      if (token) {
-        const existingSession = token;
-        try { await api('list'); return; }
-        catch (error) {
-          // Revocation can close the connection before the old session returns a 401.
-          if (token && (token !== existingSession || error.status)) throw error;
-        }
-      }
-      await pair(code);
-    }, token ? $('notice').textContent : ui("正在配对…"));
   }
 
   function scheduleAutosave() {
@@ -2561,11 +2373,12 @@
   }
 
   function editorChanged() {
+    editorRevision++;
     closeBodyMatches();
     clearPlan();
     writing.changed(composing);
     if ((!online || !navigator.onLine) && changed()) reviewBeforeSave = true;
-    scheduleStash();
+    checkpoints.schedule($('body')?.value?.length || 0);
     if (($('search').value.trim() || $('article-filter').value !== 'all') && !composing) {
       clearTimeout(localSearchTimer);
       localSearchTimer = setTimeout(renderList, 140);
@@ -2575,6 +2388,7 @@
   }
 
   function formattedRange(kind, text, start, end) {
+    if (kind === 'comment') return window.RepoPressEditor.commentRange(text, start, end);
     return Core.formattedRange(kind, text, start, end, ui, window.RepoPressWriting?.formatLines);
   }
 
@@ -2584,16 +2398,19 @@
       replayEdit(kind === 'redo');
       return;
     }
-    const field = $('body');
-    const before = field.value;
-    const selection = bodySelection();
-    const [start, end] = selection;
-    const edit = formattedRange(kind, before, start, end);
+    const [start, end] = bodySelection();
+    const edit = formattedRange(kind, $('body').value, start, end);
     if (!edit) return;
+    writing.closeCompletionPopover();
+    applyBodyEdit(edit, 'format');
+  }
+
+  function applyBodyEdit(edit, kind) {
+    const field = $('body'), selection = bodySelection();
     field.focus({ preventScroll: true });
     field.setRangeText(edit.replacement, edit.from, edit.to);
     field.setSelectionRange(edit.selectFrom, edit.selectTo);
-    recordBodyEdit('format', selection);
+    recordBodyEdit(kind, selection);
     editorChanged();
   }
 
@@ -2662,9 +2479,10 @@
       const row = articles.find(item => item.id === result.id);
       if (row) Object.assign(row, { title: result.title, summary: result.summary, siteDraft: result.siteDraft,
         articleState: result.articleState, publicationStage: result.publicationStage,
-        isPrivate: result.isPrivate, date: result.date, updatedAt: result.updatedAt });
+        isPrivate: result.isPrivate, date: result.date, updatedAt: result.updatedAt, version: result.version });
       $('article-title').textContent = result.title;
       stash();
+      window.workbenchStudio?.syncOffline('save');
       renderList();
       renderControls();
       if (result.activityRecordingFailed) notice(ui("正文已保存，但未能记录编辑统计。"));
@@ -2751,10 +2569,6 @@
     }
   }
 
-  function looksLikeDelimitedTable(text) {
-    return Core.looksLikeDelimitedTable(text);
-  }
-
   function revealEditorPanel(panel) {
     if (narrow.matches) {
       inspectorRequested = false;
@@ -2797,7 +2611,7 @@
     api,
     stored,
     remember,
-    getToken: () => token,
+    getToken: () => pairing.active() ? token : null,
     isOnline: () => online,
     getArticle: () => article,
     getArticleSiteID: () => articleSiteID,
@@ -2842,25 +2656,21 @@
     await writing.showOutlinePanel();
   }
 
-  $('pair-form').addEventListener('submit', event => {
-    event.preventDefault();
-    const raw = $('pair-code').value;
-    const code = Core.extractPairingCode ? Core.extractPairingCode(raw) : raw.trim();
-    if (code) {
-      $('pair-code').value = code;
-      perform(() => pair(code), ui("正在配对…"));
+  const lifecycle = browserSession.bind(environment, {
+    areas, transport, checkpoints, pairingGuide, clearPlan, returnedToPage, reset:resetWorkspace,
+    get token() { return token; }, set token(value) { token = value; },
+    get busy() { return busy || saveBusy || composing || checkingForeground; },
+    get dirty() { return changed(); },
+    open(restored) {
+      initialWorkspacePending = true;
+      if (restored) return openInitialWorkspace();
+      renderControls();
+      return loadInitialWorkspace();
     }
   });
-  $('pair-code')?.addEventListener('paste', event => {
-    const pasted = event.clipboardData?.getData('text');
-    if (!pasted) return;
-    const extracted = Core.extractPairingCode ? Core.extractPairingCode(pasted) : pasted.trim();
-    if (extracted && extracted !== pasted.trim()) {
-      event.preventDefault();
-      $('pair-code').value = extracted;
-    }
-  });
+  const { processPairingLink } = lifecycle;
   $('device-profile').addEventListener('click', () => {
+    const deviceProfile = browserSession.profile;
     if (!deviceProfile) return;
     $('compact-tools').close();
     $('device-dialog-title').textContent = ui("设备资料");
@@ -2881,7 +2691,7 @@
     errorText.hidden = true;
     try {
       const result = await api('device', { name: $('device-name').value });
-      updateDeviceProfile(result.device);
+      browserSession.updateDeviceProfile(result.device);
       $('device-dialog').close();
       renderControls();
     } catch (error) {
@@ -2890,45 +2700,6 @@
       errorText.hidden = false;
     } finally { save.disabled = false; }
   });
-  $('remember-device').addEventListener('click', () => perform(async () => {
-    const warning = plainHTTP ? ui("HTTP 会明文传输工作区内容和长期设备凭据。仅在自己的可信局域网上记住此设备？") : ui("允许这台设备今后直接打开当前工作台？仅在自己的设备上启用。");
-    if (!window.confirm(warning)) return;
-    try {
-      if (plainHTTP) {
-        localStorage.setItem(deviceKeyName + '.check', '1');
-        localStorage.removeItem(deviceKeyName + '.check');
-      } else if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(deviceKey() || '')) {
-        localStorage.setItem(deviceKeyName, crypto.randomUUID());
-      }
-    } catch { throw new Error(ui("请允许 Safari 保存此站点的数据，再启用记住设备。")); }
-    const result = await api('remember');
-    updateDeviceProfile(result.device);
-    if (plainHTTP) {
-      if (!/^[0-9a-f]{64}$/.test(result.deviceKey)) throw new Error(ui("Mac 返回的设备凭据无效，请重新配对。"));
-      try { localStorage.setItem(deviceKeyName, result.deviceKey); }
-      catch { throw new Error(ui("此设备未能保存凭据，请重新配对。")); }
-    }
-    stopSSE();
-    clearPlan();
-    token = deviceSession;
-    remember(tokenKey, token);
-    startSSE();
-    await api('areas', $('includeLocalToggle')?.checked ? { includeLocal: true } : {});
-    notice(ui("已记住此设备。将当前地址加入 Safari 书签即可再次打开。"));
-  }));
-  $('close-session').addEventListener('click', () => perform(async () => {
-    const panel = $('area-panel');
-    panel.inert = true;
-    try {
-      if (!await areas.leaveAllowed()) return;
-      stopSSE();
-      await api('logout');
-      areas.clearRecovery();
-      try { localStorage.removeItem(deviceKeyName); } catch {}
-      expired();
-      notice(ui("已断开此设备的会话。"));
-    } finally { panel.inert = false; }
-  }));
   $('refresh').addEventListener('click', () => {
     if (initialWorkspacePending) void openInitialWorkspace();
     else void perform(refresh, ui("正在读取 Mac 工作区…"));
@@ -2963,6 +2734,7 @@
     } catch {}
     function applyTypography() {
       document.documentElement.style.setProperty(property, select.value + (id === 'editor-size' ? 'px' : ''));
+      sourceHighlight.layout();
     }
     applyTypography();
     select.onchange = () => {
@@ -3052,7 +2824,7 @@
   window.workbenchStudio = window.RepoPressStudio.connect(environment);
   window.RepoPressNotebook = window.RepoPressNotebook.connect(environment);
   window.workbenchAssets = window.RepoPressAssets.connect(environment);
-  window.RepoPressEditor.connect(environment);
+  editorTools = window.RepoPressEditor.connect(environment);
   function downloadMarkdown(text, name) {
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob([text], {type:'text/markdown;charset=utf-8'}));
@@ -3142,17 +2914,14 @@
   $('compact-close').onclick = () => compactTools.close();
   window.addEventListener('workbench-disconnect', () => compactTools.close());
   const search = Search.connect({
-    $,
-    ui,
-    areas,
-    cap,
+    $, ui, areas, cap, preferences:environment.preferences,
     inspectorTabAvailable,
     sourceOnly: workbenchSourceOnly,
     api,
     stored,
     remember,
-    getToken: () => token,
-    getArticle: () => article,
+    getToken: () => pairing.active() ? token : null,
+    getArticle: () => $('editor').hidden ? null : article,
     getArticles: () => articles,
     createLocalDraft: () => createArticleDialog(true),
     hasConflict: () => Boolean(conflict),
@@ -3161,8 +2930,7 @@
     getPinKey: () => pinKey,
     scopedActiveKey,
     readStash,
-    hitForCopy,
-    literalPattern,
+    copySearch,
     locateHit,
     stash,
     notice,
@@ -3171,7 +2939,7 @@
     toggleSplitPreview,
     toggleOutlinePanel,
     openInspectorTab,
-    openFindBar: () => openEditorFindBar(false),
+    openFindBar: () => openEditorFindBar(true),
     openInlineTitle: () => startInlineTitleEdit(),
     get runFormatTypography() { return (editorCapabilities?.typography ?? workbenchIsLinux) ? runFormatTypography : undefined; },
     openDiagnosticsDialog: () => openDiagnosticsDialog(),
@@ -3341,233 +3109,14 @@
     openWritingContextMenu(event.clientX, event.clientY, entries);
   });
 
-  // Inline click-to-edit title synced with #edit-title
-  let inlineTitleBefore = '';
-  function startInlineTitleEdit() {
-    if (!article || isSourceOnlyEditor() || busy || composing) return;
-    const titleEl = $('article-title');
-    const inlineInput = $('article-title-inline');
-    if (!titleEl || !inlineInput) return;
-    inlineTitleBefore = $('edit-title').value;
-    inlineInput.value = inlineTitleBefore;
-    titleEl.hidden = true;
-    inlineInput.hidden = false;
-    inlineInput.focus();
-    inlineInput.select();
-  }
-  function finishInlineTitleEdit(revert = false, focusBody = false) {
-    const titleEl = $('article-title');
-    const inlineInput = $('article-title-inline');
-    if (!titleEl || !inlineInput || inlineInput.hidden) return;
-    const nextValue = revert ? inlineTitleBefore : inlineInput.value.trim();
-    if ($('edit-title').value !== nextValue) {
-      $('edit-title').value = nextValue;
-      editorChanged();
-    }
-    titleEl.textContent = $('edit-title').value || ui("无标题文章");
-    inlineInput.hidden = true;
-    titleEl.hidden = false;
-    if (focusBody) $('body').focus({ preventScroll: true });
-  }
-  $('article-title')?.addEventListener('click', startInlineTitleEdit);
-  $('article-title')?.addEventListener('keydown', event => {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      startInlineTitleEdit();
-    }
-  });
-  $('article-title-inline')?.addEventListener('input', () => {
-    const val = $('article-title-inline').value;
-    $('edit-title').value = val;
-    $('article-title').textContent = val || ui("无标题文章");
-    editorChanged();
-  });
-  $('article-title-inline')?.addEventListener('keydown', event => {
-    if (event.isComposing) return;
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      finishInlineTitleEdit(false, true);
-    } else if (event.key === 'Escape') {
-      event.preventDefault();
-      finishInlineTitleEdit(true, false);
-      $('article-title').focus({ preventScroll: true });
-    }
-  });
-  $('article-title-inline')?.addEventListener('blur', () => finishInlineTitleEdit(false, false));
-
-  // Inline Find & Replace bar (⌘F / Ctrl+F)
-  let editorFindMatches = [];
-  let editorFindIndex = -1;
-  let editorFindCase = false;
-  let editorFindRegex = false;
-  function buildEditorFindRegex(term) {
-    if (!term) return null;
-    const flags = editorFindCase ? 'g' : 'gi';
-    const source = editorFindRegex ? term : term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return new RegExp(source, flags);
-  }
-  function computeEditorFindMatches(jump = false) {
-    const input = $('editor-find-input');
-    const countEl = $('editor-find-count');
-    if (!input || !countEl) return;
-    const term = input.value;
-    editorFindMatches = [];
-    editorFindIndex = -1;
-    if (!term) {
-      countEl.textContent = '';
-      return;
-    }
-    let rx;
-    try {
-      rx = buildEditorFindRegex(term);
-    } catch {
-      countEl.textContent = ui("正则无效");
-      return;
-    }
-    const text = $('body').value;
-    let match;
-    while ((match = rx.exec(text)) !== null) {
-      if (match[0].length === 0) {
-        rx.lastIndex += 1;
-        continue;
-      }
-      editorFindMatches.push({ start: match.index, length: match[0].length });
-      if (editorFindMatches.length >= 2000) break;
-    }
-    if (!editorFindMatches.length) {
-      countEl.textContent = ui("无匹配");
-      return;
-    }
-    const caret = $('body').selectionStart;
-    const nextIdx = editorFindMatches.findIndex(m => m.start >= caret);
-    editorFindIndex = nextIdx >= 0 ? nextIdx : 0;
-    countEl.textContent = (editorFindIndex + 1) + ' / ' + editorFindMatches.length;
-    if (jump) {
-      const hit = editorFindMatches[editorFindIndex];
-      writing.jumpToHeading(hit.start, hit.length);
-      input.focus({ preventScroll: true });
-    }
-  }
-  function stepEditorFind(delta) {
-    if (!editorFindMatches.length) {
-      computeEditorFindMatches(true);
-      return;
-    }
-    editorFindIndex = (editorFindIndex + delta + editorFindMatches.length) % editorFindMatches.length;
-    const hit = editorFindMatches[editorFindIndex];
-    $('editor-find-count').textContent = (editorFindIndex + 1) + ' / ' + editorFindMatches.length;
-    writing.jumpToHeading(hit.start, hit.length);
-  }
-  function openEditorFindBar(showReplace = false) {
-    if (!article) return;
-    const bar = $('editor-find-bar');
-    const input = $('editor-find-input');
-    if (!bar || !input) return;
-    bar.hidden = false;
-    $('open-find')?.setAttribute('aria-expanded', 'true');
-    if (showReplace) {
-      $('editor-replace-row').hidden = false;
-      $('editor-find-replace-toggle')?.setAttribute('aria-expanded', 'true');
-    }
-    const field = $('body');
-    if (field && field.selectionStart !== field.selectionEnd) {
-      const selected = field.value.slice(field.selectionStart, field.selectionEnd);
-      if (selected.length <= 120 && !selected.includes('\n')) input.value = selected;
-    }
-    input.focus();
-    input.select();
-    computeEditorFindMatches(false);
-  }
-  function closeEditorFindBar(restoreFocus = true) {
-    const bar = $('editor-find-bar');
-    if (!bar || bar.hidden) return;
-    bar.hidden = true;
-    $('open-find')?.setAttribute('aria-expanded', 'false');
-    editorFindMatches = [];
-    editorFindIndex = -1;
-    if ($('editor-find-count')) $('editor-find-count').textContent = '';
-    if (restoreFocus && article) $('body').focus({ preventScroll: true });
-  }
-  $('editor-find-input')?.addEventListener('input', () => computeEditorFindMatches(true));
-  $('editor-find-input')?.addEventListener('keydown', event => {
-    if (event.isComposing) return;
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      stepEditorFind(event.shiftKey ? -1 : 1);
-      $('editor-find-input').focus({ preventScroll: true });
-    } else if (event.key === 'Escape') {
-      event.preventDefault();
-      closeEditorFindBar(true);
-    }
-  });
-  $('editor-replace-input')?.addEventListener('keydown', event => {
-    if (event.isComposing) return;
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      closeEditorFindBar(true);
-    }
-  });
-  $('editor-find-prev')?.addEventListener('click', () => stepEditorFind(-1));
-  $('editor-find-next')?.addEventListener('click', () => stepEditorFind(1));
-  $('editor-find-close')?.addEventListener('click', () => closeEditorFindBar(true));
-  $('editor-find-case')?.addEventListener('click', () => {
-    editorFindCase = !editorFindCase;
-    $('editor-find-case').setAttribute('aria-pressed', String(editorFindCase));
-    $('editor-find-case').classList.toggle('is-active', editorFindCase);
-    computeEditorFindMatches(true);
-  });
-  $('editor-find-regex')?.addEventListener('click', () => {
-    editorFindRegex = !editorFindRegex;
-    $('editor-find-regex').setAttribute('aria-pressed', String(editorFindRegex));
-    $('editor-find-regex').classList.toggle('is-active', editorFindRegex);
-    computeEditorFindMatches(true);
-  });
-  $('editor-find-replace-toggle')?.addEventListener('click', () => {
-    const row = $('editor-replace-row');
-    if (!row) return;
-    row.hidden = !row.hidden;
-    $('editor-find-replace-toggle').setAttribute('aria-expanded', String(!row.hidden));
-    if (!row.hidden) $('editor-replace-input')?.focus();
-  });
-  $('editor-replace-one')?.addEventListener('click', () => {
-    if (!article || busy || composing) return;
-    if (!editorFindMatches.length) computeEditorFindMatches(false);
-    if (!editorFindMatches.length) return notice(ui("本文没有匹配的文字。"));
-    const hit = editorFindMatches[Math.max(0, editorFindIndex)];
-    const field = $('body');
-    const replacement = $('editor-replace-input').value;
-    const beforeSel = bodySelection();
-    field.setRangeText(replacement, hit.start, hit.start + hit.length, 'end');
-    recordBodyEdit('replace', beforeSel);
-    editorChanged();
-    computeEditorFindMatches(true);
-  });
-  $('editor-replace-all')?.addEventListener('click', () => {
-    if (!article || busy || composing) return;
-    const term = $('editor-find-input').value;
-    if (!term) return notice(ui("请输入要查找的文字。"));
-    let rx;
-    try { rx = buildEditorFindRegex(term); }
-    catch { return notice(ui("正则无效")); }
-    const field = $('body');
-    const replacement = $('editor-replace-input').value;
-    let count = 0;
-    const nextBody = field.value.replace(rx, match => {
-      if (!match.length) return match;
-      count += 1;
-      return replacement;
+  const { startInlineTitleEdit, invalidateEditorFindMatches, openEditorFindBar, closeEditorFindBar } =
+    window.RepoPressEvents.connect({
+      $, document, Core, ui, writing, notice, editorChanged, isSourceOnlyEditor, canEditBody,
+      edits: bodyEdits, paste: window.RepoPressInput.paste, api, pairing, workbenchSourceOnly,
+      uploadInlineImage, uploadInlineImages, renderControls, renderCursor, processPairingLink,
+      state: () => ({ article, busy, saveBusy, composing, editorRevision, articleSiteID, currentSiteID, token, conflict }),
+      setComposing: value => { composing = value; }
     });
-    if (!count) return notice(ui("本文没有匹配的文字。"));
-    if (new TextEncoder().encode(nextBody).length > 1024 * 1024) {
-      return notice(ui("替换后的正文超过编辑上限。"));
-    }
-    const beforeSel = bodySelection();
-    field.value = nextBody;
-    recordBodyEdit('replace', beforeSel);
-    editorChanged();
-    computeEditorFindMatches(false);
-    notice(ui("已替换 ") + count + ui(" 处匹配。"));
-  });
   $('back-to-list').addEventListener('click', () => showList());
   function createArticleDialog(localOnly = false) {
     if ($('new').disabled) return;
@@ -3613,402 +3162,21 @@
     }, ui("正在创建草稿…"));
   });
 
-  const slashCommands = new Map([['/h1','h1'],['/h2','h2'],['/h3','h3'],['/quote','quote'],['/task','task'],['/list','bullet'],['/ol','numbered']]);
-  $('body').addEventListener('keydown', event => {
-    if (event.key !== 'Enter' || event.isComposing || composing || busy || !article) return;
-    const field = $('body'), cursor = field.selectionStart;
-    if (cursor !== field.selectionEnd) return;
-    const start = field.value.lastIndexOf('\n',cursor-1)+1;
-    const command = slashCommands.get(field.value.slice(start,cursor));
-    if (!command || (field.value[cursor] && field.value[cursor] !== '\n')) return;
-    event.preventDefault(); field.setRangeText('',start,cursor,'start');applyFormat(command);
-  });
-  $('body').addEventListener('input', event => {
-    if (!composing && !event.isComposing && editHistory) {
-      if (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') {
-        $('body').value = editHistory.text;
-        if (beforeSelection) $('body').setSelectionRange(...beforeSelection);
-        replayEdit(event.inputType === 'historyRedo');
-      } else {
-        recordBodyEdit(event.inputType, beforeSelection);
-      }
-      beforeSelection = null;
-    }
-    editorChanged();
-  });
-  $('body').addEventListener('paste', event => {
-    if (workbenchSourceOnly || !article || !token || busy || composing) return;
-    const clipboard = event.clipboardData;
-    if (!clipboard) return;
-    let imageFile = null;
-    if (clipboard.items) {
-      for (const item of clipboard.items) {
-        if (item.kind === 'file' && item.type.startsWith('image/')) {
-          imageFile = item.getAsFile();
-          if (imageFile) break;
-        }
-      }
-    }
-    if (!imageFile && clipboard.files?.length) {
-      imageFile = [...clipboard.files].find(f => f.type.startsWith('image/') || /\.(png|jpe?g|webp|heic|heif)$/i.test(f.name)) || null;
-    }
-    if (imageFile) {
-      event.preventDefault();
-      void uploadInlineImage(imageFile);
-      return;
-    }
-    const text = clipboard.getData('text/plain');
-    if (looksLikeDelimitedTable(text)) {
-      event.preventDefault();
-      const field = $('body');
-      const sel = bodySelection();
-      const [start, end] = sel;
-      const beforeValue = field.value;
-      const draftID = article.id;
-      void api('editor/table-paste', {
-        text,
-        bodyMarkdown: beforeValue,
-        location: start,
-        length: end - start,
-        selectionStart: start,
-        selectionEnd: end
-      }).then(result => {
-        if (article?.id !== draftID || field.value !== beforeValue) return;
-        field.focus({ preventScroll: true });
-        if (result?.converted && typeof result.replacement === 'string') {
-          const from = result.range?.location ?? start;
-          const len = result.range?.length ?? (end - start);
-          field.setRangeText(result.replacement, from, from + len, 'end');
-          if (result.selection && typeof result.selection.location === 'number') {
-            field.setSelectionRange(result.selection.location, result.selection.location + (result.selection.length || 0));
-          }
-          notice(ui("已自动转换为 Markdown 表格。"));
-        } else {
-          field.setRangeText(text, start, end, 'end');
-        }
-        recordBodyEdit('paste', sel);
-        editorChanged();
-      }).catch(() => {
-        if (article?.id !== draftID || field.value !== beforeValue) return;
-        field.focus({ preventScroll: true });
-        field.setRangeText(text, start, end, 'end');
-        recordBodyEdit('paste', sel);
-        editorChanged();
-      });
-      return;
-    }
-    const trimmedPaste = (text || '').trim();
-    if (/^https?:\/\/\S+$/i.test(trimmedPaste)) {
-      let cleanURL = trimmedPaste;
-      let cleanedTracking = false;
-      try {
-        const parsed = new URL(trimmedPaste);
-        const stripRe = /^(?:utm_[a-z0-9_]+|fbclid|gclid|mc_cid|mc_eid|spm|igshid|si|ref_src|ref_url|_hsenc|_hsmi)$/i;
-        for (const k of [...parsed.searchParams.keys()]) {
-          if (stripRe.test(k)) {
-            parsed.searchParams.delete(k);
-            cleanedTracking = true;
-          }
-        }
-        cleanURL = parsed.toString();
-      } catch {}
-      const field = $('body');
-      const sel = bodySelection();
-      const [start, end] = sel;
-      const selected = field.value.slice(start, end);
-      if (start !== end && !selected.includes('\n') && !/^https?:\/\//i.test(selected.trim())) {
-        event.preventDefault();
-        field.setRangeText('[' + selected + '](' + cleanURL + ')', start, end, 'end');
-        recordBodyEdit('paste', sel);
-        editorChanged();
-        notice(cleanedTracking ? ui("已包裹为链接并清理追踪参数。") : ui("已包裹选中文字为链接。"));
-      } else if (cleanedTracking) {
-        event.preventDefault();
-        field.setRangeText(cleanURL, start, end, 'end');
-        recordBodyEdit('paste', sel);
-        editorChanged();
-        notice(ui("已清理链接追踪参数。"));
-      }
-    }
-  });
-  $('body').addEventListener('dragover', event => {
-    if (!article || !token || busy) return;
-    if (!workbenchSourceOnly && event.dataTransfer?.types?.includes('Files')) {
-      event.preventDefault();
-      $('body').classList.add('dragover');
-    }
-  });
-  $('body').addEventListener('dragleave', () => {
-    $('body').classList.remove('dragover');
-  });
-  $('body').addEventListener('drop', event => {
-    $('body').classList.remove('dragover');
-    if (!article || !token || busy) return;
-    const files = [...(event.dataTransfer?.files || [])];
-    if (workbenchSourceOnly && files.length) { event.preventDefault(); return; }
-    const imageFiles = files.filter(f => f.type.startsWith('image/') || /\.(png|jpe?g|webp|heic|heif)$/i.test(f.name));
-    if (imageFiles.length) {
-      event.preventDefault();
-      void uploadInlineImages(imageFiles);
-    }
-  });
-
-  for (const event of ['selectionchange', 'select', 'click', 'keyup']) {
-    $('body').addEventListener(event, renderCursor);
-  }
-  document.addEventListener('selectionchange', () => {
-    if (document.activeElement === $('body')) renderCursor();
-  });
   $('format-toolbar').addEventListener('mousedown', event => {
     if (event.target.closest('button[data-format], button[data-fmt], button[data-action]')) event.preventDefault();
   });
   $('format-toolbar').addEventListener('pointerdown', event => {
     if (event.isPrimary && event.target.closest('button[data-format], button[data-fmt], button[data-action]')) event.preventDefault();
   });
-  function openInsertBlockDialog(triggerEl = null) {
-    if (!article) return;
-    const field = $('body');
-    if (!field || field.disabled || field.readOnly) return;
-    const opener = (triggerEl && typeof triggerEl.focus === 'function' && triggerEl.isConnected)
-      ? triggerEl
-      : document.activeElement;
-    const selStart = field.selectionStart;
-    const selEnd = field.selectionEnd;
-    const selectedText = field.value.slice(selStart, selEnd);
-
-    document.getElementById('insert-block-dialog')?.remove();
-    const dlg = document.createElement('dialog');
-    dlg.id = 'insert-block-dialog';
-    dlg.className = 'writing-tool-dialog insert-block-dialog';
-    dlg.setAttribute('aria-labelledby', 'insert-block-title');
-
-    const hdr = document.createElement('div');
-    hdr.className = 'section-heading';
-    const h2 = document.createElement('h2');
-    h2.id = 'insert-block-title';
-    h2.textContent = ui("可视化插入 Markdown 块");
-    const closeBtn = document.createElement('button');
-    closeBtn.type = 'button';
-    closeBtn.textContent = ui("关闭");
-    closeBtn.onclick = () => dlg.close();
-    hdr.append(h2, closeBtn);
-
-    const tabs = document.createElement('div');
-    tabs.className = 'insert-block-tabs';
-    tabs.setAttribute('role', 'tablist');
-    tabs.setAttribute('aria-label', ui("插入块类型"));
-
-    const formArea = document.createElement('div');
-    formArea.className = 'writing-tool-form';
-    const previewLabel = document.createElement('p');
-    previewLabel.className = 'muted';
-    previewLabel.textContent = ui("Markdown 预览");
-    const previewPre = document.createElement('pre');
-    previewPre.className = 'insert-block-preview';
-
-    const insertBtn = document.createElement('button');
-    insertBtn.type = 'button';
-    insertBtn.className = 'primary';
-    insertBtn.textContent = ui("插入到光标处");
-
-    let activeTab = 'table';
-    let currentBuilder = () => '';
-    const tabDefs = [
-      ['table', ui("表格")],
-      ['code', ui("代码块")],
-      ['callout', ui("提示框")],
-      ['footnote', ui("脚注")],
-      ['extra', ui("折叠 / 链接")]
-    ];
-    const tabBtns = new Map();
-
-    const updatePreview = () => {
-      previewPre.textContent = currentBuilder();
-    };
-
-    function renderTab(kind) {
-      activeTab = kind;
-      for (const [k, btn] of tabBtns) {
-        btn.setAttribute('aria-selected', String(k === kind));
-        btn.classList.toggle('is-active', k === kind);
-      }
-      formArea.replaceChildren();
-
-      if (kind === 'table') {
-        const rowControls = document.createElement('div');
-        rowControls.className = 'area-actions';
-        const colsSel = document.createElement('select');
-        colsSel.setAttribute('aria-label', ui("列数"));
-        for (let c = 2; c <= 6; c += 1) colsSel.append(new Option(c + ui(" 列"), String(c)));
-        colsSel.value = '3';
-        const rowsSel = document.createElement('select');
-        rowsSel.setAttribute('aria-label', ui("行数"));
-        for (let r = 1; r <= 8; r += 1) rowsSel.append(new Option(r + ui(" 行"), String(r)));
-        rowsSel.value = '2';
-        const alignSel = document.createElement('select');
-        alignSel.setAttribute('aria-label', ui("对齐方式"));
-        for (const [v, lbl] of [['left', ui("左对齐")], ['center', ui("居中对齐")], ['right', ui("右对齐")]]) {
-          alignSel.append(new Option(lbl, v));
-        }
-        rowControls.append(colsSel, rowsSel, alignSel);
-        const headersIn = document.createElement('input');
-        headersIn.type = 'text';
-        headersIn.placeholder = ui("可选自定义表头（逗号分隔，如：功能, NAS 版, 桌面版）");
-        formArea.append(rowControls, headersIn);
-        currentBuilder = () => Core.buildMarkdownTable({
-          cols: Number(colsSel.value),
-          rows: Number(rowsSel.value),
-          align: alignSel.value,
-          headers: headersIn.value.split(/[,，]/u).map(s => s.trim()).filter(Boolean)
-        });
-        for (const c of [colsSel, rowsSel, alignSel, headersIn]) c.addEventListener('input', updatePreview);
-      } else if (kind === 'code') {
-        const chips = document.createElement('div');
-        chips.className = 'area-actions insert-block-chips';
-        const langIn = document.createElement('input');
-        langIn.type = 'text';
-        langIn.placeholder = ui("语言标识（如 bash、swift、python、mermaid）");
-        langIn.value = 'bash';
-        for (const lang of ['bash', 'swift', 'javascript', 'python', 'yaml', 'json', 'sql', 'mermaid']) {
-          const chip = document.createElement('button');
-          chip.type = 'button';
-          chip.textContent = lang;
-          chip.onclick = () => { langIn.value = lang; updatePreview(); };
-          chips.append(chip);
-        }
-        const codeIn = document.createElement('textarea');
-        codeIn.rows = 4;
-        codeIn.placeholder = ui("输入或粘贴代码…");
-        codeIn.value = selectedText || '';
-        formArea.append(chips, langIn, codeIn);
-        currentBuilder = () => Core.buildCodeBlock({ language: langIn.value, code: codeIn.value });
-        langIn.addEventListener('input', updatePreview);
-        codeIn.addEventListener('input', updatePreview);
-      } else if (kind === 'callout') {
-        const kindSel = document.createElement('select');
-        kindSel.setAttribute('aria-label', ui("提示框类型"));
-        for (const [k, lbl] of [
-          ['NOTE', 'NOTE · ' + ui("说明")],
-          ['TIP', 'TIP · ' + ui("技巧")],
-          ['IMPORTANT', 'IMPORTANT · ' + ui("重要")],
-          ['WARNING', 'WARNING · ' + ui("警告")],
-          ['CAUTION', 'CAUTION · ' + ui("注意")],
-          ['LETTER', 'LETTER · ' + ui("信笺")]
-        ]) kindSel.append(new Option(lbl, k));
-        const titleIn = document.createElement('input');
-        titleIn.type = 'text';
-        titleIn.placeholder = ui("可选标题");
-        const bodyIn = document.createElement('textarea');
-        bodyIn.rows = 3;
-        bodyIn.placeholder = ui("提示内容…");
-        bodyIn.value = selectedText || '';
-        formArea.append(kindSel, titleIn, bodyIn);
-        currentBuilder = () => Core.buildCalloutBlock({ kind: kindSel.value, title: titleIn.value, body: bodyIn.value });
-        for (const c of [kindSel, titleIn, bodyIn]) c.addEventListener('input', updatePreview);
-      } else if (kind === 'footnote') {
-        const nextNum = Core.nextFootnoteIndex(field.value);
-        const info = document.createElement('p');
-        info.className = 'muted';
-        info.textContent = ui("将在光标处插入引用 ") + '[^' + nextNum + ']' + ui("，并在文末自动追加脚注定义。");
-        const noteIn = document.createElement('textarea');
-        noteIn.rows = 3;
-        noteIn.placeholder = ui("输入脚注说明内容…");
-        formArea.append(info, noteIn);
-        currentBuilder = () => {
-          const fn = Core.buildFootnoteInsertion({ bodyText: field.value, noteText: noteIn.value });
-          return fn.reference + '\n\n...\n\n' + fn.definition;
-        };
-        noteIn.addEventListener('input', updatePreview);
-        formArea._noteInput = noteIn;
-      } else {
-        const modeSel = document.createElement('select');
-        modeSel.setAttribute('aria-label', ui("附加块类型"));
-        modeSel.append(new Option(ui("折叠详情 (<details>)"), 'details'), new Option(ui("标准链接 ([文字](URL))"), 'link'));
-        const firstIn = document.createElement('input');
-        firstIn.type = 'text';
-        const secondIn = document.createElement('textarea');
-        secondIn.rows = 3;
-        const syncLabels = () => {
-          if (modeSel.value === 'details') {
-            firstIn.placeholder = ui("折叠摘要标题（如：查看完整配置）");
-            secondIn.placeholder = ui("折叠内部正文…");
-            if (!secondIn.value && selectedText) secondIn.value = selectedText;
-          } else {
-            firstIn.placeholder = ui("链接显示文字");
-            if (!firstIn.value && selectedText) firstIn.value = selectedText;
-            secondIn.placeholder = ui("链接地址（https://… 或站内路径）");
-          }
-          updatePreview();
-        };
-        formArea.append(modeSel, firstIn, secondIn);
-        currentBuilder = () => {
-          if (modeSel.value === 'details') {
-            return Core.buildDetailsBlock({ summary: firstIn.value, body: secondIn.value });
-          }
-          const label = firstIn.value.trim() || ui("链接文字");
-          const href = secondIn.value.trim() || 'https://';
-          return '[' + label.replace(/[\r\n]+/g, ' ') + '](' + href.replace(/\s+/g, '') + ')';
-        };
-        modeSel.onchange = syncLabels;
-        firstIn.addEventListener('input', updatePreview);
-        secondIn.addEventListener('input', updatePreview);
-        syncLabels();
-      }
-      updatePreview();
-    }
-
-    for (const [k, lbl] of tabDefs) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.setAttribute('role', 'tab');
-      btn.textContent = lbl;
-      btn.onclick = () => renderTab(k);
-      tabBtns.set(k, btn);
-      tabs.append(btn);
-    }
-
-    let inserted = false;
-    insertBtn.onclick = () => {
-      const beforeSel = { start: selStart, end: selEnd };
-      field.focus({ preventScroll: true });
-      if (activeTab === 'footnote') {
-        const fn = Core.buildFootnoteInsertion({ bodyText: field.value, noteText: formArea._noteInput?.value || '' });
-        const before = field.value.slice(0, selEnd);
-        const after = field.value.slice(selEnd);
-        const tailSep = (before + fn.reference + after).endsWith('\n') ? '\n' : '\n\n';
-        field.value = before + fn.reference + after + tailSep + fn.definition + '\n';
-        const caretPos = selEnd + fn.reference.length;
-        field.setSelectionRange(caretPos, caretPos);
-        recordBodyEdit('format', beforeSel);
-        editorChanged();
-        renderCursor();
-      } else {
-        const snippet = currentBuilder();
-        const needsLeadingNL = selStart > 0 && field.value[selStart - 1] !== '\n' && activeTab !== 'extra';
-        const needsTrailingNL = selEnd < field.value.length && field.value[selEnd] !== '\n' && activeTab !== 'extra';
-        const wrapped = (needsLeadingNL ? '\n\n' : '') + snippet + (needsTrailingNL ? '\n\n' : '');
-        field.setRangeText(wrapped, selStart, selEnd, 'end');
-        recordBodyEdit('format', beforeSel);
-        editorChanged();
-        renderCursor();
-      }
-      inserted = true;
-      dlg.close();
-      notice(ui("已插入 Markdown 块。"));
-    };
-
-    dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
-    dlg.addEventListener('close', () => {
-      dlg.remove();
-      if (!inserted && opener && typeof opener.focus === 'function' && opener.isConnected) {
-        opener.focus({ preventScroll: true });
-      }
-    });
-
-    renderTab('table');
-    dlg.append(hdr, tabs, formArea, previewLabel, previewPre, insertBtn);
-    document.body.append(dlg);
-    dlg.showModal();
+  function openInsertBlockDialog(triggerEl) {
+    if (!article || !token || busy || composing) return;
+    const draft = article, site = articleSiteID, revision = editorRevision;
+    const paired = pairing.capture();
+    window.RepoPressBlocks.open({
+      field: $('body'), Core, ui, notice, recordBodyEdit, editorChanged, renderCursor,
+      current: () => paired() && draft === article && site === articleSiteID &&
+        revision === editorRevision && !busy && !composing && !conflict
+    }, triggerEl);
   }
 
   $('format-toolbar').addEventListener('click', event => {
@@ -4043,44 +3211,6 @@
     event.target.selectedIndex = 0;
     applyFormat(kind);
   });
-  $('body').addEventListener('beforeinput', event => {
-    if (composing || event.isComposing) return;
-    beforeSelection = bodySelection();
-    if (event.cancelable && (event.inputType === 'historyUndo' || event.inputType === 'historyRedo')) {
-      event.preventDefault();
-      replayEdit(event.inputType === 'historyRedo');
-    }
-  });
-  for (const id of ['edit-title', 'edit-summary', 'edit-tags','edit-slug','edit-categories', 'metaDate', 'metaAuthors', 'metaCover']) {
-    if ($(id)) {
-      $(id).addEventListener('input', () => {
-        if (id === 'edit-title') {
-          $('article-title').textContent = $('edit-title').value || ui("无标题文章");
-        }
-        editorChanged();
-      });
-      if ($(id).tagName === 'SELECT') $(id).addEventListener('change', editorChanged);
-    }
-  }
-  $('replace-all').addEventListener('click', () => {
-    const find = $('find-text').value;
-    const field = $('body');
-    if (!find) return notice(ui("请输入要查找的文字。"));
-    const matches = field.value.split(find);
-    if (matches.length === 1) return notice(ui("本文没有匹配的文字。"));
-    const replacement = $('replace-text').value;
-    if (field.value.length + (replacement.length - find.length) * (matches.length - 1) > 1024 * 1024)
-      return notice(ui("替换后的正文超过编辑上限。"));
-    if (!window.confirm(ui("替换本文中的 ") + (matches.length - 1) + ui(" 处匹配？"))) return;
-    const selection = bodySelection();
-    field.value = matches.join(replacement);
-    recordBodyEdit('replace', selection);
-    editorChanged();
-  });
-  $('create-version').addEventListener('click', () => perform(async () => {
-    await api('snapshot', {id: article.id, version: article.version, localDraft: currentIsLocalDraft});
-    notice(ui("已保存版本快照。"));
-  }, ui("正在保存版本…")));
   $('replace-batch').addEventListener('click', () => perform(async () => {
     const targets = [...$('replace-targets').querySelectorAll('input:checked')].map(input => ({id: input.value}));
     const maximumTargets = editorCapabilities?.maximumReplaceTargets ?? (workbenchIsLinux ? 200 : 32);
@@ -4181,6 +3311,7 @@
     document.documentElement.dataset.editorFont = font;
     const widthMap = { narrow: '62ch', standard: '74ch', wide: '92ch' };
     document.documentElement.style.setProperty('--writing-measure', widthMap[width] || '74ch');
+    sourceHighlight.layout();
     document.documentElement.dataset.typewriter = typewriter ? '1' : '0';
   }
   if (workbenchIsLinux && !workbenchSourceOnly) applyEditorComfort();
@@ -4205,18 +3336,11 @@
 
   function createWritingModal(id, titleText) {
     document.getElementById(id)?.remove();
-    const dlg = document.createElement('dialog');
+    const {node,button} = window.RepoPressFlow;
+    const dlg = node('dialog', null, 'writing-tool-dialog');
     dlg.id = id;
-    dlg.className = 'writing-tool-dialog';
-    const hdr = document.createElement('div');
-    hdr.className = 'section-heading';
-    const h2 = document.createElement('h2');
-    h2.textContent = titleText;
-    const closeBtn = document.createElement('button');
-    closeBtn.type = 'button';
-    closeBtn.textContent = ui("关闭");
-    closeBtn.onclick = () => dlg.close();
-    hdr.append(h2, closeBtn);
+    const hdr = node('div', null, 'section-heading');
+    hdr.append(node('h2', titleText), button(ui("关闭"), () => dlg.close()));
     dlg.setAttribute('aria-label', titleText);
     dlg.append(hdr);
     dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
@@ -4697,103 +3821,76 @@
   }
 
   function openSlugRedirectDialog() {
-    if (!article || workbenchSourceOnly || currentIsLocalDraft) {
+    if (!article || isSourceOnlyEditor() || currentIsLocalDraft) {
       notice(ui("仅站点文章支持网址别名改名联动。"));
       return;
     }
-    if (changed()) {
+    const review = versionHistory.beginSlugReview({ preview: 'slug-impact', apply: 'slug-apply' });
+    if (!review) {
       notice(ui("请先保存当前文章，再执行网址别名改名与引用联动。"));
       return;
     }
+    const { node, field, button } = window.RepoPressFlow;
     const dlg = createWritingModal('slug-redirect-dialog', ui("网址别名改名与内链联动"));
-    const bodyBox = document.createElement('div');
-    bodyBox.className = 'writing-tool-body';
-    const slugLabel = document.createElement('label');
-    slugLabel.textContent = ui("新网址别名（Slug）");
-    const slugIn = document.createElement('input');
+    const bodyBox = node('div', null, 'writing-tool-body');
+    const slugIn = node('input');
     slugIn.value = $('edit-slug').value || article.slug || '';
     slugIn.autocapitalize = 'off';
-    slugLabel.append(slugIn);
-    const previewBtn = document.createElement('button');
-    previewBtn.type = 'button';
-    previewBtn.textContent = ui("检查改名影响");
-    const resultBox = document.createElement('div');
-    resultBox.className = 'writing-tool-body';
+    const resultBox = node('div', null, 'writing-tool-body');
+    dlg.addEventListener('close', review.invalidate);
+    slugIn.oninput = () => { review.invalidate(); resultBox.replaceChildren(); };
 
     const runPreview = async () => {
       resultBox.replaceChildren();
-      const targetSlug = slugIn.value.trim();
-      const impact = await api('slug-impact', { id: article.id, slug: targetSlug });
-      const routeP = document.createElement('p');
-      routeP.textContent = ui("路径变化：") + impact.oldRoute + ' → ' + impact.newRoute;
-      resultBox.append(routeP);
+      const impact = await review.preview(slugIn.value.trim());
+      if (!impact || !dlg.open) return;
+      resultBox.append(node('p', ui("路径变化：") + impact.oldRoute + ' → ' + impact.newRoute));
       if (impact.unchanged) {
-        const sameP = document.createElement('p');
-        sameP.className = 'muted';
-        sameP.textContent = ui("新旧访问路径相同，无需重定向或更新引用。");
-        resultBox.append(sameP);
+        resultBox.append(node('p', ui("新旧访问路径相同，无需重定向或更新引用。"), 'muted'));
         return;
       }
-      const aliasLabel = document.createElement('label');
-      aliasLabel.className = 'inline-check';
-      const aliasCheck = document.createElement('input');
-      aliasCheck.type = 'checkbox';
-      aliasCheck.checked = true;
-      aliasLabel.append(aliasCheck, document.createTextNode(' ' + ui("在 Front Matter 自动写入旧路径 aliases 重定向")));
-      resultBox.append(aliasLabel);
-
+      const checkbox = (text, disabled = false) => {
+        const label = node('label', null, 'inline-check');
+        const input = node('input');
+        input.type = 'checkbox';
+        input.disabled = disabled;
+        input.checked = !disabled;
+        label.append(input, document.createTextNode(' ' + text));
+        return { label, input };
+      };
+      const alias = checkbox(ui("在 Front Matter 自动写入旧路径 aliases 重定向"));
+      resultBox.append(alias.label);
       const refChecks = [];
       if (impact.impactedArticles.length) {
-        const h = document.createElement('p');
-        h.textContent = ui("检测到以下 ") + impact.impactedArticles.length + ui(" 篇文章引用了旧路径（勾选自动更新）：");
-        const ul = document.createElement('ul');
-        ul.className = 'writing-tool-list';
+        const ul = node('ul', null, 'writing-tool-list');
         for (const item of impact.impactedArticles) {
-          const li = document.createElement('li');
-          li.className = 'writing-tool-row';
-          const lb = document.createElement('label');
-          lb.className = 'inline-check';
-          const cb = document.createElement('input');
-          cb.type = 'checkbox';
-          cb.checked = true;
-          cb.value = item.id;
-          refChecks.push(cb);
-          lb.append(cb, document.createTextNode(' ' + item.title + ' (' + item.matchCount + ui(" 处引用") + ')'));
-          li.append(lb);
+          const li = node('li', null, 'writing-tool-row');
+          const text = item.title + ' (' + item.matchCount + ui(" 处引用") + ')' +
+            (item.sourceOnly ? ui("（请先修复文章头部）") : '');
+          const { label, input } = checkbox(text, item.sourceOnly);
+          input.value = item.id;
+          refChecks.push(input);
+          li.append(label);
           ul.append(li);
         }
-        resultBox.append(h, ul);
+        resultBox.append(node('p', ui("检测到以下 ") + impact.impactedArticles.length +
+          ui(" 篇文章引用了旧路径（勾选自动更新）：")), ul);
       } else {
-        const noneP = document.createElement('p');
-        noneP.className = 'muted';
-        noneP.textContent = ui("未发现其他文章引用旧路径。");
-        resultBox.append(noneP);
+        resultBox.append(node('p', ui("未发现其他文章引用旧路径。"), 'muted'));
       }
-
-      const applyBtn = document.createElement('button');
-      applyBtn.type = 'button';
-      applyBtn.className = 'primary';
-      applyBtn.textContent = ui("确认改名并同步引用");
-      applyBtn.onclick = () => perform(async () => {
-        const updateArticleIDs = refChecks.filter(c => c.checked).map(c => c.value);
-        const applied = await api('slug-apply', {
-          id: article.id,
-          version: article.version,
-          slug: targetSlug,
-          addAlias: aliasCheck.checked,
-          updateArticleIDs,
-          confirmed: true
-        });
+      resultBox.append(button(ui("确认改名并同步引用"), () => perform(async () => {
+        const selected = refChecks.filter(c => c.checked && !c.disabled).map(c => c.value);
+        resultBox.replaceChildren();
+        const applied = await review.apply(impact, slugIn.value.trim(), alias.input.checked, selected);
         dlg.close();
-        showArticle(validateDoc(applied.article, article.id), null);
-        await list();
-        notice(ui("已完成改名") + (applied.aliasAdded ? ui("并写入重定向别名") : '') + (applied.updatedReferences?.length ? (ui("，联动更新 ") + applied.updatedReferences.length + ui(" 篇文章引用")) : '') + '。');
-      }, ui("正在应用改名与引用更新…"));
-      resultBox.append(applyBtn);
+        if (!applied) return;
+        notice(ui("已完成改名") + (applied.aliasAdded ? ui("并写入重定向别名") : '') +
+          (applied.updatedReferences?.length ? (ui("，联动更新 ") + applied.updatedReferences.length + ui(" 篇文章引用")) : '') + '。');
+      }, ui("正在应用改名与引用更新…")), 'primary'));
     };
 
-    previewBtn.onclick = () => perform(runPreview, ui("正在扫描全站引用…"));
-    bodyBox.append(slugLabel, previewBtn, resultBox);
+    const previewBtn = button(ui("检查改名影响"), () => perform(runPreview, ui("正在扫描全站引用…")));
+    bodyBox.append(field(ui("新网址别名（Slug）"), slugIn), previewBtn, resultBox);
     dlg.append(bodyBox);
     dlg.showModal();
     slugIn.focus();
@@ -4832,130 +3929,6 @@
     details.append(summary, grid);
     $('version-panel').after(details);
   }
-  function renderPartialRestoreControls(result, snapshotID) {
-    let box = $('version-partial-box');
-    if (!workbenchIsLinux || workbenchSourceOnly) {
-      if (box) box.remove();
-      return;
-    }
-    if (!box) {
-      box = document.createElement('div');
-      box.id = 'version-partial-box';
-      box.className = 'version-partial-box';
-      $('version-diff').after(box);
-    }
-    const changes = Array.isArray(result.fieldChanges)
-      ? result.fieldChanges
-      : (Array.isArray(result.changes) ? result.changes.filter(c => c.key) : []);
-    const hunks = Array.isArray(result.hunks) ? result.hunks : [];
-    if (!changes.length && !hunks.length) {
-      box.replaceChildren();
-      box.hidden = true;
-      return;
-    }
-    box.hidden = false;
-    const details = document.createElement('details');
-    details.className = 'version-partial-details';
-    const summary = document.createElement('summary');
-    summary.textContent = ui("局部恢复（按字段或正文段落选择）");
-    details.append(summary);
-
-    const listWrap = document.createElement('div');
-    listWrap.className = 'version-partial-list';
-    const fieldChecks = [];
-    for (const ch of changes) {
-      const lb = document.createElement('label');
-      lb.className = 'inline-check version-partial-item';
-      const cb = document.createElement('input');
-      cb.type = 'checkbox';
-      cb.dataset.fieldKey = ch.key;
-      fieldChecks.push(cb);
-      lb.append(cb, document.createTextNode(' ' + ui("元数据：") + ch.label));
-      listWrap.append(lb);
-    }
-    const hunkChecks = [];
-    for (const h of hunks) {
-      const lb = document.createElement('label');
-      lb.className = 'inline-check version-partial-item';
-      const cb = document.createElement('input');
-      cb.type = 'checkbox';
-      cb.dataset.hunkIndex = String(h.index);
-      hunkChecks.push(cb);
-      const previewText = (h.restoredLines[0] || h.currentLines[0] || '').slice(0, 48);
-      lb.append(cb, document.createTextNode(' ' + ui("正文变更 #") + (h.index + 1) + ' (L' + (h.currentStart + 1) + ')：' + previewText));
-      listWrap.append(lb);
-    }
-
-    const applyPartialBtn = document.createElement('button');
-    applyPartialBtn.type = 'button';
-    applyPartialBtn.textContent = ui("仅恢复所选项");
-    applyPartialBtn.onclick = () => perform(async () => {
-      if (!article || composing || changed() || conflict) return;
-      const restoreFields = fieldChecks.filter(cb => cb.checked).map(cb => cb.dataset.fieldKey);
-      const bodyHunkIndices = hunkChecks.filter(cb => cb.checked).map(cb => Number(cb.dataset.hunkIndex));
-      if (!restoreFields.length && !bodyHunkIndices.length) {
-        notice(ui("请至少勾选一项要恢复的字段或正文变更。"));
-        return;
-      }
-      if (!window.confirm(ui("仅恢复所选的字段与正文段落？当前版本将先保存为快照。"))) return;
-      const before = snapshot(), session = token, site = currentSiteID;
-      const restored = await api('version-partial-restore', {
-        id: before.id,
-        version: before.version,
-        snapshot: snapshotID,
-        localDraft: currentIsLocalDraft,
-        restoreFields,
-        bodyMode: bodyHunkIndices.length ? (bodyHunkIndices.length === hunks.length ? 'all' : 'selected') : 'none',
-        bodyHunkIndices
-      });
-      if (session !== token || site !== currentSiteID || article?.id !== before.id) return;
-      queueDraftRefresh();
-      showArticle(validateDoc(restored, before.id), null);
-      notice(ui("已按所选项完成局部恢复。"));
-    }, ui("正在局部恢复…"));
-
-    details.append(listWrap, applyPartialBtn);
-    box.replaceChildren(details);
-  }
-
-  async function compareVersion() {
-    const id = article.id, version = article.version, snapshot = $('version-list').value;
-    delete $('version-diff').dataset.snapshot;
-    $('version-diff').textContent = '';
-    const result = await api('version-diff', {id, version, snapshot, localDraft:currentIsLocalDraft});
-    if (article?.id !== id || article.version !== version || $('version-list').value !== snapshot) return;
-    $('version-diff').dataset.snapshot = snapshot;
-    $('version-diff').textContent = Recovery.restorePreview(result, ui);
-    renderPartialRestoreControls(result, snapshot);
-  }
-  $('load-versions').addEventListener('click', () => perform(async () => {
-    const { id, version } = article, session = token, site = currentSiteID;
-    delete $('version-diff').dataset.snapshot;
-    const result = await api('versions', {id, version, localDraft: currentIsLocalDraft});
-    if (session !== token || site !== currentSiteID || article?.id !== id || article.version !== version) return;
-    $('version-list').replaceChildren(...result.versions.map(v => new Option(new Date(v.at).toLocaleString(document.documentElement.lang) + ' · ' + v.reason, v.id)));
-    $('restore-version').hidden = $('version-list').hidden = !result.versions.length;
-    if (result.versions.length) await compareVersion();
-    else $('version-diff').textContent = ui("这篇文章还没有历史版本。");
-  }, ui("正在读取版本…")));
-  $('restore-version').onclick = () => perform(async () => {
-    if (!article || composing || changed() || conflict || !window.confirm(ui("恢复所选版本？当前内容将先保存为快照。"))) return;
-    const before = snapshot(), session = token, site = currentSiteID;
-    const result = await api('version-restore', { id: before.id, version: before.version,
-      snapshot: $('version-list').value, localDraft: currentIsLocalDraft });
-    if (session !== token || site !== currentSiteID || article?.id !== before.id) return;
-    queueDraftRefresh();
-    if (composing || article.version !== before.version || !editorStillMatches(before)) {
-      reviewBeforeSave = true;
-      clearTimeout(autosaveTimer);
-      stash();
-      notice(ui('版本已恢复，刚输入的内容已保留。请对比后再保存。'));
-      return;
-    }
-    showArticle(validateDoc(result, before.id), null);
-    notice(ui("已恢复所选版本。"));
-  });
-  $('version-list').addEventListener('change', () => perform(compareVersion, ui("正在对比版本…")));
   $('site-draft').addEventListener('change', () => {
     editorChanged();
     if (workbenchIsLinux && !workbenchSourceOnly && article && !currentIsLocalDraft && article.siteDraft === false && $('site-draft').checked && token) {
@@ -4969,29 +3942,17 @@
       }).catch(() => {});
     }
   });
-  $('body').addEventListener('compositionstart', () => {
-    beforeSelection = bodySelection();
-    composing = true;
-    renderControls();
-  });
-  $('body').addEventListener('compositionend', () => {
-    composing = false;
-    recordBodyEdit('composition', beforeSelection);
-    beforeSelection = null;
-    editorChanged();
-    processPairingLink();
-  });
   $('save').addEventListener('click', () => perform(save, ui("正在保存到 Mac…")));
   document.addEventListener('keydown', event => {
     if (event.defaultPrevented || event.isComposing || composing || document.querySelector('dialog[open]')) return;
-    if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'k' && token) {
+    const editing = canEditBody() && document.activeElement === $('body') && !$('body').readOnly && !$('body').disabled;
+    const action = token && window.RepoPressEditor.shortcutAction(event, editing);
+    if (action) {
       event.preventDefault();
-      if (!search.isOpen() && !document.querySelector('dialog[open]')) search.openSearch('workspace');
-      return;
-    }
-    if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key === '/' && token) {
-      event.preventDefault();
-      if (!document.querySelector('dialog[open]')) search.openShortcuts();
+      if (event.repeat) return;
+      if (action === 'palette') search.openSearch('workspace');
+      else if (action === 'shortcuts') search.openShortcuts();
+      else applyFormat(action);
       return;
     }
     if (event.key === 'Escape' && $('taskCenterPanel') && !$('taskCenterPanel').classList.contains('hidden')) {
@@ -5012,7 +3973,7 @@
       dismissWritingContextMenu();
       return;
     }
-    if (!areas.writing || event.isComposing || composing) return;
+    if (!areas.writing || $('editor').hidden || event.isComposing || composing) return;
     if (event.key === 'Escape' && $('editor-find-bar') && !$('editor-find-bar').hidden) {
       event.preventDefault();
       closeEditorFindBar(true);
@@ -5049,7 +4010,6 @@
       if (!event.shiftKey && key === 'i') { event.preventDefault(); applyFormat('italic'); return; }
       if (!event.shiftKey && key === 'e') { event.preventDefault(); applyFormat('code'); return; }
       if (event.shiftKey && key === 'x') { event.preventDefault(); applyFormat('strike'); return; }
-      if (event.shiftKey && key === 'k') { event.preventDefault(); applyFormat('link'); return; }
     }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's' && article) {
       event.preventDefault();
@@ -5193,7 +4153,6 @@
     btn?.setAttribute('aria-expanded', 'false');
   });
 
-  let hiddenAt = 0;
 
   function sameBaselineDocument(a, b) {
     if (!a || !b) return false;
@@ -5234,8 +4193,7 @@
 
   async function returnedToPage() {
     if (document.visibilityState !== 'visible' || !token || checkingAreas || busy || composing) return;
-    const wasHiddenMs = hiddenAt ? Date.now() - hiddenAt : 0;
-    hiddenAt = 0;
+    const wasHiddenMs = browserSession.takeHiddenDuration();
     if (!transport.isSSEActive()) startSSE();
     else if (wasHiddenMs >= 15000) transport.reconnectSSEIfStale(15000);
     else transport.reconnectSSEIfStale(35000);
@@ -5285,24 +4243,6 @@
       });
     } else void returnedToPage();
   });
-  window.addEventListener('pagehide', () => { hiddenAt = Date.now(); stash(); stopSSE(); });
-  window.addEventListener('pageshow', event => {
-    if (event.persisted) void returnedToPage();
-  });
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); stash(); }
-    else void returnedToPage();
-  });
-  window.addEventListener('focus', () => { void returnedToPage(); });
-  window.addEventListener('hashchange', receivePairingLink);
-  window.addEventListener('beforeunload', event => {
-    const pendingMemoryCopy = [...failedWrites].some(key => key.startsWith(recoveryPrefix) && memory.get(key));
-    if (changed() || areas.dirty || pendingMemoryCopy) {
-      stash();
-      event.preventDefault();
-      event.returnValue = '';
-    }
-  });
 
   window.workbenchBridge = {
     getSiteID: () => currentSiteID,
@@ -5314,7 +4254,7 @@
     getSummaryEl: () => $('edit-summary'),
     getTagsEl: () => $('edit-tags'),
     getSlugEl: () => $('edit-slug'),
-    getToken: () => token,
+    getToken: () => pairing.active() ? token : null,
     markDirty: () => editorChanged(),
     renderPreview: () => {
       if (writing.live) writing.changed(false);
@@ -5413,13 +4353,5 @@
 
   initSplitters();
   renderTaskCenter();
-  renderControls();
-  if (!token && deviceKey() && !new URLSearchParams(location.hash.slice(1)).has('code')) {
-    token = deviceSession;
-  }
-  if (token) {
-    initialWorkspacePending = true;
-    void openInitialWorkspace().finally(startSSE);
-  }
-  receivePairingLink();
+  lifecycle.start();
 })();

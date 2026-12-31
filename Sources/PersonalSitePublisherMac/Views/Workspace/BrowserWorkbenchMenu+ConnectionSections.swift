@@ -187,6 +187,10 @@ extension BrowserWorkbenchMenu {
           .accessibilityLabel("设备配对二维码")
           .accessibilityIdentifier("browser-workbench-pairing-qr")
       }
+      Text("用另一台设备扫码，或在浏览器中打开一次性链接。")
+        .font(.workbenchMetadata)
+        .foregroundStyle(.workbenchSecondary)
+        .multilineTextAlignment(.center)
       if let host = url.host() {
         let portSuffix = url.port.map { ":\($0)" } ?? ""
         Text(verbatim: "\(url.scheme ?? "https")://\(host)\(portSuffix)")
@@ -228,9 +232,12 @@ extension BrowserWorkbenchMenu {
   }
 
   func generatePairingFromSettings() {
-    let address = configuredAddress
-    let http = currentMethod == .http
-    let identity = currentMethod == .tls ? identityID : nil
+    startPairing(
+      address: configuredAddress, identity: currentMethod == .tls ? identityID : nil,
+      http: currentMethod == .http)
+  }
+
+  func startPairing(address: String, identity: String?, http: Bool) {
     Task {
       await browser.connect(
         coordinator, remote: true, address: address, lanIdentityID: identity, directHTTP: http)
@@ -258,22 +265,31 @@ extension BrowserWorkbenchMenu {
 
   var connectionSettings: some View {
     VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
-      Text("配对设备可以访问当前站点的文章、图片和页面，以及此工作区的资料库和 RSS，并可确认单篇发布。")
-        .font(.workbenchBody).foregroundStyle(.workbenchSecondary)
-      Picker("连接方式", selection: method) {
-        Text("Tailscale / HTTPS 代理").tag(ConnectionMethod.proxy)
-        Text("局域网 HTTPS").tag(ConnectionMethod.tls)
-        Text("局域网 HTTP").tag(ConnectionMethod.http)
+      Picker("连接场景", selection: connectionScene) {
+        Text("同一 Wi-Fi").tag(ConnectionScene.nearby)
+        Text("跨网络远程写作").tag(ConnectionScene.remote)
       }
-      .pickerStyle(.menu)
-      .onChange(of: currentMethod) { _, _ in
-        if browser.running || browser.starting { browser.stop() }
-        browser.clearConnectionFailure()
+      .pickerStyle(.segmented)
+      .labelsHidden()
+      .accessibilityLabel("连接场景")
+      .accessibilityIdentifier("browser-workbench-connection-scene")
+      if currentMethod == .proxy {
+        BrowserWorkbenchRemoteWritingGuide(pasteboard: pasteboard)
+      } else {
+        Text("让手机或平板与 Mac 连接同一可信网络，然后扫码。")
+          .font(.workbenchMetadata)
+          .foregroundStyle(.workbenchSecondary)
+        Toggle(
+          "使用本机 HTTPS 证书",
+          isOn: Binding(
+            get: { currentMethod == .tls },
+            set: { method.wrappedValue = $0 ? .tls : .http })
+        )
+        .accessibilityIdentifier("browser-workbench-wifi-https")
       }
-      if directHTTP {
-        Text("HTTP 会明文传输工作区内容和设备凭据。请仅在自己的可信局域网使用。")
-          .font(.workbenchBody).foregroundStyle(.workbenchSecondary)
-      } else if directLAN {
+      if currentMethod == .http {
+        plainHTTPWarning
+      } else if currentMethod == .tls {
         Text("输入带端口的局域网地址，例如 https://studio.local:18462。设备须信任与此名称匹配的证书。")
           .font(.workbenchBody).foregroundStyle(.workbenchSecondary)
         Button(identities.isEmpty ? "选择钥匙串中的服务器证书" : "刷新钥匙串证书") {
@@ -290,26 +306,40 @@ extension BrowserWorkbenchMenu {
             .foregroundStyle(.workbenchSecondary)
         }
         if let identityMessage { Text(verbatim: identityMessage).font(.workbenchBody) }
-      } else {
-        Text(
-          "将受信任的 HTTPS 入口转发到本机 127.0.0.1:18461。使用 Tailscale 时，可在这台 Mac 上运行 tailscale serve 18461。"
-        )
-        .font(.workbenchBody).foregroundStyle(.workbenchSecondary).fixedSize(
-          horizontal: false, vertical: true)
       }
       Group {
-        if directHTTP {
+        switch currentMethod {
+        case .http:
           TextField("设备访问地址", text: $httpAddress)
             .accessibilityLabel("设备访问地址")
-        } else {
+        case .tls:
+          TextField(
+            "设备访问的 HTTPS 地址",
+            text: Binding(get: { lanAddress ?? remoteAddress }, set: { lanAddress = $0 })
+          )
+          .accessibilityLabel("设备访问的 HTTPS 地址")
+        case .proxy:
           TextField("设备访问的 HTTPS 地址", text: $remoteAddress)
             .accessibilityLabel("设备访问的 HTTPS 地址")
         }
       }
       .textFieldStyle(.roundedBorder)
+      if currentMethod == .http {
+        Text("扫码后无法打开时，改用这台 Mac 的局域网 IP 和端口，例如 http://192.168.1.20:18463。")
+          .font(.workbenchMetadata)
+          .foregroundStyle(.workbenchSecondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      pairingScopeHint
+      if browser.running { connectionChangeHint }
       Button("生成配对码", action: generatePairingFromSettings)
         .disabled(browserActionsDisabled || !hasConnectionSettings)
-      trustedLANAutoApprovalToggles
+        .accessibilityIdentifier("browser-workbench-pair-from-settings")
+      if currentMethod == .tls {
+        DisclosureGroup("受信任设备权限") {
+          trustedLANAutoApprovalToggles
+        }
+      }
       if browser.running || browser.hasRememberedDevices {
         Button("撤销所有设备连接") { browser.revoke() }
       }

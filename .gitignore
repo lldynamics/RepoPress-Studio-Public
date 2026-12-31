@@ -18,6 +18,12 @@ output/
 docs/release-evidence/snapshots/
 *.xcuserstate
 
+# Local translation fragments already merged into the reviewed dictionary.
+/script/archive/ui-translations/ui_reviewed_phase1_translations_1226.json
+/script/archive/ui-translations/ui_reviewed_phase2_more_translations_1226.json
+/script/archive/ui-translations/ui_reviewed_phase2_translations_1226.json
+/script/archive/ui-translations/ui_reviewed_phase3_translations_1226.json
+
 # Local environment and credential material.
 .env
 .env.*

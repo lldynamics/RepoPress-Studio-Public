@@ -13,7 +13,15 @@ struct MacMarkdownEditorToolbar: View {
   let columnGeometry: MarkdownEditorColumnGeometry?
   let isSelectionAIActionRunning: Bool
   let actions: MarkdownEditorToolbarActions
-  let formattingToolbar: MacMarkdownFormattingToolbar
+  private let baseFormattingToolbar: MacMarkdownFormattingToolbar
+  @AppStorage(MarkdownFormattingToolSelection.storageKey) private var formattingToolData = Data()
+  @State private var isCustomizingFormatting = false
+
+  private var formattingToolbar: MacMarkdownFormattingToolbar {
+    var toolbar = baseFormattingToolbar
+    toolbar.tools = MarkdownFormattingToolSelection(data: formattingToolData)
+    return toolbar
+  }
   @EnvironmentObject private var zenModeController: ZenModeController
   @Environment(\.workbenchAccentColor) private var editorAccentColor
   @Environment(\.openSettings) private var openSettings
@@ -46,7 +54,7 @@ struct MacMarkdownEditorToolbar: View {
     self.columnGeometry = columnGeometry
     self.isSelectionAIActionRunning = isSelectionAIActionRunning
     self.actions = actions
-    self.formattingToolbar = formattingToolbar
+    baseFormattingToolbar = formattingToolbar
   }
 
   @AppStorage("writing.compactFormatting") private var compactFormatting = false
@@ -54,6 +62,10 @@ struct MacMarkdownEditorToolbar: View {
     MarkdownEditorColumnLayout(preferredBodyWidth: CGFloat(bodyWidth), geometry: columnGeometry) {
       HStack(spacing: WorkbenchSpacing.tight) {
         editingTools
+          .popover(isPresented: $isCustomizingFormatting) {
+            MarkdownFormattingToolsPopover(data: $formattingToolData)
+          }
+        MarkdownEditorComfortControl()
         tabAccessory
       }
     }
@@ -82,6 +94,7 @@ struct MacMarkdownEditorToolbar: View {
     )
     .onChange(of: draftID) { _, _ in
       isVersionHistoryPresented = false
+      isCustomizingFormatting = false
     }
     .popover(isPresented: $isPublishAssetPickerPresented) {
       MacMarkdownPublishAssetPickerPopover(
@@ -97,32 +110,7 @@ struct MacMarkdownEditorToolbar: View {
       )
     }
 
-    .onKeyPress(.tab) {
-      zenModeController.beginKeyboardNavigation()
-      return .ignored
-    }
-    .onKeyPress(.leftArrow) {
-      zenModeController.beginKeyboardNavigation()
-      return .ignored
-    }
-    .onKeyPress(.rightArrow) {
-      zenModeController.beginKeyboardNavigation()
-      return .ignored
-    }
-    .onKeyPress(.upArrow) {
-      zenModeController.beginKeyboardNavigation()
-      return .ignored
-    }
-    .onKeyPress(.downArrow) {
-      zenModeController.beginKeyboardNavigation()
-      return .ignored
-    }
-    .onExitCommand {
-      zenModeController.endKeyboardNavigation()
-    }
-    .onDisappear {
-      zenModeController.endKeyboardNavigation()
-    }
+    .zenModeKeyboardNavigation(zenModeController)
   }
 
   private var editingTools: some View {
@@ -150,9 +138,11 @@ struct MacMarkdownEditorToolbar: View {
     HStack(spacing: WorkbenchSpacing.tight) {
       undoRedoTools
       Divider().frame(height: WorkbenchIconSize.prominent)
-      formattingTools(layout: formattingLayout)
-        .layoutPriority(1)
-      Divider().frame(height: WorkbenchIconSize.prominent)
+      if formattingLayout != .essential || !formattingToolbar.tools.pinned.isEmpty {
+        formattingTools(layout: formattingLayout)
+          .layoutPriority(1)
+        Divider().frame(height: WorkbenchIconSize.prominent)
+      }
       writingTools(isCollapsed: collapsesWritingTools, groupsInMenu: formattingLayout == .essential)
     }
   }
@@ -381,7 +371,7 @@ struct MacMarkdownEditorToolbar: View {
     }
     .menuStyle(.borderlessButton)
     .menuIndicator(.hidden)
-    .help(String(localized: "更多操作：专注模式、编辑器设置、历史版本、导出、打印、分享与快捷键说明"))
+    .help(String(localized: "专注模式、历史版本、导出、打印、分享与快捷键说明"))
     .accessibilityLabel(String(localized: "更多操作"))
     .accessibilityIdentifier("markdown-editor-more-actions-menu")
   }
@@ -390,10 +380,15 @@ struct MacMarkdownEditorToolbar: View {
   private var moreActions: some View {
     findReplaceButton(showsTitle: true)
     splitPreviewButton(showsTitle: true)
+    Button {
+      isCustomizingFormatting = true
+    } label: {
+      Label("自定义写作工具", systemImage: "slider.horizontal.3")
+    }
+    .accessibilityIdentifier("markdown-customize-formatting-tools")
     MarkdownFocusModeToggles(isActive: $isFocusModeActive)
     liveEditingButton(showsTitle: true)
     liveEditingHistoryButton(showsTitle: true)
-    MarkdownEditorComfortControl(showsTitle: true)
     Divider()
     versionHistoryButton(showsTitle: true)
     exportMenuButton(showsTitle: true)

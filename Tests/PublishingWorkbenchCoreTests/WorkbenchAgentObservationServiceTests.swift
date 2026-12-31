@@ -105,6 +105,25 @@ final class WorkbenchAgentObservationServiceTests: XCTestCase {
     XCTAssertFalse(inspection.networkWasVerified)
   }
 
+  func testStaticLinkInspectionIndexesUnclosedLabelsAndPreservesNestedEscapes() throws {
+    let service = WorkbenchAgentStaticLinkInspectionService()
+    let prefix = String(repeating: "[<", count: 30_000)
+    let remaining = #"[a [b\]c] d](doc.md) [label][id]"#
+    let inspection = try XCTUnwrap(service.inspect(markdown: prefix + remaining))
+    XCTAssertEqual(
+      inspection.diagnostics.count, WorkbenchAgentStaticLinkInspectionService.maximumDiagnosticCount
+    )
+    XCTAssertEqual(inspection.references.map(\.destination), ["doc.md", "[id]"])
+    XCTAssertEqual(inspection.references.first?.label, #"a [b\]c] d"#)
+    XCTAssertEqual(inspection.references.first?.sourceOffset, prefix.count)
+    let autolink = try XCTUnwrap(
+      service.inspect(
+        markdown: "<https://example.com/" + String(repeating: "x", count: 6_000) + ">"))
+    XCTAssertEqual(
+      autolink.references.first?.destination.count,
+      WorkbenchAgentStaticLinkInspectionService.maximumOutputTextLength)
+  }
+
   func testStaticLinkInspectionBoundsHugeInput() throws {
     let markdown = String(repeating: "[link](https://example.com)\n", count: 10_000)
     let inspection = try XCTUnwrap(

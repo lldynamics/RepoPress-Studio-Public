@@ -10,6 +10,29 @@ BUNDLE_OUTPUT_LOCK_OWNER_FILE=""
 BUNDLE_OUTPUT_LOCK_TOKEN=""
 BUNDLE_OUTPUT_LOCK_OWNED=0
 
+validated_bundle_output_directory() {
+  python3 -I -B - "$@" <<'PYTHON'
+from pathlib import Path
+import sys
+import unicodedata
+
+root, directory, name = sys.argv[1:]
+def invalid(text):
+    return not text.strip() or any(unicodedata.category(c) == "Cc" for c in text)
+
+if invalid(name) or "/" in name or ".." in name or name == "." or invalid(directory):
+    raise SystemExit("invalid bundle output name or directory")
+dist = Path(directory).resolve()
+bundle = dist / (name + ".app")
+protected = (Path("/"), Path.home().resolve(), Path(root).resolve())
+if invalid(str(dist)) or dist in protected or any(
+    item.exists() and dist.exists() and dist.samefile(item) for item in protected
+) or bundle.is_symlink() or bundle.resolve().parent != dist:
+    raise SystemExit("unsafe bundle output location")
+print(dist)
+PYTHON
+}
+
 bundle_output_lock_path() {
   local app_bundle="$1"
   printf '%s.build-lock\n' "$app_bundle"

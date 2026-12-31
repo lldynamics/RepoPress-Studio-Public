@@ -49,19 +49,17 @@ extension WorkbenchStore {
       try repairService.validatePreviewDiskBaseline(preview, report: report)
       updates[preview.draftID] = try repairService.applying(preview, to: current)
     }
-    guard prepareRetainedBatchRecoveryVersions(for: Set(updates.keys)) != nil,
-      flushPendingChanges()
-    else { throw AssetReferenceRepairError.recoveryUnavailable }
-    for preview in previews {
-      guard let current = draft(for: preview.draftID) else {
-        throw AssetReferenceRepairError.stalePreview
+    guard flushPendingChanges() else { throw AssetReferenceRepairError.recoveryUnavailable }
+    let applied = try applyReviewedDraftBatch(updates) {
+      for preview in previews {
+        guard let current = draft(for: preview.draftID) else {
+          throw AssetReferenceRepairError.stalePreview
+        }
+        try repairService.validatePreviewDiskBaseline(preview, report: report)
+        _ = try repairService.applying(preview, to: current)
       }
-      try repairService.validatePreviewDiskBaseline(preview, report: report)
-      _ = try repairService.applying(preview, to: current)
     }
-    guard applyImageBatchDraftUpdates(updates) else {
-      throw AssetReferenceRepairError.stalePreview
-    }
+    guard applied else { throw AssetReferenceRepairError.recoveryUnavailable }
     let persisted = flushPendingChanges()
     return AssetReferenceRepairApplyResult(
       appliedDraftIDs: updates.keys.sorted { $0.uuidString < $1.uuidString },

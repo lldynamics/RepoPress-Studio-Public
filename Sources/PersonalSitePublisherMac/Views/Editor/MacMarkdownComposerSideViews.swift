@@ -51,7 +51,9 @@ struct MarkdownShortcutHelpPanel: View {
           (String(localized: "文章后退"), "⌘["),
           (String(localized: "文章前进"), "⌘]"),
           (String(localized: "粘贴 URL 为链接"), String(localized: "选中文字后按 ⌘V")),
+          (String(localized: "粘贴 CSV/TSV 转表格"), String(localized: "至少两行两列，按 ⌘V")),
           (String(localized: "粘贴截图"), "⌘V"),
+          (String(localized: "双文档同步滚动"), String(localized: "并排对照 → 同步滚动")),
         ]
       ),
       (
@@ -89,11 +91,26 @@ struct MarkdownShortcutHelpPanel: View {
         String(localized: "AI 与工具"),
         [
           (String(localized: "请求 AI 续写"), "⌥\\"),
+          (String(localized: "按词采纳 AI 续写"), "⌥→"),
+          (String(localized: "按句采纳 AI 续写"), "⌥↓"),
           (String(localized: "采纳 AI 续写"), "⇥"),
           (String(localized: "丢弃 AI 续写"), "Esc"),
           (String(localized: "改写选中文本"), "⌥⌘R"),
           (String(localized: "打开 AI 助手"), "⌥⌘A"),
           (String(localized: "复制上下文 Prompt"), String(localized: "AI > 复制上下文 Prompt")),
+        ]
+      )
+    )
+    groups.append(
+      (
+        String(localized: "AI 修改审阅（聚焦“键盘审阅”时）"),
+        [
+          (String(localized: "上一个"), "K"),
+          (String(localized: "下一个"), "J"),
+          (String(localized: "选择应用"), "Y"),
+          (String(localized: "取消选择"), "N"),
+          (String(localized: "应用所选修改"), "⌘↩"),
+          (String(localized: "退出"), "Esc"),
         ]
       )
     )
@@ -119,6 +136,7 @@ struct MarkdownShortcutHelpPanel: View {
           TextField("搜索命令或按键", text: $searchText)
             .textFieldStyle(.plain)
             .accessibilityLabel("搜索命令或按键")
+            .accessibilityIdentifier("markdown-shortcut-search")
           if !searchText.isEmpty {
             Button {
               searchText = ""

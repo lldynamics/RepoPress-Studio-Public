@@ -282,12 +282,23 @@ final class WorkspaceModelsTests: XCTestCase {
     XCTAssertEqual(customConfig.capabilitySupport(for: .visionInput), .unknown)
     XCTAssertFalse(customConfig.supportsImageInput)
 
-    let openAICompatibleConfig = AIProviderConfig(
+    var openAICompatibleConfig = AIProviderConfig(
       preset: .openAICompatible,
       baseURL: "https://api.openai.com/v1",
-      model: "gpt-4.1-mini",
+      model: "unprobed-model",
       requiresAPIKey: true
     )
+    XCTAssertEqual(openAICompatibleConfig.capabilitySupport(for: .visionInput), .unknown)
+    XCTAssertFalse(openAICompatibleConfig.supportsImageInput)
+
+    // A legacy selection resolves to the vision-capable replacement only on
+    // the official endpoint. A gateway with the same model name needs a probe.
+    openAICompatibleConfig.model = "gpt-4.1-mini"
+    XCTAssertEqual(openAICompatibleConfig.normalizedModel, "gpt-6-luna")
+    XCTAssertEqual(openAICompatibleConfig.capabilitySupport(for: .visionInput), .supported)
+    XCTAssertTrue(openAICompatibleConfig.supportsImageInput)
+    openAICompatibleConfig.baseURL = "https://gateway.example/v1"
+    XCTAssertEqual(openAICompatibleConfig.normalizedModel, "gpt-4.1-mini")
     XCTAssertEqual(openAICompatibleConfig.capabilitySupport(for: .visionInput), .unknown)
     XCTAssertFalse(openAICompatibleConfig.supportsImageInput)
 

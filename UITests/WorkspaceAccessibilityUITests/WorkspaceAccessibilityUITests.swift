@@ -481,7 +481,12 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
     let readyOrSetup = XCTNSPredicateExpectation(
       predicate: NSPredicate { _, _ in sidebar.exists || setup.exists }, object: application)
     XCTAssertEqual(XCTWaiter.wait(for: [readyOrSetup], timeout: 20), .completed)
-    if setup.exists {
+    let writeLocal = element(identifier: "first-run-write-local-draft")
+    if setup.exists && writeLocal.exists {
+      assertUniqueIdentifier("first-run-write-local-draft")
+      XCTAssertTrue(writeLocal.isEnabled)
+      writeLocal.click()
+    } else if setup.exists {
       assertUniqueIdentifier("workbench-data-root-use-recommended")
       let recommended = element(identifier: "workbench-data-root-use-recommended")
       XCTAssertTrue(recommended.isEnabled)
@@ -509,22 +514,15 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
     let helpMenu = application.menuBars.menuBarItems["帮助"]
     XCTAssertTrue(helpMenu.waitForExistence(timeout: 10))
     clickMenuCommand("打开设置向导…", in: helpMenu)
-    XCTAssertTrue(application.buttons["连接已有仓库"].waitForExistence(timeout: 10))
+    XCTAssertTrue(element(identifier: "first-run-choose-blog-folder").waitForExistence(timeout: 10))
   }
 
   func completeFirstRunRepositorySetup(
     at repositoryRoot: URL, replacingExistingRepository: Bool = true
   ) {
-    let connect = application.buttons["连接已有仓库"]
-    XCTAssertTrue(connect.isHittable)
-    connect.click()
-    let continueButton = application.buttons["继续"]
-    XCTAssertTrue(continueButton.waitForExistence(timeout: 5))
-    continueButton.click()
-
-    let chooseRepository = application.buttons[
-      replacingExistingRepository ? "更换本地仓库" : "选择本地仓库"]
+    let chooseRepository = element(identifier: "first-run-choose-blog-folder")
     XCTAssertTrue(chooseRepository.waitForExistence(timeout: 5))
+    XCTAssertTrue(chooseRepository.isHittable)
     chooseRepository.click()
     // The native picker is a nested sheet on current macOS, with its own
     // stable AppKit identifier; the setup wizard is the outer sheet.
@@ -576,6 +574,11 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
       application.staticTexts["Zola"].exists, "The selected fixture must be detected as Zola.")
     finish.click()
 
+    if !replacingExistingRepository {
+      XCTAssertTrue(element(identifier: "first-run-writing-handoff").waitForExistence(timeout: 15))
+      XCTAssertFalse(application.buttons["应用并开始写作"].firstMatch.exists)
+      return
+    }
     let alert = application.alerts.firstMatch
     let apply: XCUIElement
     if alert.waitForExistence(timeout: 3) {
@@ -709,18 +712,48 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
       .matching(NSPredicate(format: "label BEGINSWITH %@", "\(title) ·")).firstMatch
   }
 
+  // AX can expose a control before it can receive an event. Poll the current
+  // query, not a saved index from an earlier toolbar or menu layout.
+  func waitForUIState(timeout: TimeInterval, _ ready: () -> Bool) -> Bool {
+    let deadline = ContinuousClock.now + .seconds(timeout)
+    while !ready() {
+      guard ContinuousClock.now < deadline else { return false }
+      RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+    }
+    return true
+  }
+
+  func bringWorkbenchForward(file: StaticString = #filePath, line: UInt = #line) -> Bool {
+    let state = application.state
+    if state == .runningForeground { return true }
+    // activate() would relaunch a crashed app and invalidate the window checks.
+    guard state != .notRunning else {
+      XCTFail("The workbench exited during the interaction.", file: file, line: line)
+      return false
+    }
+    application.activate()
+    guard application.wait(for: .runningForeground, timeout: 5) else {
+      XCTFail("The workbench did not become the foreground application.", file: file, line: line)
+      return false
+    }
+    return true
+  }
+
   // Capture windows can overlap exactly. Select their distinct titles in the
   // Window menu and verify identity instead of relying on the system shortcut.
   func activateWindow(_ window: XCUIElement) {
-    application.activate()
-    if application.windows.firstMatch.identifier != window.identifier {
+    let targetID = window.identifier
+    XCTAssertFalse(targetID.isEmpty)
+    guard bringWorkbenchForward() else { return }
+    if application.windows.firstMatch.identifier != targetID {
       let windowTitle = window.title
       XCTAssertFalse(windowTitle.isEmpty)
       clickMenuCommand(windowTitle, in: application.menuBars.menuBarItems["窗口"])
     }
     let frontmost = XCTNSPredicateExpectation(
       predicate: NSPredicate { _, _ in
-        self.application.windows.firstMatch.identifier == window.identifier
+        self.application.state == .runningForeground
+          && self.application.windows.firstMatch.identifier == targetID
       }, object: application)
     XCTAssertEqual(
       XCTWaiter.wait(for: [frontmost], timeout: 5), .completed,
@@ -744,33 +777,65 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
   }
 
   func openAssistantFromMenu() {
-    application.activate()
     let menu = application.menuBars.menuBarItems["AI"]
     clickMenuCommand("打开 AI 助手", in: menu)
   }
 
   func clickMenuCommand(
-    _ title: String, in menu: XCUIElement, file: StaticString = #filePath, line: UInt = #line
+    _ title: String, in menu: XCUIElement, submenu: String? = nil,
+    file: StaticString = #filePath, line: UInt = #line
   ) {
-    let matches = menu.menuItems.matching(NSPredicate(format: "title == %@", title))
-    let action = matches.firstMatch
-    XCTAssertTrue(action.waitForExistence(timeout: 5), title, file: file, line: line)
-    XCTAssertEqual(matches.count, 1, title, file: file, line: line)
-    guard menu.elementType == .menuBarItem else {
-      // Native traversal is needed for nested submenus.
-      XCTAssertTrue(action.isEnabled, title, file: file, line: line)
-      action.click()
+    // AppKit can rebuild the menu while focus changes. Reacquire the path
+    // only before sending Return. Never repeat a dispatched command.
+    for _ in 0..<2 {
+      guard bringWorkbenchForward(file: file, line: line) else { return }
+      guard openMenuBarItem(menu) else { continue }
+      var parent = menu
+      if let submenu {
+        let branches = menu.menuItems.matching(NSPredicate(format: "title == %@", submenu))
+        let branch = branches.firstMatch
+        guard branch.waitForExistence(timeout: 5), branches.count == 1,
+          highlight(branch, in: menu, menuBarItem: menu)
+        else { continue }
+        // Hover may have opened the submenu already. A second click can
+        // close it before the native picker command is reached.
+        let child = branch.menuItems.matching(NSPredicate(format: "title == %@", title)).firstMatch
+        let submenuOpen = waitForUIState(timeout: 0.5) {
+          child.exists && (child.isHittable || child.isSelected)
+        }
+        if !submenuOpen {
+          guard application.state == .runningForeground, menu.isSelected, branch.isSelected else {
+            continue
+          }
+          application.typeKey(.rightArrow, modifierFlags: [])
+        }
+        parent = branch
+      }
+      let matches = parent.menuItems.matching(NSPredicate(format: "title == %@", title))
+      let action = matches.firstMatch
+      guard action.waitForExistence(timeout: 5), matches.count == 1,
+        waitForUIState(timeout: 10, { action.exists && action.isEnabled }),
+        highlight(action, in: parent, menuBarItem: menu)
+      else { continue }
+      application.typeKey(.return, modifierFlags: [])
       return
     }
+    XCTFail("Could not select the unique enabled menu command: \(title)", file: file, line: line)
+  }
+
+  private func openMenuBarItem(_ menu: XCUIElement) -> Bool {
+    guard menu.waitForExistence(timeout: 5), menu.isEnabled else { return false }
     // A focused editor can insert or remove Format as the menu opens.
     // Track the actual highlighted menu and row instead of a stale hit point.
-    menu.click()
+    if !menu.isSelected { menu.click() }
     for _ in 0..<4 {
-      if menu.isSelected { break }
+      guard application.state == .runningForeground else { return false }
+      if menu.isSelected { return true }
       let selected = application.menuBars.menuBarItems.matching(
         NSPredicate(format: "isSelected == true")
       ).firstMatch
-      if selected.exists {
+      if selected.waitForExistence(timeout: 0.5) {
+        if menu.isSelected { return true }
         let direction: XCUIKeyboardKey =
           selected.frame.midX < menu.frame.midX
           ? .rightArrow : .leftArrow
@@ -779,49 +844,78 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
         menu.click()
       }
     }
-    XCTAssertTrue(menu.isSelected, title, file: file, line: line)
-    // Validate only once AppKit has refreshed the open menu for the key window.
-    let enabled = XCTNSPredicateExpectation(
-      predicate: NSPredicate(format: "enabled == true"), object: action)
-    XCTAssertEqual(
-      XCTWaiter.wait(for: [enabled], timeout: 10), .completed, title, file: file, line: line)
-    XCTAssertTrue(action.isEnabled, title, file: file, line: line)
-    activateOpenMenuItem(action, in: menu, file: file, line: line)
+    return menu.isSelected
+  }
+
+  private func highlight(
+    _ action: XCUIElement, in menu: XCUIElement, menuBarItem: XCUIElement? = nil
+  ) -> Bool {
+    func canNavigate() -> Bool {
+      application.state == .runningForeground && (menuBarItem?.isSelected ?? true)
+        && action.exists && action.isEnabled
+    }
+    guard canNavigate() else { return false }
+    if !action.isSelected && action.isHittable && !action.frame.isEmpty {
+      action.hover()
+      // Selection follows the pointer asynchronously. Sending Down too
+      // early steps past the intended row.
+      _ = waitForUIState(timeout: 0.5) { !action.exists || action.isSelected }
+    }
+    for _ in 0..<max(1, menu.menuItems.count) {
+      guard canNavigate() else { return false }
+      if action.isSelected { return true }
+      application.typeKey(.downArrow, modifierFlags: [])
+    }
+    return canNavigate() && action.isSelected
   }
 
   func activateOpenMenuItem(
     _ action: XCUIElement, in menu: XCUIElement, file: StaticString = #filePath, line: UInt = #line
   ) {
-    // Point at the live item when its pop-up has a usable frame. Native
-    // keyboard traversal remains necessary for offscreen menu implementations.
-    if action.isHittable && !action.frame.isEmpty { action.hover() }
-    for _ in 0...menu.menuItems.count {
-      if action.isSelected { break }
-      application.typeKey(.downArrow, modifierFlags: [])
-    }
-    guard action.isSelected && action.isEnabled && (menu.elementType != .menuBarItem || menu.isSelected)
-    else {
-      XCTFail("Menu command was not selectable: \(action.title)", file: file, line: line)
+    guard highlight(action, in: menu) else {
+      XCTFail("Menu command was not selectable.", file: file, line: line)
       return
     }
     application.typeKey(.return, modifierFlags: [])
   }
 
-  /// Opens 发布检查 from the publish menu; narrow windows show it as a sheet.
+  /// Opens the article checks through the toolbar's publish menu.
   func showPublishChecks() {
-    let menu = element(identifier: "workspace-publish-menu")
-    XCTAssertTrue(menu.waitForExistence(timeout: 10))
-    // A native popup may be attached to the app or its toolbar button.
-    // Reopen only when no menu appeared, never after dispatching the action.
-    let item = application.menuItems["查看发布检查"].firstMatch
-    for _ in 0..<3 {
-      application.activate()
-      menu.click()
-      if item.waitForExistence(timeout: 2) {
-        XCTAssertTrue(item.isEnabled)
-        item.click()
-        return
+    // SwiftUI can put the same identifier on the button and its inner menu.
+    let controls = [application.menuButtons, application.popUpButtons, application.buttons]
+      .map { $0.matching(identifier: "workspace-publish-menu").firstMatch }
+    let title = "查看发布检查"
+    let predicate = NSPredicate(format: "title == %@ OR label == %@", title, title)
+    func button() -> XCUIElement? {
+      controls.first { $0.exists && $0.isEnabled && $0.isHittable }
+    }
+    guard bringWorkbenchForward() else { return }
+    guard waitForUIState(timeout: 10, { button() != nil }), let menu = button() else {
+      XCTFail("The publish menu button is not ready.")
+      return
+    }
+    // A detached AppKit popup may appear under the app instead of the button.
+    // Ignore hidden items and only accept one target in the live menu.
+    let scoped = menu.menuItems.matching(predicate)
+    let detached = application.menuItems.matching(predicate)
+    func currentItem() -> XCUIElement? {
+      for matches in [scoped, detached] where matches.count == 1 {
+        let item = matches.firstMatch
+        if item.isHittable || item.isSelected { return item }
       }
+      return nil
+    }
+    for attempt in 0..<3 {
+      guard bringWorkbenchForward() else { return }
+      if attempt == 0 || currentItem() == nil {
+        guard menu.exists && menu.isEnabled && menu.isHittable else { continue }
+        menu.click()
+      }
+      guard waitForUIState(timeout: 2, { currentItem()?.isEnabled == true }),
+        let item = currentItem(), highlight(item, in: menu)
+      else { continue }
+      application.typeKey(.return, modifierFlags: [])
+      return
     }
     XCTFail("The publish menu did not present the article checks command.")
   }

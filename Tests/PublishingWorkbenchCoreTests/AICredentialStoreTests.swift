@@ -7,6 +7,26 @@ import os
 @testable import PublishingWorkbenchCore
 
 final class AICredentialStoreTests: XCTestCase {
+  func testSharedDeletionClearsOriginFallbackAndUnboundCredentialIsNotSent() throws {
+    let fixture = try makeFixture(defaultMode: .keychain)
+    var profile = SiteProfile(
+      name: "Synthetic Site",
+      aiProviderConfig: AIProviderConfig(
+        preset: .custom, baseURL: "https://fixture.example/v1", model: "fixture",
+        requiresAPIKey: true))
+    profile.aiConnectionProfileID = nil
+    try fixture.keychain.saveAIToken("legacy-fixture", for: profile)
+    let id = UUID()
+    profile.aiConnectionProfileID = id
+    try fixture.store.saveToken("current-fixture", forConnectionProfileID: id)
+    XCTAssertNil(
+      try fixture.store.token(forConnectionProfileID: id, endpointIdentifier: "expected"))
+    XCTAssertEqual(try fixture.keychain.aiToken(for: profile), "current-fixture")
+    try fixture.keychain.deleteAIToken(for: profile)
+    XCTAssertNil(try fixture.keychain.aiToken(for: profile))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.fileURL.path))
+  }
+
   func testLocalHTTPEndpointInvalidationStillRemovesSharedAndInactiveCredentials() throws {
     let fixture = try makeFixture(defaultMode: .session)
     defer { removeFixture(at: fixture.fileURL) }

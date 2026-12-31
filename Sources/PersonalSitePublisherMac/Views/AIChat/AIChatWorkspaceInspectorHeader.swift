@@ -7,13 +7,14 @@ extension AIChatContextInspectorView {
   var currentAIModel: String? {
     let config = currentAIProviderConfig
     if ai.chatContextMode == .general {
-      return
-        displayedGeneralConversation?.selectedModel.nilIfEmpty
-        ?? AIChatModelSelectionPresentationService.presentation(
-          grade: displayedGeneralConversation?.modelGrade ?? chatState.chatModelGrade,
-          selectedModel: "",
-          config: config
-        ).activeModel
+      if let selected = displayedGeneralConversation?.selectedModel.nilIfEmpty {
+        return AIChatModelCatalog.model(for: .custom, config: config, currentModel: selected)
+      }
+      return AIChatModelSelectionPresentationService.presentation(
+        grade: displayedGeneralConversation?.modelGrade ?? chatState.chatModelGrade,
+        selectedModel: "",
+        config: config
+      ).activeModel
     } else if let draft = inspectorDraft {
       return
         AIChatModelSelectionPresentationService.presentation(

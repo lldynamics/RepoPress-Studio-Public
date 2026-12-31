@@ -158,30 +158,18 @@ public struct WorkbenchDiagnosticsExportService: Sendable {
     return sanitized
   }
 
-  public static func redactedText(_ text: String) -> String {
-    var redacted = GitCommandRunner.redactedDiagnosticText(text)
-    redacted = replace(
-      in: redacted,
-      pattern: #"(?i)\b(?:sk|rk|pk)-[A-Za-z0-9_\-]{16,}\b"#,
-      replacement: "[REDACTED_API_KEY]"
-    )
-    return redacted
-  }
-
-  private static func replace(in text: String, pattern: String, replacement: String) -> String {
-    text.replacingOccurrences(
-      of: pattern,
-      with: replacement,
-      options: .regularExpression
-    )
-  }
-
   private static func timestampString() -> String {
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [
       .withInternetDateTime, .withDashSeparatorInDate, .withColonSeparatorInTime,
     ]
     return formatter.string(from: Date()).replacingOccurrences(of: ":", with: "-")
+  }
+
+  public static func redactedText(_ text: String) -> String {
+    let bounded = String(decoding: text.utf8.prefix(16_384), as: UTF8.self)
+    return HTTPErrorResponseSanitizer.redactingCredentials(
+      in: GitCommandRunner.redactedDiagnosticText(bounded))
   }
 }
 

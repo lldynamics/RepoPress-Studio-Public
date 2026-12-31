@@ -13,6 +13,7 @@ enum WorkspaceBackupInventoryResult: Sendable {
 enum WorkspaceBackupInventoryWorker {
   static func refresh(
     folderURL: URL,
+    prefix: String,
     applicationVersion: String,
     fileManager: FileManager
   ) -> WorkspaceBackupInventoryResult {
@@ -26,7 +27,7 @@ enum WorkspaceBackupInventoryWorker {
         options: [.skipsHiddenFiles]
       ).filter { url in
         url.pathExtension.lowercased() == "psworkspacebackup"
-          && url.lastPathComponent.hasPrefix(WorkspaceBackupService.automaticBackupFilePrefix)
+          && url.lastPathComponent.hasPrefix(prefix)
       }
       // Read each date once. A selected disk may retain years of snapshots.
       var ordered: [(url: URL, modified: Date)] = []
@@ -46,11 +47,13 @@ enum WorkspaceBackupInventoryWorker {
       for (url, _) in inventoryURLs {
         guard !Task.isCancelled else { return .cancelled }
         do {
-          previews.append(
-            try WorkspaceBackupService(fileManager: fileManager).inspectBackup(
-              at: url,
-              currentApplicationVersion: applicationVersion
-            ))
+          var preview = try WorkspaceBackupService(fileManager: fileManager).inspectBackup(
+            at: url, currentApplicationVersion: applicationVersion)
+          // Enumeration can expand /var to /private/var. Keep the destination URL
+          // used at creation so refreshing the list preserves selection and identity.
+          preview.backupURL = folderURL.appendingPathComponent(
+            url.lastPathComponent, isDirectory: true)
+          previews.append(preview)
         } catch {
           invalidCount += 1
         }
@@ -136,11 +139,13 @@ enum WorkspaceBackupRetentionWorker {
 
   static func pruneAutomaticBackups(
     in folderURL: URL,
+    prefix: String,
     keeping currentURL: URL,
     now: Date,
     fileManager: FileManager = .default
   ) -> [URL] {
-    guard fileManager.fileExists(atPath: currentURL.path),
+    guard currentURL.lastPathComponent.hasPrefix(prefix),
+      fileManager.fileExists(atPath: currentURL.path),
       currentURL.deletingLastPathComponent().standardizedFileURL.path
         == folderURL.standardizedFileURL.path,
       let urls = try? fileManager.contentsOfDirectory(
@@ -152,7 +157,7 @@ enum WorkspaceBackupRetentionWorker {
 
     let candidates = urls.filter { url in
       url.pathExtension.lowercased() == "psworkspacebackup"
-        && url.lastPathComponent.hasPrefix(WorkspaceBackupService.automaticBackupFilePrefix)
+        && url.lastPathComponent.hasPrefix(prefix)
         && url.deletingLastPathComponent().standardizedFileURL.path
           == folderURL.standardizedFileURL.path
     }.sorted { lhs, rhs in

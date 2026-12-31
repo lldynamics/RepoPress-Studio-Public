@@ -108,6 +108,8 @@ extension WorkbenchPersistence {
     } catch {
       throw WorkbenchRecoveryTransactionError.primaryInstallFailed(error.localizedDescription)
     }
+    // Reclaim only byte-identical archived generations after both portable snapshots are installed.
+    retireArchivedRecordDirectories(in: archiveURL, installedSnapshot: data)
     return archiveURL
   }
 
@@ -152,13 +154,18 @@ extension WorkbenchPersistence {
   private func archiveRecoveryFiles(in parentDirectoryURL: URL, folderPrefix: String) throws -> URL
   {
     let fileManager = FileManager.default
-    let sourceURLs = [fileURL, lastKnownGoodURL, recordStoreDirectoryURL].filter {
-      fileManager.fileExists(atPath: $0.path)
-    }
-    guard !sourceURLs.isEmpty else {
+    let sourceURLs = try [fileURL, lastKnownGoodURL].filter { try storagePathExists($0) }
+    let generations = try recordDirectoriesForRecovery(markers: sourceURLs)
+    guard !sourceURLs.isEmpty || !generations.isEmpty else {
       throw WorkbenchPersistenceError.recoveryFilesUnavailable
     }
 
+    try rejectStorageSymlink(parentDirectoryURL)
+    let destination = parentDirectoryURL.standardizedFileURL.resolvingSymlinksInPath().path
+    let storeRoot = recordStoreDirectoryURL.standardizedFileURL.resolvingSymlinksInPath().path
+    guard destination != storeRoot, !destination.hasPrefix(storeRoot + "/") else {
+      throw WorkbenchPersistenceError.recoveryFilesUnavailable
+    }
     try fileManager.createDirectory(at: parentDirectoryURL, withIntermediateDirectories: true)
     let archiveURL = parentDirectoryURL.appendingPathComponent(
       "\(folderPrefix)-\(UUID().uuidString)",
@@ -167,10 +174,16 @@ extension WorkbenchPersistence {
     try fileManager.createDirectory(at: archiveURL, withIntermediateDirectories: false)
     do {
       for sourceURL in sourceURLs {
-        try fileManager.copyItem(
-          at: sourceURL,
-          to: archiveURL.appendingPathComponent(sourceURL.lastPathComponent)
-        )
+        try copyRecoveryItem(
+          sourceURL, to: archiveURL.appendingPathComponent(sourceURL.lastPathComponent))
+      }
+      if !generations.isEmpty {
+        let store = archiveURL.appendingPathComponent(recordStoreDirectoryURL.lastPathComponent)
+        try fileManager.createDirectory(at: store, withIntermediateDirectories: false)
+        for directory in generations {
+          try copyRecoveryItem(
+            directory, to: store.appendingPathComponent(directory.lastPathComponent))
+        }
       }
     } catch {
       do {

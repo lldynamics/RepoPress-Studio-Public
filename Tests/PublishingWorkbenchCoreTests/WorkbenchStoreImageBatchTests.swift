@@ -295,6 +295,37 @@ final class WorkbenchStoreImageBatchTests: XCTestCase {
     XCTAssertEqual(store.imageActionMessage, "请选择当前站点中的目标文章。")
   }
 
+  func testVisibleImageCommandsDoNotExpandEmptySelectionsOrCropCovers() throws {
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
+    let draft = ArticleDraft(
+      id: UUID(), siteProfileID: store.activeProfile.id, title: "Scope",
+      slug: "scope", bodyMarkdown: "Body", attachments: [])
+    store.setDrafts([draft])
+    store.setSelectedDraftID(draft.id)
+    XCTAssertEqual(store.visibleDrafts.map(\.id), [draft.id])
+    let targets: [any ImageBatchCommands] = [store, store.imageWorkbench, store.imageStore]
+    for target in targets {
+      for op: ImageBatchOperation in [
+        .removePrivacyMetadata, .optimizeJPEG, .convertWebP, .optimizeSVG, .resizeLargeImages,
+      ] {
+        store.imageWorkbench.setActionMessage("unchanged")
+        target.processVisibleDraftImages(
+          op, includedAttachmentIDsByDraftID: [draft.id: [], UUID(): [UUID()]])
+        XCTAssertFalse(store.imageWorkbench.isProcessingBatch)
+        XCTAssertEqual(store.imageActionMessage, "没有可处理的文章。")
+      }
+      store.imageWorkbench.setActionMessage("unchanged")
+      target.processVisibleDraftImages(.cropCover16By9, includedAttachmentIDsByDraftID: nil)
+      XCTAssertEqual(store.imageActionMessage, "unchanged")
+      target.processSelectedDraftImages(.cropCover16By9)
+      XCTAssertEqual(store.imageActionMessage, "请先设置封面图，再裁剪 16:9 封面。")
+      XCTAssertFalse(store.imageWorkbench.isProcessingBatch)
+    }
+  }
+
   func testBatchFillImageMetadataUpdatesOnlyVisibleProfileDrafts() throws {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),

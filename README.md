@@ -26,6 +26,8 @@ and release lifecycle.
   v1 interchange), RSS Reading, Images, Site health and local Git publishing,
   plus optional BYOK AI—as well as a lightweight single-directory source mode
   and systemd / Docker deployment templates under `Packaging/linux/`.
+  The amd64 desktop preview opens a local web app in your default browser.
+  Its desktop launcher manages the folder and the local server.
   [Run the workbench on Linux](docs/quick-start.en.md#run-the-writing-workbench-on-linux)
 - Repository-aware publishing for Zola, Hugo, Astro, Jekyll, and Hexo, including
   GitHub and GitLab imports and two publish actions: one article with its

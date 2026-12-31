@@ -5,6 +5,50 @@ import XCTest
 
 final class SlugReferenceUpdateReviewTests: XCTestCase {
   @MainActor
+  func testBatchRollbackReversesPartialWritesWithoutOverwritingNewEdits() {
+    for competingEdit in [false, true] {
+      let first = UUID()
+      let second = UUID()
+      let third = UUID()
+      let changes = [first, second, third].map {
+        MarkdownBatchBodyTransaction.Change(id: $0, title: "test", before: "after", after: "before")
+      }
+      var bodies = Dictionary(
+        uniqueKeysWithValues: changes.map {
+          (
+            $0.id,
+            DraftBodyEditorBuffer(
+              draftID: $0.id, bodyMarkdown: "after", revision: 7, isDirty: false)
+          )
+        })
+      let outcome = MarkdownBatchBodyTransaction.perform(
+        changes,
+        revisionMatching: {
+          bodies[$0]?.bodyMarkdown == $1 ? bodies[$0]?.revision : nil
+        },
+        write: { id, text, revision in
+          if id == second {
+            if competingEdit {
+              bodies[first]?.revision += 1
+              bodies[first]?.bodyMarkdown = "newer"
+            }
+            return nil
+          }
+          XCTAssertEqual(bodies[id]?.revision, revision)
+          bodies[id]?.bodyMarkdown = text
+          bodies[id]?.revision += 1
+          return bodies[id]?.revision
+        })
+      XCTAssertFalse(outcome.completed)
+      XCTAssertEqual(
+        outcome.states, [competingEdit ? .needsReview : .restored, .conflict, .pending])
+      XCTAssertEqual(bodies[first]?.bodyMarkdown, competingEdit ? "newer" : "after")
+      XCTAssertEqual(bodies[second]?.bodyMarkdown, "after")
+      XCTAssertEqual(bodies[third]?.bodyMarkdown, "after")
+    }
+  }
+
+  @MainActor
   func testReopenedResultUsesTheOriginalLinkRangesAndRejectsLaterEdits() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

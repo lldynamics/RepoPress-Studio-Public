@@ -116,26 +116,34 @@ struct WritingWorkspaceTabBarView: View {
 
   private var tabBar: some View {
     HStack(spacing: WorkbenchSpacing.icon) {
-      ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: WorkbenchSpacing.tight) {
-          ForEach(items) { item in
-            tabChip(for: item)
-          }
-          if let onCreateNewDraft {
-            Button(action: onCreateNewDraft) {
-              Image(systemName: "plus")
-                .font(.workbenchMetadata.weight(.semibold))
-                .foregroundStyle(.workbenchSecondary)
-                .frame(width: WorkbenchIconSize.section, height: WorkbenchIconSize.section)
-                .contentShape(Rectangle())
+      ScrollViewReader { proxy in
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: WorkbenchSpacing.tight) {
+            ForEach(items) { item in
+              tabChip(for: item)
+                .id(item.id)
             }
-            .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
-            .help(String(localized: "新建文章（⌘N）"))
-            .accessibilityLabel(String(localized: "新建文章"))
-            .accessibilityIdentifier("writing-tabbar-new-draft")
+            if let onCreateNewDraft {
+              Button(action: onCreateNewDraft) {
+                Image(systemName: "plus")
+                  .font(.workbenchMetadata.weight(.semibold))
+                  .foregroundStyle(.workbenchSecondary)
+                  .frame(width: WorkbenchIconSize.section, height: WorkbenchIconSize.section)
+                  .contentShape(Rectangle())
+              }
+              .buttonStyle(
+                WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control)
+              )
+              .help(String(localized: "新建文章（⌘N）"))
+              .accessibilityLabel(String(localized: "新建文章"))
+              .accessibilityIdentifier("writing-tabbar-new-draft")
+            }
           }
+          .padding(.vertical, 2)
         }
-        .padding(.vertical, 2)
+        .onChange(of: activeItem?.id, initial: true) { _, id in
+          if let id { proxy.scrollTo(id) }
+        }
       }
 
       trailingControls
@@ -310,8 +318,32 @@ struct WritingWorkspaceTabBarView: View {
       )
       .accessibilityIdentifier("writing-tabbar-compact-header-toggle")
 
+      if isSplitActive {
+        Toggle(isOn: $isDualScrollSyncEnabled) {
+          Label(
+            "同步滚动",
+            systemImage: isDualScrollSyncEnabled
+              ? "arrow.up.and.down.circle.fill" : "arrow.up.and.down.circle"
+          )
+          .labelStyle(.titleAndIcon)
+          .font(.workbenchMetadata)
+        }
+        .toggleStyle(.button)
+        .controlSize(.small)
+        .fixedSize()
+        .help(scrollSyncHint)
+        .accessibilityLabel("双文档同步滚动")
+        .accessibilityHint(Text(verbatim: scrollSyncHint))
+        .accessibilityIdentifier("writing-split-scroll-sync")
+      }
       splitComparisonMenu
     }
+  }
+
+  private var scrollSyncHint: String {
+    isDualScrollSyncEnabled
+      ? String(localized: "两篇文章会按标题顺序对齐，无法对齐时按比例滚动。点按可独立滚动。")
+      : String(localized: "开启后，滚动任一篇文章，另一篇会跟随滚动。")
   }
 
   private var splitComparisonMenu: some View {
@@ -339,6 +371,7 @@ struct WritingWorkspaceTabBarView: View {
         Toggle(isOn: $isDualScrollSyncEnabled) {
           Label("双文档同步滚动", systemImage: "arrow.up.and.down.circle")
         }
+        .help(scrollSyncHint)
 
         Button(action: onSwapSplitPanes) {
           Label("交换左右并排文档", systemImage: "arrow.left.arrow.right")

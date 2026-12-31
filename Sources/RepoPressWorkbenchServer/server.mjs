@@ -1,5 +1,6 @@
 import { buildServiceWorkerSource, versionShell } from './browser-shell.mjs';
 import { wordGoal, readGoal, verifiedDiff, editPresence } from './writing-review.mjs';
+import { writingListExtras, writingPreferences } from './writing-preferences.mjs';
 import { createHash } from 'node:crypto';
 import { readFileSync, statfsSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
@@ -123,17 +124,16 @@ function prepareAsset(body, type, { diagram = false, serviceWorker = false } = {
 
 function buildAssets({ mode = 'source-only', edition = 'linux' } = {}) {
   const page = readFileSync(new URL('workbench.html', resources), 'utf8');
-  const scripts = Array.from(
-    page.matchAll(/<script defer src="\/(workbench(?:-[a-z]+)?\.js|katex\.min\.js)"><\/script>/gu),
-    match => match[1]
-  );
+  const scripts = page.matchAll(/<script defer src="\/(workbench(?:-[a-z]+)?\.js)"><\/script>/gu);
   const result = new Map();
   const add = (path, body, type, opts) => result.set(path, prepareAsset(body, type, opts));
 
-  for (const name of scripts) {
+  // The preview loads KaTeX only when it encounters math. Keep it in the
+  // offline shell as well as the live asset map.
+  add('/katex.min.js', readFileSync(new URL('BlockPreview/katex.min.js', resources)), javascript);
+  for (const [, name] of scripts) {
     if (name === 'workbench-locale.js') continue;
-    const location = name === 'katex.min.js' ? `BlockPreview/${name}` : name;
-    add(`/${name}`, readFileSync(new URL(location, resources)), javascript);
+    add(`/${name}`, readFileSync(new URL(name, resources)), javascript);
   }
   if (!result.has('/workbench.js') || !page.includes('<html lang="zh-Hans">') || !page.includes('</head>')) {
     throw new Error('The shared workbench shell is incomplete.');
@@ -164,8 +164,8 @@ function buildAssets({ mode = 'source-only', edition = 'linux' } = {}) {
   } catch (error) {
     if (nas) throw error;
   }
-  const editionAttribute = nas ? ' data-workbench-edition="nas"' : '';
-  const appTitle = nas ? 'RepoPress NAS' : 'RepoPress Workbench';
+  const editionAttribute = nas || edition === 'desktop' ? ` data-workbench-edition="${edition}"` : '';
+  const appTitle = nas ? 'RepoPress NAS' : edition === 'desktop' ? 'RepoPress Studio' : 'RepoPress Workbench';
   let shell = page.replace(
     '<html lang="zh-Hans">',
     `<html lang="zh-Hans" data-workbench-host="linux" data-workbench-mode="${mode}"${editionAttribute}>`
@@ -203,7 +203,7 @@ function buildAssets({ mode = 'source-only', edition = 'linux' } = {}) {
   add('/manifest.webmanifest', JSON.stringify({
     id: '/',
     scope: '/',
-    name: nas ? 'RepoPress NAS' : 'RepoPress Workbench',
+    name: appTitle,
     short_name: nas ? 'RepoPress NAS' : 'RepoPress',
     start_url: '/',
     ...(manifestIcons.length ? { icons: manifestIcons } : {}),
@@ -777,10 +777,9 @@ export function createWorkbenchServer({
           await git.reviewWritingList(listed.drafts, review);
           ensureCurrentWorkspace();
         }
-        const handoff = mode === 'full' && currentStore.writingHandoff(listed.drafts);
         result = {
           ...listed,
-          ...(handoff ? { handoff } : {}),
+          ...(mode === 'full' ? writingListExtras(db, currentStore, listed.drafts, payload) : {}),
           editorCapabilities: { maximumReplaceTargets, typography: mode === 'full' },
           areas: enabledAreas(),
           canRemember: Boolean(caps.rememberDevice),
@@ -789,11 +788,10 @@ export function createWorkbenchServer({
         };
         break;
       }
-      case '/api/open': {
+      case '/api/open':
         result = currentStore.open(payload.id, { localDraft: Boolean(payload.localDraft && caps.localDrafts), publication });
         if (db && result?.id) readGoal(db, currentStore, result);
         break;
-      }
       case '/api/writing-review': {
         if (mode === 'source-only' || !git) throw new WorkbenchError(404, 'Review unavailable.');
         const doc = currentStore.open(payload.id);
@@ -802,11 +800,12 @@ export function createWorkbenchServer({
         ensureCurrentWorkspace();
         break;
       }
-      case '/api/word-goal': {
+      case '/api/editor/writing-preferences':
+      case '/api/word-goal':
         if (mode === 'source-only' || !db) throw new WorkbenchError(404, 'This workbench operation is unavailable.');
-        result = wordGoal(payload, db, currentStore);
+        result = path === '/api/word-goal' ? wordGoal(payload, db, currentStore)
+          : writingPreferences(db, currentStore, payload, caps);
         break;
-      }
       case '/api/search':
         result = currentStore.search(payload.query, { includeLocal: Boolean(payload.includeLocal && caps.localDrafts) });
         break;
@@ -1138,12 +1137,12 @@ export function createWorkbenchServer({
       }
       case '/api/replace-preview': {
         if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
-        result = currentStore.replacePreview(payload);
+        result = await currentStore.replacePreview(payload);
         break;
       }
       case '/api/replace-confirm': {
         if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
-        result = currentStore.replaceConfirm(payload);
+        result = await currentStore.replaceConfirm(payload);
         break;
       }
       case '/api/replace-rollbacks': {
@@ -1188,14 +1187,13 @@ export function createWorkbenchServer({
         for (const id of orderedSiteIDs) {
           if (id === activeSiteID) continue;
           const entry = siteEntries.get(id);
-          const { hits } = entry.store.search(query, { includeLocal: false });
-          const docs = new Map(entry.store.list({ includeLocal: false }).drafts.map(d => [d.id, d]));
+          const { hits } = entry.store.search(query, { includeTitle: true });
           for (const hit of hits.slice(0, 10)) {
             items.push({
               site: entry.config.name,
               siteID: entry.config.id,
               id: hit.id,
-              title: docs.get(hit.id)?.title || '',
+              title: hit.title || '',
               snippet: hit.snippet
             });
           }
@@ -1399,7 +1397,7 @@ export function createWorkbenchServer({
       case '/api/site/exchange-import': {
         if (mode === 'source-only') throw new WorkbenchError(404, 'This workbench operation is unavailable.');
         result = await importWorkspaceExchange({
-          data: payload.data,
+          data: payload.data, previewSHA256: payload.previewSHA256,
           selectedDraftIDs: payload.selectedDraftIDs,
           destination: payload.destination,
           slugOverrides: payload.slugOverrides,

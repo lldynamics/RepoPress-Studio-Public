@@ -94,6 +94,8 @@ final class AIPublishingChatDirectEditServiceTests: XCTestCase {
       bodyMarkdown: "本地路径 `[home path removed]`。\n\n这是一段需要润色的文字。",
       updatedAt: unredacted.updatedAt
     )
+    var map = AIOutboundRedactionMap()
+    let otherToken = map.allocatePlaceholder(for: String(body.split(separator: "`")[1]))
     let request = AIPublishingChatRequest(
       draft: redacted,
       profile: .defaultProfile,
@@ -105,8 +107,14 @@ final class AIPublishingChatDirectEditServiceTests: XCTestCase {
         bodyUTF16Count: (redacted.bodyMarkdown as NSString).length
       ),
       unredactedBaselineDraft: unredacted,
-      unredactedEditorSelection: unredactedSelection
+      unredactedEditorSelection: unredactedSelection,
+      outboundRedactionState: AIOutboundRedactionState(map: map)
     )
+    let crossField = try XCTUnwrap(
+      AIPublishingChatDirectEditService.prepareReply(
+        AIPublishingChatMessage(role: .assistant, content: "Keep \(otherToken)."),
+        request: request))
+    XCTAssertNil(crossField.automationPlan)
 
     let prepared = try XCTUnwrap(
       AIPublishingChatDirectEditService.prepareReply(

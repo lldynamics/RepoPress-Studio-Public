@@ -496,15 +496,14 @@ struct AIBatchMaintenancePanel: View {
 
   private var batchEstimateCard: some View {
     let profile = currentProfile
-    let modelID =
-      isOnDeviceMode
-      ? WorkbenchAIStore.appleFoundationModelIdentifier
-      : store.aiProviderConfig(for: profile).normalizedModel
+    let config = isOnDeviceMode ? nil : store.aiProviderConfig(for: profile)
+    let modelID = config?.normalizedModel ?? WorkbenchAIStore.appleFoundationModelIdentifier
     let estimate = AIBatchMaintenanceCostEstimator().estimate(
       drafts: selectedDrafts,
       operation: operation,
       profile: profile,
       modelID: modelID,
+      config: config,
       relatedDraftCount: siteDrafts.count,
       maximumBodyCharacters: activeBodyCharacterLimit
     )

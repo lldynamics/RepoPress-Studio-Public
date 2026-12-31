@@ -76,6 +76,8 @@ public struct AIConversation: Codable, Hashable, Identifiable, Sendable {
   public var connectionProfileID: UUID?
   public var title: String?
   public var messages: [AIPublishingChatMessage]
+  /// Sticky even if a private reference scrolls out of retained history.
+  public internal(set) var requiresLocalModel = false
   public var contextMode: AIPublishingChatContextMode
   public var knowledgePolicy: KnowledgeRetrievalPolicy
   public var modelGrade: AIChatModelGrade
@@ -98,6 +100,7 @@ public struct AIConversation: Codable, Hashable, Identifiable, Sendable {
     case connectionProfileID
     case title
     case messages
+    case requiresLocalModel
     case contextMode
     case knowledgePolicy
     case modelGrade
@@ -198,6 +201,8 @@ public struct AIConversation: Codable, Hashable, Identifiable, Sendable {
       .nilIfEmpty
     self.messages =
       try container.decodeIfPresent([AIPublishingChatMessage].self, forKey: .messages) ?? []
+    self.requiresLocalModel =
+      try container.decodeIfPresent(Bool.self, forKey: .requiresLocalModel) ?? false
     if self.scope == .general {
       // A general owner is authoritative even if an intermediate snapshot
       // carried the old draft-oriented `.site` mode.
@@ -241,6 +246,9 @@ public struct AIConversation: Codable, Hashable, Identifiable, Sendable {
     try container.encodeIfPresent(connectionProfileID, forKey: .connectionProfileID)
     try container.encodeIfPresent(title, forKey: .title)
     try container.encode(messages, forKey: .messages)
+    if requiresLocalModel {
+      try container.encode(true, forKey: .requiresLocalModel)
+    }
     try container.encode(contextMode, forKey: .contextMode)
     try container.encode(knowledgePolicy, forKey: .knowledgePolicy)
     try container.encode(modelGrade, forKey: .modelGrade)

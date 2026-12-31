@@ -1,6 +1,7 @@
 import { computeLineDiff } from './editor-helpers.mjs';
 import { randomUUID } from 'node:crypto';
 import { WorkbenchError } from './errors.mjs';
+import { parseMarkdownDocument, serializeMarkdownDocument } from './front-matter.mjs';
 
 // Browser URLs keep using relative paths. History follows one logical article
 // through local draft conversion, recycling, and restoration under another name.
@@ -71,10 +72,9 @@ export function rollbackTarget(db, site, item) {
 
 export const snapshotLabels = {
   title: '标题', summary: '摘要', slug: '网址别名', date: '日期', tags: '标签',
-  categories: '分类', authors: '作者', coverAttachmentID: '封面', isPrivate: '私密状态', siteDraft: '草稿状态'
+  categories: '分类', authors: '作者', aliases: '重定向别名', coverAttachmentID: '封面', isPrivate: '私密状态', siteDraft: '草稿状态'
 };
 
-// Historical snapshots use NULL for fields not captured by that version.
 export function computeBodyHunks(currentBody, restoredBody) {
   const curNorm = String(currentBody || '').replace(/\r\n?/gu, '\n');
   const resNorm = String(restoredBody || '').replace(/\r\n?/gu, '\n');
@@ -117,8 +117,7 @@ export function computeBodyHunks(currentBody, restoredBody) {
   return hunks;
 }
 
-export function applySelectedBodyHunks(currentBody, restoredBody, selectedIndices) {
-  const hunks = computeBodyHunks(currentBody, restoredBody);
+export function applySelectedBodyHunks(currentBody, restoredBody, selectedIndices, hunks = computeBodyHunks(currentBody, restoredBody)) {
   const chosen = new Set(selectedIndices.map(n => Number(n)).filter(n => Number.isInteger(n) && n >= 0 && n < hunks.length));
   if (!chosen.size) return currentBody;
   const currentLines = String(currentBody || '').replace(/\r\n?/gu, '\n').split('\n');
@@ -140,7 +139,8 @@ export function applySelectedBodyHunks(currentBody, restoredBody, selectedIndice
   return out.join('\n');
 }
 
-export function snapshotMetadata(snap) {
+// Historical snapshots use NULL for fields not captured by that version.
+function snapshotMetadata(snap) {
   return {
     title: snap.title,
     summary: snap.summary,
@@ -153,6 +153,91 @@ export function snapshotMetadata(snap) {
     ...(snap.is_private !== null ? { isPrivate: Boolean(snap.is_private) } : {}),
     ...(snap.site_draft !== null ? { siteDraft: Boolean(snap.site_draft) } : {}),
   };
+}
+
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// Site snapshots retain the whole document. Validate it independently of the
+// current parser mode so a broken header cannot turn a restore into a body save.
+export function snapshotReview(snap, doc, relative, defaultFormat) {
+  const metadata = snapshotMetadata(snap);
+  const body = snap.body;
+  if (snap.raw_markdown == null || doc.isLocalDraft) {
+    return { metadata, body, restorable: !doc.sourceOnly };
+  }
+  let source = snap.raw_markdown;
+  const parsed = parseMarkdownDocument(source, relative, { defaultFormat });
+  if (!parsed.structured || source.includes('\0') || !source.isWellFormed()) {
+    return { metadata, body, source, restorable: false };
+  }
+  // Fallback titles can change when a recycled article gets a new filename.
+  if (!parsed._parsed.keyMap.has('title')) metadata.title = parsed.meta.title;
+  metadata.aliases = parsed.meta.aliases;
+  if (parsed.body !== body || !Object.entries(metadata).every(([key, value]) => same(parsed.meta[key], value))) {
+    return { metadata, body, source, restorable: false };
+  }
+  const uncaptured = {};
+  for (const field of ['isPrivate', 'coverAttachmentID', 'siteDraft']) {
+    if (field in metadata) continue;
+    if (doc.sourceOnly) return { metadata, body, source, restorable: false };
+    if (!same(parsed.meta[field], doc[field])) uncaptured[field] = doc[field];
+  }
+  if (Object.keys(uncaptured).length) source = serializeMarkdownDocument(parsed, uncaptured, { defaultFormat });
+  return { metadata, body, source, restorable: true };
+}
+
+export function snapshotDiff({ doc, raw, review }) {
+  const { metadata, body, source, restorable } = review;
+  const fieldChanges = [];
+  for (const [key, restored] of Object.entries(metadata)) {
+    const current = doc[key] ?? (Array.isArray(restored) ? [] : typeof restored === 'boolean' ? false : '');
+    if (!same(current, restored)) fieldChanges.push({ key, label: snapshotLabels[key], current, restored });
+  }
+  const changes = fieldChanges.map(({ label, current, restored }) => ({ label, current, restored }));
+  // Include unmanaged front matter in the full preview. Partial changes always
+  // use body-only offsets, never the line numbers of the serialized document.
+  const diff = source === undefined ? computeLineDiff(body, doc.body) : computeLineDiff(source, raw);
+  const partial = restorable && !doc.sourceOnly;
+  const hunks = partial ? computeBodyHunks(doc.body, body).slice(0, 64) : [];
+  return { ...diff, fields: changes.map(item => item.label), changes, fieldChanges, hunks, restorable, partial };
+}
+
+export function snapshotEdit(doc, review, selection) {
+  if (!review.restorable || (selection && doc.sourceOnly)) {
+    throw new WorkbenchError(422, '无法安全恢复此版本的文章头部，请检查原文和版本差异。');
+  }
+  if (!selection) return review;
+  const { restoreFields = [], bodyMode = 'none', bodyHunkIndices = [] } = selection;
+  const metadata = {};
+  if (!Array.isArray(restoreFields) || !restoreFields.every(key => typeof key === 'string' && Object.hasOwn(review.metadata, key)) ||
+      !['none', 'all', 'selected'].includes(bodyMode)) {
+    throw new WorkbenchError(400, 'Invalid version selection.');
+  }
+  for (const key of restoreFields) metadata[key] = review.metadata[key];
+  let body = doc.body;
+  if (bodyMode === 'all') body = review.body;
+  else if (bodyMode === 'selected') {
+    const hunks = computeBodyHunks(doc.body, review.body).slice(0, 64);
+    if (!Array.isArray(bodyHunkIndices) || !bodyHunkIndices.length ||
+        !bodyHunkIndices.every(index => Number.isSafeInteger(index) && index >= 0 && index < hunks.length)) {
+      throw new WorkbenchError(400, 'Invalid version selection.');
+    }
+    body = applySelectedBodyHunks(doc.body, review.body, bodyHunkIndices, hunks);
+  } else if (!restoreFields.length) {
+    throw new WorkbenchError(400, 'Select at least one metadata field or body section to restore.');
+  }
+  return { metadata, body };
+}
+
+export function verifyRestoredVersion(saved, original, edit) {
+  const expected = { ...edit.metadata };
+  for (const field of ['siteDraft', 'isPrivate', 'coverAttachmentID', 'aliases']) {
+    if (!(field in expected) && original[field] !== undefined) expected[field] = original[field];
+  }
+  if (saved.sourceOnly || saved.body !== edit.body ||
+      !Object.entries(expected).every(([key, value]) => same(saved[key], value))) {
+    throw new WorkbenchError(422, '恢复后的文章与所选版本不一致，已停止写入。');
+  }
 }
 
 // Derive only from the verified current file, never persist article text in the device checkpoint.

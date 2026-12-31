@@ -23,50 +23,63 @@ public struct WorkbenchMarkdownEditorSaveFailurePresentation: Equatable {
   public let canRetry: Bool
 }
 
-@MainActor
-private enum WorkbenchMarkdownEditorSaveStatusProjection {
-  static func lastSaveStatus(in store: WorkbenchStore, draftID: UUID) -> String {
-    if let recoveryError = store.draftRecoveryJournalErrorMessage?.nilIfEmpty {
-      return recoveryError
-    }
-    guard let draft = store.drafts.first(where: { $0.id == draftID }) else {
-      return store.lastSaveStatus
-    }
-    if draft.isGeneralDraft {
-      return store.hasUnsavedChanges
-        ? CoreL10n.text("正在保存到软件…")
-        : CoreL10n.text("已保存在软件")
-    }
-    switch store.siteDraftFileSaveStates[draftID] {
-    case .pending:
-      return CoreL10n.text("正在保存到项目…")
-    case .saved:
-      return CoreL10n.text("已保存到项目")
-    case .failed:
-      return CoreL10n.text("项目保存失败")
-    case nil:
-      return draft.repositoryPath?.nilIfEmpty == nil
-        ? CoreL10n.text("尚未写入项目")
-        : CoreL10n.text("已保存到项目")
+enum DraftSaveProgress: String {
+  case applicationSaving, projectSaving, projectFailed, applicationFailed
+  case local, unbound, project
+
+  var pending: Bool {
+    switch self {
+    case .local, .unbound, .project: return false
+    default: return true
     }
   }
 
+  var label: String {
+    switch self {
+    case .applicationSaving: return CoreL10n.text("正在保存到软件…")
+    case .projectSaving: return CoreL10n.text("正在保存到项目…")
+    case .projectFailed: return CoreL10n.text("项目保存失败")
+    case .applicationFailed: return CoreL10n.text("保存到软件失败")
+    case .local: return CoreL10n.text("已保存在软件")
+    case .unbound: return CoreL10n.text("已保存在软件，尚未写入项目")
+    case .project: return CoreL10n.text("已保存到项目")
+    }
+  }
+}
+
+@MainActor
+enum WorkbenchMarkdownEditorSaveStatusProjection {
+  static func lastSaveStatus(in store: WorkbenchStore, draftID: UUID) -> String {
+    if let error = store.draftRecoveryJournalErrorMessage?.nilIfEmpty { return error }
+    return progress(in: store, draftID: draftID)?.label ?? store.lastSaveStatus
+  }
+
   static func hasUnsavedChanges(in store: WorkbenchStore, draftID: UUID) -> Bool {
-    if store.draftRecoveryJournalErrorMessage?.nilIfEmpty != nil {
-      return true
+    progress(in: store, draftID: draftID)?.pending ?? store.hasUnsavedChanges
+  }
+
+  static func ownsCheckpoint(_ store: WorkbenchStore, _ draftID: UUID) -> Bool {
+    let ids = store.persistenceStore.modifiedDraftIDs
+    // A single-document workspace can also receive an unscoped manual save.
+    return ids.contains(draftID)
+      || (ids.isEmpty && store.drafts.count == 1
+        && store.draft(for: draftID)?.isGeneralDraft == true)
+  }
+
+  static func progress(in store: WorkbenchStore, draftID: UUID) -> DraftSaveProgress? {
+    if store.draftRecoveryJournalErrorMessage?.nilIfEmpty != nil { return .applicationFailed }
+    guard let draft = store.draft(for: draftID) else { return nil }
+    let file = store.siteDraftFileSaveStates[draftID]
+    if !draft.isGeneralDraft, case .failed = file { return .projectFailed }
+    if store.persistenceStore.lastSaveError?.nilIfEmpty != nil { return .applicationFailed }
+    // The latest completed project write predates any live typing in this buffer.
+    if store.publishingStore.draftBodyEditorBuffers[draftID]?.isDirty == true {
+      return .applicationSaving
     }
-    guard let draft = store.drafts.first(where: { $0.id == draftID }) else {
-      return store.hasUnsavedChanges
-    }
-    if draft.isGeneralDraft {
-      return store.hasUnsavedChanges
-    }
-    switch store.siteDraftFileSaveStates[draftID] {
-    case .pending, .failed:
-      return true
-    case .saved, nil:
-      return store.hasUnsavedChanges
-    }
+    if !draft.isGeneralDraft, case .pending = file { return .projectSaving }
+    if store.hasUnsavedChanges && ownsCheckpoint(store, draftID) { return .applicationSaving }
+    if draft.isGeneralDraft { return .local }
+    return draft.repositoryPath?.nilIfEmpty == nil ? .unbound : .project
   }
 }
 
@@ -271,6 +284,20 @@ public final class WorkbenchMarkdownEditorSaveStatusFeatureFacade: ObservableObj
         self?.handlePersistenceChange(hasUnsavedChanges)
       }
       .store(in: &cancellables)
+    observeValue(
+      store.persistenceStore.$modifiedDraftIDs.map { [weak self] ids in
+        self.map { ids.contains($0.trackedDraftID) } ?? false
+      })
+    // Live typing intentionally suppresses broad editor notifications.
+    // Publish only transitions into and out of this draft's dirty state.
+    store.publishingStore.draftBodyEditorBufferDidChange
+      .filter { [weak self] in $0 == self?.trackedDraftID }
+      .map { [weak self] id in
+        self?.store.publishingStore.draftBodyEditorBuffers[id]?.isDirty == true
+      }
+      .removeDuplicates()
+      .sink { [weak self] _ in self?.objectWillChange.send() }
+      .store(in: &cancellables)
     observeValue(store.persistenceStore.$status)
     observeValue(store.$draftRecoveryJournalErrorMessage)
 
@@ -422,7 +449,9 @@ public final class WorkbenchMarkdownEditorSaveStatusFeatureFacade: ObservableObj
   private func handleTrackedSiteSaveStateChange(_ state: SiteDraftFileSaveState?) {
     let previousState = lastTrackedSiteSaveState
     lastTrackedSiteSaveState = state
-    if case .pending = previousState, case .saved = state {
+    if case .pending = previousState, case .saved = state,
+      store.publishingStore.draftBodyEditorBuffers[trackedDraftID]?.isDirty != true
+    {
       saveCompletionRevision &+= 1
     }
     objectWillChange.send()
@@ -436,6 +465,8 @@ public final class WorkbenchMarkdownEditorSaveStatusFeatureFacade: ObservableObj
     // success may have been caused by another draft or another feature, so it
     // must never animate this editor as a completed project-file write.
     if trackedDraftIsGeneral,
+      WorkbenchMarkdownEditorSaveStatusProjection.ownsCheckpoint(store, trackedDraftID),
+      store.publishingStore.draftBodyEditorBuffers[trackedDraftID]?.isDirty != true,
       previouslyHadUnsavedChanges,
       !hasUnsavedChanges
     {

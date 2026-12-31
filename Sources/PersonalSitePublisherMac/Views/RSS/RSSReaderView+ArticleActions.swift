@@ -140,7 +140,7 @@ extension RSSReaderView {
     appleTranslationRequest = nil
     translationError = nil
 
-    if !force, translationCache[cacheKey] != nil {
+    if !force, translationCache.touch(cacheKey) {
       translationIsRunning = false
       return
     }
@@ -336,12 +336,7 @@ extension RSSReaderView {
     _ result: RSSArticleTranslationResult,
     forKey cacheKey: RSSArticleTranslationCacheKey
   ) {
-    var updatedCache = translationCache
-    updatedCache[cacheKey] = result
-    if updatedCache.count > 32, let oldestKey = updatedCache.keys.first {
-      updatedCache.removeValue(forKey: oldestKey)
-    }
-    translationCache = updatedCache
+    translationCache.insert(result, for: cacheKey)
     translationError = nil
     translationIsRunning = false
   }
@@ -544,22 +539,25 @@ extension RSSReaderView {
     Task { @MainActor in
       var successCount = 0
       var failureCount = 0
+      var firstFailure: String?
       for articleID in uniqueIDs {
         do {
           guard let article = try await store.loadArticle(id: articleID) else {
             throw RSSReaderError.persistence("文章已不存在")
           }
-          _ = presentation.restoreCachedFullText(for: article, store: store)
-          let effectiveArticle = presentation.effectiveArticle(for: article)
-          let hasCachedFullText = presentation.isShowingFullText(for: article.id)
+          let fullText = try store.fullTextRecord(articleID: articleID).flatMap {
+            $0.status == .ready && RSSReaderPresentationState.record($0, matches: article)
+              ? presentation.fullTextService.articleByApplying($0, to: article) : nil
+          }
           _ = try await Self.importArticle(
-            effectiveArticle,
+            fullText ?? article,
             into: workbenchStore.knowledge,
-            contentLabel: hasCachedFullText ? "RSS 全文缓存" : "RSS 摘要"
+            contentLabel: fullText != nil ? "RSS 全文缓存" : "RSS 摘要"
           )
           successCount += 1
         } catch {
           failureCount += 1
+          if firstFailure == nil { firstFailure = error.localizedDescription }
         }
       }
       workflowIsBusy = false
@@ -567,7 +565,7 @@ extension RSSReaderView {
         format: String(localized: "RSS 批量保存完成：成功 %lld、失败 %lld"),
         successCount,
         failureCount
-      )
+        ) + (firstFailure.map { "\\n" + $0 } ?? "")
     }
   }
 

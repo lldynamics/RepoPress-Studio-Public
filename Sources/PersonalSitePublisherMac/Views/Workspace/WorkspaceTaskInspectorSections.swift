@@ -156,7 +156,6 @@ struct WorkspaceTaskSEOSection: View {
                 Button("关闭") { enlarged = false }.keyboardShortcut(.cancelAction)
                 ScrollView {
                   ForEach(snapshot.cards) { card in
-                    socialPreviewBudgetSummary(card)
                     socialPreviewCard(card)
                   }
                 }
@@ -200,7 +199,6 @@ struct WorkspaceTaskSEOSection: View {
           case .cards:
             ForEach(snapshot.cards) { card in
               VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
-                socialPreviewBudgetSummary(card)
                 socialPreviewCard(card)
               }
             }
@@ -307,220 +305,9 @@ struct WorkspaceTaskSEOSection: View {
     return "\(snapshot.cards.count) 张卡片"
   }
 
-  private func socialPreviewBudgetSummary(_ card: SEOSocialPreviewCard) -> some View {
-    VStack(alignment: .leading, spacing: 4) {
-      Label(card.kind.localizedDisplayName, systemImage: card.kind.systemImage)
-        .font(.workbenchMetadata.weight(.semibold))
-        .foregroundStyle(.workbenchSecondary)
-
-      HStack(alignment: .firstTextBaseline, spacing: 10) {
-        socialPreviewBudgetLabel(
-          fieldName: "标题",
-          countText: card.titleBudgetText,
-          limit: card.titleCharacterLimit,
-          isWithinBudget: card.isTitleWithinBudget
-        )
-        socialPreviewBudgetLabel(
-          fieldName: "描述",
-          countText: card.descriptionBudgetText,
-          limit: card.descriptionCharacterLimit,
-          isWithinBudget: card.isDescriptionWithinBudget
-        )
-      }
-
-      if let imageAspectRatio = card.imageAspectRatio {
-        Text("图片建议比例：\(imageAspectRatio)。\(card.imageGuidance)")
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-    }
-    .padding(.horizontal, 2)
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel("\(card.kind.localizedDisplayName) 内容预算")
-    .accessibilityValue(
-      "标题 \(card.titleBudgetText) 字符，建议不超过 \(card.titleCharacterLimit) 字符。描述 \(card.descriptionBudgetText) 字符，建议不超过 \(card.descriptionCharacterLimit) 字符。"
-    )
-  }
-
-  private func socialPreviewBudgetLabel(
-    fieldName: String,
-    countText: String,
-    limit: Int,
-    isWithinBudget: Bool
-  ) -> some View {
-    let localizedFieldName = String(localized: String.LocalizationValue(fieldName))
-    return Label {
-      Text("\(localizedFieldName) \(countText) 字符")
-    } icon: {
-      Image(systemName: isWithinBudget ? "checkmark.circle" : "exclamationmark.triangle")
-    }
-    .font(.workbenchMetadata.monospacedDigit())
-    .foregroundStyle(isWithinBudget ? WorkbenchTheme.secondaryText : WorkbenchTheme.warning)
-    .help("\(localizedFieldName)建议不超过 \(limit) 字符")
-    .accessibilityLabel("\(localizedFieldName)字符数")
-    .accessibilityValue(
-      "\(countText) 字符，建议不超过 \(limit) 字符"
-    )
-  }
-
-  @ViewBuilder
   private func socialPreviewCard(_ card: SEOSocialPreviewCard) -> some View {
-    switch card.kind {
-    case .search:
-      searchResultPreview(card)
-    case .openGraph:
-      openGraphPreview(card)
-    case .twitter:
-      xCardPreview(card)
-    }
-  }
-
-  private func searchResultPreview(_ card: SEOSocialPreviewCard) -> some View {
-    VStack(alignment: .leading, spacing: 5) {
-      HStack(spacing: 5) {
-        Image(systemName: "globe")
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
-        Text(card.siteName)
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
-        Text(card.urlText)
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
-          .lineLimit(1)
-      }
-      Text(card.title)
-        .font(.workbenchBody.weight(.medium))
-        .foregroundStyle(.primary)
-        .workbenchTruncatedTitle(card.title, lineLimit: 2)
-      Text(card.description)
-        .font(.workbenchMetadata)
-        .foregroundStyle(.workbenchSecondary)
-        .lineLimit(3)
-    }
-    .padding(WorkbenchSpacing.card)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .workbenchSubtleBorderedCard()
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel("搜索结果预览")
-    .accessibilityValue(socialPreviewAccessibilityValue(card))
-  }
-
-  private func openGraphPreview(_ card: SEOSocialPreviewCard) -> some View {
-    let imageDescription = socialPreviewImageAccessibilityText(card)
-    return VStack(alignment: .leading, spacing: 0) {
-      socialPreviewImage(card, placeholder: "Open Graph 图片")
-      VStack(alignment: .leading, spacing: 5) {
-        Text("\(card.siteName) · \(card.urlText)")
-          .font(.workbenchMetadata.weight(.medium))
-          .foregroundStyle(.workbenchSecondary)
-          .lineLimit(1)
-        Text(card.title)
-          .font(.workbenchBody.weight(.semibold))
-          .workbenchTruncatedTitle(card.title, lineLimit: 2)
-        Text(card.description)
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
-          .lineLimit(3)
-      }
-      .padding(WorkbenchSpacing.card)
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .workbenchSubtleBorderedCard()
-    .clipShape(RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel("Open Graph 链接卡片预览")
-    .accessibilityValue(socialPreviewAccessibilityValue(card, imageDescription: imageDescription))
-  }
-
-  private func xCardPreview(_ card: SEOSocialPreviewCard) -> some View {
-    let imageDescription = socialPreviewImageAccessibilityText(card)
-    return VStack(alignment: .leading, spacing: 0) {
-      HStack {
-        Text("𝕏").font(.workbenchTitle3.weight(.bold))
-        Text(card.siteName).font(.workbenchMetadata.weight(.semibold))
-        Spacer(minLength: 0)
-      }
-      .padding(.horizontal, WorkbenchSpacing.card)
-      .padding(.top, WorkbenchSpacing.control)
-
-      socialPreviewImage(card, placeholder: "X 卡片图片")
-        .padding(.top, WorkbenchSpacing.control)
-
-      VStack(alignment: .leading, spacing: 4) {
-        Text(card.urlText)
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
-          .lineLimit(1)
-        Text(card.title)
-          .font(.workbenchBody.weight(.semibold))
-          .workbenchTruncatedTitle(card.title, lineLimit: 2)
-        Text(card.description)
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
-          .lineLimit(2)
-      }
-      .padding(WorkbenchSpacing.card)
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .workbenchSubtleBorderedCard()
-    .clipShape(RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel("X 链接卡片预览")
-    .accessibilityValue(socialPreviewAccessibilityValue(card, imageDescription: imageDescription))
-  }
-
-  private func socialPreviewAccessibilityValue(
-    _ card: SEOSocialPreviewCard,
-    imageDescription: String? = nil
-  ) -> String {
-    var parts = [
-      "站点 \(card.siteName)",
-      "地址 \(card.urlText)",
-      "标题 \(card.title)",
-      "描述 \(card.description)",
-    ]
-    if let imageDescription { parts.append(imageDescription) }
-    return parts.joined(separator: "，")
-  }
-
-  @ViewBuilder
-  private func socialPreviewImage(_ card: SEOSocialPreviewCard, placeholder: String) -> some View {
-    if let imagePath = socialPreviewImageFilePath(card),
-      let image = NSImage(contentsOfFile: imagePath)
-    {
-      Image(nsImage: image)
-        .resizable()
-        .scaledToFill()
-        .frame(maxWidth: .infinity)
-        .frame(height: 132)
-        .clipped()
-        .accessibilityHidden(true)
-    } else {
-      VStack(spacing: 6) {
-        Image(systemName: "photo").font(.workbenchTitle3)
-        Text(placeholder).font(.workbenchMetadata)
-      }
-      .foregroundStyle(.workbenchSecondary)
-      .frame(maxWidth: .infinity)
-      .frame(height: 132)
-      .background(WorkbenchBackgroundStyle.control)
-      .accessibilityHidden(true)
-    }
-  }
-
-  private func socialPreviewImageAccessibilityText(_ card: SEOSocialPreviewCard) -> String {
-    guard let imagePath = socialPreviewImageFilePath(card) else {
-      return "未设置社交图片"
-    }
-    guard NSImage(contentsOfFile: imagePath) != nil else {
-      return "社交图片不可用，显示占位"
-    }
-    if let imageAltText = card.imageAltText?.nilIfEmpty {
-      return "图片：\(imageAltText)"
-    }
-    return "已设置社交图片"
+    WorkspaceSocialPreviewCard(
+      card: card, imagePath: socialPreviewImageFilePath(card), revision: draft.updatedAt)
   }
 
   private func socialPreviewImageFilePath(_ card: SEOSocialPreviewCard) -> String? {
@@ -571,7 +358,7 @@ struct WorkspaceTaskSEOSection: View {
             Label(item.kind.localizedDisplayName, systemImage: item.kind.systemImage)
               .font(.workbenchMetadata.weight(.semibold))
             Spacer()
-            Button {
+            WorkbenchFeedbackButton {
               copy(
                 item.clipboardText,
                 message: String(
@@ -579,9 +366,11 @@ struct WorkspaceTaskSEOSection: View {
                   item.kind.localizedDisplayName
                 )
               )
-            } label: {
-              Image(systemName: "doc.on.doc")
+            } label: { feedback in
+              WorkbenchCopyIcon(feedback: feedback)
+                .foregroundStyle(feedback.succeeded ? WorkbenchTheme.success : Color.primary)
             }
+            .id(draft.id)
             .buttonStyle(.borderless)
             .help("复制分享文案")
             .accessibilityLabel("复制分享文案")
@@ -630,7 +419,7 @@ struct WorkspaceTaskSEOSection: View {
     }
   }
 
-  private func copy(_ value: String, message: String) {
+  private func copy(_ value: String, message: String) -> Bool {
     ClipboardWriter.copy(value, successMessage: message) { message, status in
       store.setPublishActionMessage(message, status: status)
     }

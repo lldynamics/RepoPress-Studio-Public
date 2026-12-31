@@ -232,8 +232,8 @@ extension PublishingStore {
         expectedBaselinesByRepositoryPath?[repositoryPath] == nil
       }
     )
-    plan.replacedDrafts.forEach(recordAutomaticVersionIfNeeded)
-    drafts = plan.drafts
+    recordAutomaticVersionsIfNeeded(for: plan.replacedDrafts)
+    if plan.summary.changedCount > 0 { drafts = plan.drafts }
     let updatedDraftsByID = Dictionary(
       plan.drafts.map { ($0.id, $0) },
       uniquingKeysWith: { _, latest in latest }

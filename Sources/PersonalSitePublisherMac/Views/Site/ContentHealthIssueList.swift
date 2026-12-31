@@ -92,7 +92,11 @@ enum ContentHealthIssueListProjection {
     search: String
   ) -> [ContentHealthIssueSelection] {
     var result: [ContentHealthIssueSelection] = []
-    var articleGroups: [String: [ContentHealthArticleRowModel]] = [:]
+    struct Member {
+      let article: ContentHealthArticleRowModel
+      var issues: [PreflightIssue] = []
+    }
+    var articleGroups: [String: [UUID: Member]] = [:]
     var groupIssues: [String: PreflightIssue] = [:]
     var subgroups: [String: String] = [:]
 
@@ -123,23 +127,17 @@ enum ContentHealthIssueListProjection {
           subgroup = article.markdownPath
         }
         let key = "article:" + identity([partition] + issueIdentity(issue))
-        let member = ContentHealthArticleRowModel(
-          summary: DraftPreflightSummary(
-            draftID: article.draftID, draftTitle: article.draftTitle,
-            markdownPath: article.markdownPath, issues: [issue]
-          ),
-          issues: [issue], aiFixItem: article.aiFixItem
-        )
-        articleGroups[key, default: []].append(member)
+        articleGroups[key, default: [:]][article.draftID, default: Member(article: article)]
+          .issues.append(issue)
         groupIssues[key] = issue
         subgroups[key] = subgroup
       }
     }
     for (key, members) in articleGroups {
       guard let issue = groupIssues[key] else { continue }
-      let merged = Dictionary(grouping: members, by: \.draftID).values.compactMap { items in
-        guard let first = items.first else { return nil as ContentHealthArticleRowModel? }
-        let issues = items.flatMap(\.issues)
+      let merged = members.values.map { member in
+        let first = member.article
+        let issues = member.issues
         return ContentHealthArticleRowModel(
           summary: DraftPreflightSummary(
             draftID: first.draftID, draftTitle: first.draftTitle,

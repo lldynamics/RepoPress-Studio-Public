@@ -150,6 +150,7 @@ extension WorkbenchAIStore {
         )
         recordNonChatUsage(
           modelID: reply.model?.nilIfEmpty ?? currentConfig.normalizedModel,
+          config: currentConfig,
           operationKind: .writingStyle,
           tokenUsage: reply.tokenUsage,
           fallbackPromptText: refreshedRequest.chatRequest.messages

@@ -244,20 +244,8 @@ public struct RepositoryRebaseSyncService: Sendable {
 
     let restoreInProgressRecovery = recovery.changingPhase(to: .stashRestoreInProgress)
     try recordRecovery(restoreInProgressRecovery)
-    var arguments = ["stash", "apply", "--index", recovery.stashCommitSHA]
-    var restore = git.run(arguments, rootURL: root)
-    if restore.terminationStatus != 0 && !restore.didTimeOut && !restore.wasOutputTruncated {
-      let hasNoUnmerged: Bool
-      do {
-        hasNoUnmerged = try unmergedPaths(root: root).isEmpty
-      } catch {
-        hasNoUnmerged = false
-      }
-      if hasNoUnmerged {
-        arguments = ["stash", "apply", "--end-of-options", recovery.stashCommitSHA]
-        restore = git.run(arguments, rootURL: root)
-      }
-    }
+    let arguments = ["stash", "apply", "--index", recovery.stashCommitSHA]
+    let restore = git.run(arguments, rootURL: root)
     if restore.didTimeOut || restore.wasOutputTruncated {
       let incompleteRecovery = restoreInProgressRecovery.changingPhase(to: .incomplete)
       try recordRecovery(incompleteRecovery)
@@ -352,7 +340,7 @@ public struct RepositoryRebaseSyncService: Sendable {
     guard unsafe.isEmpty else {
       throw RepositoryRebaseSyncError.unsupportedLocalChanges(unsafe.sorted())
     }
-    let changes = try statuses.map { try freezeChange($0, root: root) }.sorted {
+    let changes = try freezeChanges(statuses, root: root).sorted {
       $0.path < $1.path
     }
     let stagedDiff = try output(
@@ -471,18 +459,11 @@ public struct RepositoryRebaseSyncService: Sendable {
     ).split(separator: "\0").map(String.init)
     guard !added.isEmpty else { return }
     let ignored = try output(
-      ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
+      ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
       root: root, preserveWhitespace: true
     ).split(separator: "\0").map(String.init)
-    let incoming = Set(added)
-    func parentPaths(_ path: String) -> [String] {
-      path.indices.filter { path[$0] == "/" }.map { String(path[..<$0]) }
-    }
-    let incomingParents = Set(added.flatMap(parentPaths))
-    let collisions = ignored.filter { path in
-      incoming.contains(path) || incomingParents.contains(path)
-        || parentPaths(path).contains(where: incoming.contains)
-    }
+    let incoming = try RepositorySyncPathComparison.Index(paths: added, root: root)
+    let collisions = ignored.filter { !incoming.overlappingIndices(for: $0).isEmpty }
     guard collisions.isEmpty else {
       throw RepositoryRebaseSyncError.unsupportedLocalChanges(collisions.sorted())
     }
@@ -547,28 +528,30 @@ public struct RepositoryRebaseSyncService: Sendable {
     return currentStash
   }
 
-  private func freezeChange(_ raw: GitPorcelainStatusRecord, root: URL) throws
-    -> RepositoryRebaseSyncChange
+  private func freezeChanges(_ statuses: [GitPorcelainStatusRecord], root: URL) throws
+    -> [RepositoryRebaseSyncChange]
   {
-    try validatePath(raw.path, root: root)
-    if let sourcePath = raw.sourcePath { try validatePath(sourcePath, root: root) }
-    let indexEntry = try indexEntry(path: raw.path, root: root)
-    if indexEntry?.mode == "160000" {
-      throw RepositoryRebaseSyncError.unsupportedLocalChanges([raw.path])
+    var modes: [String: String] = [:]
+    for raw in statuses {
+      try validatePath(raw.path, root: root)
+      if let sourcePath = raw.sourcePath { try validatePath(sourcePath, root: root) }
+      modes[raw.path] = try worktreeMode(path: raw.path, root: root)
     }
-    let worktree = try worktreeEntry(path: raw.path, root: root)
-    return RepositoryRebaseSyncChange(
-      status: raw.status,
-      path: raw.path,
-      sourcePath: raw.sourcePath,
-      worktreeBlobOID: worktree?.blobOID,
-      worktreeMode: worktree?.mode,
-      indexBlobOID: indexEntry?.blobOID,
-      indexMode: indexEntry?.mode
-    )
+    let queries = RepositorySyncFileQueries(
+      output: { try output($0, root: root, preserveWhitespace: true) },
+      invalidLocal: RepositoryRebaseSyncError.unsupportedLocalChanges)
+    let paths = statuses.map(\.path)
+    let index = try queries.entries(for: paths, in: .index)
+    let blobs = try queries.worktreeBlobs(paths.filter { modes[$0] != nil })
+    return statuses.map { raw in
+      RepositoryRebaseSyncChange(
+        status: raw.status, path: raw.path, sourcePath: raw.sourcePath,
+        worktreeBlobOID: blobs[raw.path], worktreeMode: modes[raw.path],
+        indexBlobOID: index[raw.path]?.blobOID, indexMode: index[raw.path]?.mode)
+    }
   }
 
-  private func worktreeEntry(path: String, root: URL) throws -> IndexEntry? {
+  private func worktreeMode(path: String, root: URL) throws -> String? {
     let url = root.appendingPathComponent(path)
     let attrs: [FileAttributeKey: Any]
     do {
@@ -581,36 +564,8 @@ public struct RepositoryRebaseSyncService: Sendable {
     guard attrs[.type] as? FileAttributeType == .typeRegular else {
       throw RepositoryRebaseSyncError.unsupportedLocalChanges([path])
     }
-    try requireNoFilters(path: path, root: root)
-    let blob = try output(["hash-object", "--no-filters", "--", path], root: root)
-      .trimmedForPublishing
-    guard isSHA(blob) else {
-      throw RepositoryRebaseSyncError.unsupportedLocalChanges([path])
-    }
     let permissions = (attrs[.posixPermissions] as? NSNumber)?.uint16Value ?? 0
-    return IndexEntry(mode: permissions & 0o111 == 0 ? "100644" : "100755", blobOID: blob)
-  }
-
-  private func indexEntry(path: String, root: URL) throws -> IndexEntry? {
-    let text = try output(
-      ["ls-files", "--stage", "-z", "--", path],
-      root: root,
-      preserveWhitespace: true
-    )
-    guard let record = text.split(separator: "\0", omittingEmptySubsequences: true).first else {
-      return nil
-    }
-    guard let tab = record.firstIndex(of: "\t") else {
-      throw RepositoryRebaseSyncError.unsupportedLocalChanges([path])
-    }
-    let metadata = record[..<tab].split(separator: " ")
-    guard metadata.count == 3,
-      let mode = metadata.first.map(String.init),
-      let blob = metadata.dropFirst().first.map(String.init),
-      metadata.last == "0",
-      isSHA(blob)
-    else { throw RepositoryRebaseSyncError.unsupportedLocalChanges([path]) }
-    return IndexEntry(mode: mode, blobOID: blob)
+    return permissions & 0o111 == 0 ? "100644" : "100755"
   }
 
   private func isSupported(_ status: String) -> Bool {
@@ -696,23 +651,6 @@ public struct RepositoryRebaseSyncService: Sendable {
       command: GitCommandRunner.redactedCommandDescription(["cat-file", "-e", "\(sha)^{commit}"]),
       output: result.output
     )
-  }
-
-  private func requireNoFilters(path: String, root: URL) throws {
-    let attributes = try output(
-      ["check-attr", "-z", "filter", "working-tree-encoding", "--", path],
-      root: root,
-      preserveWhitespace: true
-    ).split(separator: "\0", omittingEmptySubsequences: false).map(String.init)
-    guard attributes.count >= 6 else {
-      throw RepositoryRebaseSyncError.unsupportedLocalChanges([path])
-    }
-    let values = stride(from: 2, to: attributes.count, by: 3).map {
-      attributes[$0].lowercased()
-    }
-    guard values.allSatisfy({ $0 == "unspecified" || $0 == "unset" }) else {
-      throw RepositoryRebaseSyncError.unsupportedLocalChanges([path])
-    }
   }
 
   private func validatePath(_ path: String, root: URL) throws {

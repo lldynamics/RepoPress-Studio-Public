@@ -359,6 +359,27 @@ final class DraftFullTextSearchServiceTests: XCTestCase {
     XCTAssertTrue(service.search(query: "category:\"工具 · 开发\"", drafts: [matching]).isEmpty)
   }
 
+  func testUnrankedListSearchMatchesThePaletteForFieldsExclusionsAndPhrases() {
+    var entry = makeDraft(title: "Today", tags: ["Swift", "入门"], body: "📖 Ａ+B phrase")
+    entry.categories = ["读书", "笔记"]
+    var archived = makeDraft(title: "Yesterday", tags: ["Swift", "归档"], body: "A+B phrase")
+    archived.categories = entry.categories
+    let drafts = [entry, archived, makeDraft(title: "A+B phrase")]
+    for query in [
+      "category:读书 tag:swift -tag:归档 body:\"a+b phrase\"",
+      "category:笔记 Yesterday -today", "-tag:归档", "body:", "category:“读书 · 笔记”",
+    ] {
+      let parsed = service.parse(query: query)
+      XCTAssertTrue(parsed.usesFieldSyntax, query)
+      let included = drafts.filter { service.matches(parsed, draft: $0) }
+      let ranked = service.search(query: query, drafts: drafts)
+      XCTAssertEqual(Set(included.map(\.id)), Set(ranked.map(\.draftID)), query)
+    }
+    for query in ["A+B phrase", "https://site.example/tag:swift", "\"body:phrase\""] {
+      XCTAssertFalse(service.parse(query: query).usesFieldSyntax, query)
+    }
+  }
+
   func testNegativeOnlySearchUsesOneRepresentativeHitAndAnyExclusionCanReject() {
     let kept = makeDraft(title: "Guide", body: "Swift includes UI", status: .published)
     let byPhrase = makeDraft(title: "Swift UI", status: .published)

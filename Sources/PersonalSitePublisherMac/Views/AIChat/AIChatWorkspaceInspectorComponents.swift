@@ -79,9 +79,9 @@ struct AIChatContextInspectorView: View {
   @StateObject var staticProjectionCache = AIChatInspectorStaticProjectionCache()
   @ObservedObject var operationSession: AIChatSurfaceOperationSession
   @Binding var surfaceState: AIChatSurfaceState
+  @State private var showsWritingPresets = false
   @State var inspectorTransientConversationID = UUID()
-  @State var latestMessageScrollTask: Task<Void, Never>?
-  @State var latestMessageScrollGeneration: UInt64 = 0
+  @State var latestMessageScroll = AIChatLatestMessageScroll()
   /// Once the reader drags through history, streaming updates must not steal
   /// the scroll position. A newly selected conversation starts pinned again.
   @State var isPinnedToLatestMessage = true
@@ -120,6 +120,70 @@ struct AIChatContextInspectorView: View {
     _surfaceState = surfaceState
   }
 
+  private var quickSetupTarget: AIChatQuickSetupTarget? {
+    guard !isChatBusy, latestMessageID == nil, isAIKeyMissing,
+      let connection = currentChatConnectionProfile
+    else { return nil }
+    let scope: AIChatConnectionTestScope
+    if ai.chatContextMode == .general {
+      guard
+        chatState.keyAvailability(forConnectionProfileID: connection.id)
+          .accessFailureMessage == nil
+      else { return nil }
+      if let conversation = displayedGeneralConversation {
+        guard !conversation.isArchived else { return nil }
+        scope = .general(
+          conversationID: conversation.id,
+          followsActiveConversation: surfaceState.selectedConversationID == nil)
+      } else {
+        scope = .newGeneral
+      }
+    } else {
+      guard let draft = inspectorDraft,
+        chatState.keyAvailability(for: draft).accessFailureMessage == nil,
+        let article = ai.chatConnectionTestScope(for: draft)
+      else { return nil }
+      scope = article
+    }
+    guard let target = ai.chatQuickSetupTarget(for: scope), target.connection == connection else {
+      return nil
+    }
+    return target
+  }
+
+  private func quickSetup(_ target: AIChatQuickSetupTarget) -> some View {
+    let storageHint: String
+    switch target.storageMode {
+    case .keychain: storageHint = String(localized: "连接成功后，密钥存入系统钥匙串。")
+    case .session: storageHint = String(localized: "密钥仅用于本次会话。")
+    case .localFile: storageHint = String(localized: "当前设置会将密钥以明文存入本地配置文件。")
+    }
+    return AIChatQuickSetupView(
+      existingPreset: target.canChooseProvider ? nil : target.connection.config,
+      storageHint: storageHint,
+      siteNames: target.sites.values.sorted(),
+      remoteEnabled: ai.isRemoteAIEnabled,
+      setUp: { config, key, authorized, enableRemote in
+        let outcome = await ai.setUpChatConnection(
+          target: target, config: config, apiKey: key,
+          allowSharing: authorized, enableRemoteAI: enableRemote)
+        switch outcome {
+        case .connected: return nil
+        case .interrupted:
+          return String(localized: "连接、凭据或授权状态已变化，请重新确认。")
+        case .probeFailed:
+          return config.requiresAPIKey
+            ? String(localized: "连接失败，请核对 API Key、模型 ID 和网络后重试。")
+            : String(localized: "连接失败，请确认本机服务已启动并加载所选模型。")
+        case .saveFailed:
+          return String(localized: "探测成功，但未能保存连接或密钥。请在 AI 设置中检查。")
+        }
+      },
+      openSettings: openAICredentialsSettings
+    )
+    .id(target)
+  }
+
   private var inspectorContent: some View {
     VStack(spacing: 0) {
       inspectorHeader
@@ -147,45 +211,46 @@ struct AIChatContextInspectorView: View {
 
       Divider()
 
+      let setup = quickSetupTarget
+      let inspectorState = state
+      let latest = inspectorState.conversation?.messages.last
       ScrollViewReader { proxy in
         ZStack(alignment: .bottomTrailing) {
           ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-              if shouldShowConnectionBlocker, !isAIKeyMissing {
-                connectionBlockerBanner
+              if let setup {
+                quickSetup(setup)
+              } else {
+                if shouldShowConnectionBlocker, !isAIKeyMissing {
+                  connectionBlockerBanner
+                }
+                AIChatContextInspectorContent(
+                  state: inspectorState,
+                  actions: actions,
+                  isAIKeyMissing: isAIKeyMissing,
+                  configureAIConnection: openAICredentialsSettings,
+                  onStreamingUpdate: { id in scheduleLatestMessageScroll(to: id, using: proxy) }
+                )
               }
-              AIChatContextInspectorContent(
-                state: state,
-                actions: actions,
-                isAIKeyMissing: isAIKeyMissing,
-                configureAIConnection: openAICredentialsSettings
-              )
             }
             .padding(WorkbenchSpacing.content)
           }
-          .defaultScrollAnchor(.bottom)
+          .defaultScrollAnchor(setup == nil ? .bottom : .top)
           .simultaneousGesture(
             DragGesture(minimumDistance: 2).onChanged { _ in
-              latestMessageScrollGeneration &+= 1
-              latestMessageScrollTask?.cancel()
-              latestMessageScrollTask = nil
+              latestMessageScroll.cancel()
               isPinnedToLatestMessage = AIChatScrollPinningPolicy.isPinnedAfterUserDrag()
             }
           )
           .onAppear {
             scrollToLatestMessage(using: proxy)
           }
-          .onChange(of: latestMessageID) { _, _ in
-            scheduleLatestMessageScroll(
-              using: proxy
-            )
+          .onChange(of: latest?.id) { _, id in
+            latestMessageScroll.cancel()
+            scheduleLatestMessageScroll(to: id, using: proxy)
           }
-          .onChange(of: latestMessageContent) { _, _ in
-            // Stream content is already published at most every 50 ms. Scroll
-            // each publication so a continuous stream cannot starve a debounce.
-            scheduleLatestMessageScroll(
-              using: proxy
-            )
+          .onChange(of: latest?.content) { _, _ in
+            scheduleLatestMessageScroll(to: latest?.id, using: proxy)
           }
           .onChange(of: visibleMessageLimit) { _, _ in
             guard let anchor = messageAnchorToPreserve else { return }
@@ -197,7 +262,7 @@ struct AIChatContextInspectorView: View {
 
           if AIChatScrollPinningPolicy.shouldShowReturnToLatest(
             isPinnedToLatest: isPinnedToLatestMessage,
-            hasLatestMessage: latestMessageID != nil
+            hasLatestMessage: latest != nil
           ) {
             Button {
               scrollToLatestMessage(using: proxy)
@@ -365,7 +430,7 @@ struct AIChatContextInspectorView: View {
   }
 
   private func handleInspectorSurfaceDisappearance() {
-    latestMessageScrollTask?.cancel()
+    latestMessageScroll.cancel()
     _ = operationSession.handle(
       .transientSurfaceDisappearance,
       forwardingTo: cancelChatReply(ownerToken:)
@@ -374,6 +439,52 @@ struct AIChatContextInspectorView: View {
 
   private func cancelChatReply(ownerToken: UUID) {
     ai.cancelChatReply(expectedOwnerToken: ownerToken)
+  }
+
+  var writingPresetButton: some View {
+    let siteID = chatState.writingSiteID
+    let conversation = inspectorSurfaceConversationID
+    return Button {
+      showsWritingPresets.toggle()
+    } label: {
+      Image(systemName: "text.book.closed")
+        .frame(width: 20, height: 20)
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+    .disabled(isComposerInputUnavailable)
+    .help(String(localized: "写作预设与范例"))
+    .accessibilityLabel("写作预设与范例")
+    .accessibilityIdentifier("ai-writing-presets")
+    .popover(isPresented: $showsWritingPresets) {
+      let current = chatState.writingPreferences(for: siteID)
+      AIChatWritingPresets(
+        items: current.presets.map {
+          .init(name: $0.name, instruction: $0.instruction, example: $0.example)
+        },
+        save: { updated in
+          guard conversation == inspectorSurfaceConversationID else { return false }
+          return chatState.saveWritingPresets(
+            updated.map { .init(name: $0.name, instruction: $0.instruction, example: $0.example) },
+            for: siteID, revision: current.revision)
+        },
+        insert: { instruction, example in
+          guard !isComposerInputUnavailable, siteID == chatState.writingSiteID,
+            conversation == inspectorSurfaceConversationID
+          else { return }
+          var parts = [inputText, instruction]
+          if !example.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            parts.append(String(localized: "参考范例") + "\n" + example)
+          }
+          setInputText(parts.filter { !$0.isEmpty }.joined(separator: "\n\n"))
+          showsWritingPresets = false
+          isComposerFocused = true
+        }
+      )
+      .id(siteID)
+    }
+    .onChange(of: siteID) { _, _ in showsWritingPresets = false }
+    .onChange(of: conversation) { _, _ in showsWritingPresets = false }
   }
 
   var inspectorDraft: ArticleDraft? {

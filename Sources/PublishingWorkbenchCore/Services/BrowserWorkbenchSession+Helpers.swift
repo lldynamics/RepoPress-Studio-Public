@@ -61,8 +61,10 @@ extension BrowserWorkbenchSession {
     }
     if confirm {
       try requireWritable(store)
-      guard updates.count == targets.count, store.applyReviewedDraftBatch(updates) else {
-        throw Self.conflict
+      guard updates.count == targets.count else { throw Self.conflict }
+      guard store.applyReviewedDraftBatch(updates) else {
+        throw BrowserWorkbenchFailure(
+          status: 409, message: "无法为全部文章保存恢复版本。请检查保存状态或减少选择，本次未修改正文。")
       }
       for draft in updates.values {
         guard await store.saveDraft(draftID: draft.id) else {
@@ -108,12 +110,7 @@ extension BrowserWorkbenchSession {
   }
 
   func isPrivate(_ draft: ArticleDraft, profile: SiteProfile) -> Bool {
-    draft.isPrivate || draft.workspaceExchangeMetadata?.editingActivity?.privateHistory == true
-      || [
-        draft.repositoryPath, draft.repositoryBinding?.repositoryPath,
-        draft.reusedFromSourceSnapshot?.repositoryPath,
-      ]
-      .compactMap { $0 }.contains { profile.isPrivateContentPath($0.lowercased()) }
+    draft.isRestrictedWritingContent(in: profile)
   }
 
   func isVisible(_ draft: ArticleDraft, store: WorkbenchStore, includeLocal: Bool = false) -> Bool {

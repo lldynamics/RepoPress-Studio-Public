@@ -1197,7 +1197,7 @@ extension WorkspaceAccessibilityUITests {
     let slug = inspector.textFields["文章固定链接"]
     XCTAssertFalse(slug.exists)
     XCTAssertFalse(element(identifier: "article-publish-reminder").exists)
-    let disclosure = advanced.disclosureTriangles["高级"].firstMatch
+    let disclosure = advanced.disclosureTriangles["发布与高级设置"].firstMatch
     XCTAssertTrue(disclosure.waitForExistence(timeout: 5))
     clickScrollableControl(disclosure, in: inspector, disclosureLeadingInset: 26)
     XCTAssertTrue(slug.waitForExistence(timeout: 5))
@@ -1224,25 +1224,17 @@ extension WorkspaceAccessibilityUITests {
         "-AppleLocale", "en_US",
       ]
     )
-    application.activate()
-
     for iteration in 0..<12 {
+      guard bringWorkbenchForward() else { return }
       application.typeKey(.escape, modifierFlags: [])
-      guard
-        let fileMenuItem = waitForHittableElement(
-          timeout: 15,
-          query: {
-            application.menuBars.menuBarItems.matching(identifier: "File")
-          })
-      else {
+      // The File menu can move when focus returns from the native panel.
+      // Bind by identity and let the menu helper traverse both levels.
+      let fileMenuItem = application.menuBars.menuBarItems["File"]
+      guard waitForUIState(timeout: 15, { fileMenuItem.exists && fileMenuItem.isHittable }) else {
         XCTFail("File was unavailable during menu stress iteration \(iteration).")
         return
       }
-      // XCUIElement.click on the leaf opens the complete native menu path.
-      // Opening the parent separately can toggle it closed during traversal.
-      let repository = fileMenuItem.menuItems["Site Repository"].firstMatch
-      XCTAssertTrue(repository.waitForExistence(timeout: 5))
-      clickMenuCommand("Choose Site Repository…", in: repository)
+      clickMenuCommand("Choose Site Repository…", in: fileMenuItem, submenu: "Site Repository")
       let panel = application.sheets.firstMatch
       XCTAssertTrue(
         panel.waitForExistence(timeout: 5), "Missing repository picker in iteration \(iteration).")
@@ -1267,12 +1259,9 @@ extension WorkspaceAccessibilityUITests {
       closeButton.click()
 
       application.typeKey(.escape, modifierFlags: [])
-      guard
-        let windowMenuItem = waitForHittableElement(
-          timeout: 5,
-          query: {
-            application.menuBars.menuBarItems.matching(identifier: "Window")
-          })
+      let windowMenuItem = application.menuBars.menuBarItems["Window"]
+      guard bringWorkbenchForward(),
+        waitForUIState(timeout: 5, { windowMenuItem.exists && windowMenuItem.isHittable })
       else {
         XCTFail("Window was unavailable during recovery iteration \(iteration).")
         return

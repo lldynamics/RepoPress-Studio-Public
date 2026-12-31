@@ -324,7 +324,7 @@ struct ArticleInspectorWritingToolbar: View {
   let isTabExpanded: (ArticleInspectorTab) -> Bool
   let onJumpToTab: (ArticleInspectorTab) -> Void
   let onToggleAllGroups: () -> Void
-  @State private var didCopyPath = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var hasMultipleExpanded: Bool {
     availableTabs.filter(isTabExpanded).count >= 2
@@ -334,34 +334,29 @@ struct ArticleInspectorWritingToolbar: View {
     HStack(spacing: WorkbenchSpacing.tight) {
       if let markdownPath, !markdownPath.isEmpty {
         HStack(spacing: WorkbenchSpacing.tight) {
-          Button {
+          WorkbenchFeedbackButton {
             ClipboardWriter.copy(
               markdownPath,
               successMessage: String(localized: "已复制相对路径。"),
               announce: EditorAccessibilityAnnouncementCenter.announce
-            ) { _ in
-              didCopyPath = true
-              Task { @MainActor in
-                do {
-                  try await Task.sleep(for: .seconds(1.5))
-                  didCopyPath = false
-                } catch {}
-              }
-            }
-          } label: {
+            ) { _ in }
+          } label: { feedback in
             Label {
               Text("复制相对路径")
                 .lineLimit(1)
             } icon: {
-              Image(systemName: didCopyPath ? "checkmark" : "doc.on.doc")
+              WorkbenchCopyIcon(feedback: feedback)
             }
             .font(.workbenchMetadata)
-            .foregroundStyle(didCopyPath ? WorkbenchTheme.success : WorkbenchTheme.secondaryText)
+            .foregroundStyle(
+              feedback.succeeded ? WorkbenchTheme.success : WorkbenchTheme.secondaryText
+            )
             .frame(minWidth: 24, minHeight: 24)
             .contentShape(Rectangle())
+            .help(feedback.succeeded ? String(localized: "已复制相对路径") : markdownPath)
           }
+          .id(markdownPath)
           .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
-          .help(didCopyPath ? String(localized: "已复制相对路径") : markdownPath)
           .accessibilityLabel(String(localized: "复制相对路径"))
           .accessibilityValue(markdownPath)
           .accessibilityIdentifier("article-inspector-copy-path")
@@ -408,7 +403,11 @@ struct ArticleInspectorWritingToolbar: View {
           .accessibilityIdentifier("article-inspector-jump-\(tab.rawValue)")
         }
 
-        Button(action: onToggleAllGroups) {
+        Button {
+          withTransaction(WorkbenchMotion.disclosureTransaction(reduceMotion: reduceMotion)) {
+            onToggleAllGroups()
+          }
+        } label: {
           Image(
             systemName: hasMultipleExpanded
               ? "rectangle.compress.vertical" : "rectangle.expand.vertical"

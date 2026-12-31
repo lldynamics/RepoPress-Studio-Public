@@ -349,6 +349,8 @@ class SwiftModuleBuildBenchmarkTests(unittest.TestCase):
                 all("--cache-path" in item["argv"] for item in build_invocations)
             )
             all_swift_commands = build_invocations + resolve_invocations
+            for invocation in all_swift_commands:
+                self.assertNotIn("--disable-sandbox", invocation["argv"])
             for option in ("--cache-path", "--config-path", "--security-path"):
                 self.assertEqual(
                     len({option_value(item["argv"], option) for item in all_swift_commands}), 1

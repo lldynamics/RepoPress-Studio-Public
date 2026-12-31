@@ -3,7 +3,12 @@ import XCTest
 
 @testable import PublishingWorkbenchCore
 
-extension WorkbenchStoreProfileTests {
+@MainActor
+protocol WorkbenchStoreRepositoryFixture where Self: XCTestCase {}
+
+extension WorkbenchStoreProfileTests: WorkbenchStoreRepositoryFixture {}
+
+extension WorkbenchStoreRepositoryFixture {
   func repositoryTokenStoreForTest() -> KeychainTokenStore {
     KeychainTokenStore(
       service: "PSPMRepoTests.\(UUID().uuidString.prefix(8))",
@@ -12,8 +17,10 @@ extension WorkbenchStoreProfileTests {
     )
   }
 
-  func preparedGitRepositoryRoot() throws -> URL {
-    let rootURL = try temporaryDirectoryURL()
+  func preparedGitRepositoryRoot(
+    prefix: String = "PersonalSitePublisherMacTests"
+  ) throws -> URL {
+    let rootURL = try temporaryDirectoryURL(prefix: prefix)
     try FileManager.default.createDirectory(
       at: rootURL.appendingPathComponent("content/posts", isDirectory: true),
       withIntermediateDirectories: true

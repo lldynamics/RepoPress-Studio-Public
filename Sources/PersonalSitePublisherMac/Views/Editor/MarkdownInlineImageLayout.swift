@@ -2,6 +2,26 @@ import AppKit
 import PublishingMarkdownCore
 
 enum MarkdownInlineImageLayout {
+  // Reserve geometry before decoding. A thumbnail arriving asynchronously must
+  // never move the caret or change the editor's scroll position.
+  static func height(column: CGFloat, html: Bool) -> CGFloat {
+    guard !html, column.isFinite, column > 0 else { return 164 }
+    // Compact columns keep the original 164 pt card (180 pt paragraph).
+    // Expand smoothly on wide pages without resizing when decoding completes.
+    let limit = 164 + 2 * max(0, column - 640)
+    return min(280, limit, max(128, (column * 0.48).rounded()))
+  }
+
+  static func fittedRect(image: CGSize, in bounds: NSRect) -> NSRect? {
+    guard image.width > 0, image.height > 0, bounds.width > 0, bounds.height > 0 else {
+      return nil
+    }
+    let scale = min(1, bounds.width / image.width, bounds.height / image.height)
+    let w = image.width * scale
+    let h = image.height * scale
+    return NSRect(x: bounds.midX - w / 2, y: bounds.midY - h / 2, width: w, height: h)
+  }
+
   static func frame(for source: MarkdownImageSource, in available: NSRect) -> NSRect {
     guard let percent = source.widthPercent else { return available }
     let width = available.width * CGFloat(percent) / 100
@@ -109,6 +129,10 @@ extension MacMarkdownTextView.Coordinator {
         droppableTextView.markdownInlineAttachmentDrawings =
           self
           .inlineAttachmentDrawingDescriptors
+        if current.isImageLoading, current.image == nil {
+          droppableTextView.inlineImageReveal.begin(
+            updated, in: droppableTextView, wasCached: payload.wasCached)
+        }
       }
     }
   }

@@ -370,11 +370,14 @@ def main() -> None:
         parser.error("--candidate-config requires candidate-plan")
     if args.manifest is None:
         parser.error("--manifest is required for create/validate")
+    # Use the same physical checkout as build_and_run.sh. Do not follow
+    # aliases inside dist or relax candidate-plan's original workspace rules.
+    root = args.root.resolve()
     if args.command == "create":
-        make(args.root, args.root / "dist" / BUNDLE_NAME, args.manifest)
+        make(root, root / "dist" / BUNDLE_NAME, args.manifest)
     else:
         validate(
-            args.root,
+            root,
             args.manifest,
             for_launch=args.for_launch,
             version_config=args.version_config,

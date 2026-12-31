@@ -148,10 +148,20 @@ public enum AIPublishingChatDirectEditService {
     prepared.knowledgeCitations = []
     let response = cleanedResponse(message.content)
     let redactionMap = request.outboundRedactionState?.map
-    let rehydratedResponse = redactionMap?.rehydrate(response) ?? response
     let sourceDraft = request.unredactedBaselineDraft ?? request.draft
     let sourceSelection = request.unredactedEditorSelection ?? request.editorSelection
 
+    let fields: (String, String)
+    switch kind {
+    case .generateSummary:
+      fields = (request.draft.summary, sourceDraft.summary)
+    case .polishSelection, .translateSelectionToChinese, .translateSelectionToEnglish:
+      fields = (request.editorSelection?.selectedText ?? "", sourceSelection?.selectedText ?? "")
+    case .proofreadArticle, .repairHeadingHierarchy:
+      fields = (request.draft.bodyMarkdown, sourceDraft.bodyMarkdown)
+    }
+    let rehydratedResponse =
+      redactionMap?.rehydrate(response, from: fields.0, original: fields.1) ?? response
     let step: WorkbenchAutomationStep?
     switch kind {
     case .generateSummary:
@@ -164,7 +174,7 @@ public enum AIPublishingChatDirectEditService {
       guard summary.count >= 12, summary.count <= 500, !summary.contains("\n\n"),
         !containsIntroducedPrivacyPlaceholder(
           summary,
-          relativeTo: sourceDraft.bodyMarkdown,
+          relativeTo: sourceDraft.summary,
           redactionMap: redactionMap
         )
       else {
@@ -249,9 +259,8 @@ public enum AIPublishingChatDirectEditService {
     if privacyPlaceholders.contains(where: { replacement.contains($0) && !source.contains($0) }) {
       return true
     }
-    if let redactionMap {
-      return redactionMap.containsUnmappedPlaceholder(in: replacement, relativeTo: source)
-    }
+    // All permitted tokens were already restored. Even a known token is invalid
+    // here if it came from a different source field.
     return AIOutboundRedactionMap().containsUnmappedPlaceholder(in: replacement, relativeTo: source)
   }
 

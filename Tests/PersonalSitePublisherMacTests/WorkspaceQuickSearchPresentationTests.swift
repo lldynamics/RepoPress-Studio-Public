@@ -4,6 +4,36 @@ import XCTest
 @testable import PublishingWorkbenchCore
 
 final class WorkspaceQuickSearchPresentationTests: XCTestCase {
+  func testPaletteRecentIDsKeepOrderAndBoundBothMenus() {
+    XCTAssertEqual(WorkspacePaletteRecentIDs.list("tag,tag,,ai,tag,site"), ["tag", "ai", "site"])
+    let stored = (1...14).map(String.init).joined(separator: ",")
+    let updated = WorkspacePaletteRecentIDs.recording("10", in: stored)
+    XCTAssertEqual(updated, "10,1,2,3,4,5,6,7,8,9,11,12")
+    XCTAssertEqual(WorkspacePaletteRecentIDs.recording("10", in: updated), updated)
+  }
+
+  func testRecentSearchRestoresScopesAndExcludesPrivateQueriesAcrossSites() throws {
+    let site = UUID()
+    for raw in ["", "{", "[]"] {
+      let restored = WorkspacePaletteSearchHistory(data: Data(raw.utf8), siteID: site)
+      XCTAssertTrue(restored.entries.isEmpty)
+    }
+    var history = WorkspacePaletteSearchHistory(data: Data(), siteID: site)
+    history.record("  标题 ", scope: .all, articleScope: .currentSite)
+    history.record("标题", scope: .articles, articleScope: .generalDrafts)
+    history.record("is:private 敏感词", scope: .articles, articleScope: .allDrafts)
+    let data = try XCTUnwrap(history.encoded)
+    XCTAssertTrue(WorkspacePaletteSearchHistory(data: data, siteID: UUID()).entries.isEmpty)
+    var restored = WorkspacePaletteSearchHistory(data: data, siteID: site)
+    XCTAssertEqual(restored.entries.map(\.query), ["标题"])
+    let entry = try XCTUnwrap(restored.entries.first)
+    XCTAssertEqual(entry.scope, .articles)
+    XCTAssertEqual(entry.articleScope, .generalDrafts)
+    XCTAssertEqual(entry.scopeTitle, DraftFullTextSearchScope.generalDrafts.localizedDisplayName)
+    restored.remove(entry)
+    XCTAssertEqual(restored.encoded, Data())
+  }
+
   func testImageWorkspaceUsesImageResourcesTitleBeforeSearching() {
     XCTAssertEqual(
       WorkspaceQuickSearchPresentation.resultSectionTitle(

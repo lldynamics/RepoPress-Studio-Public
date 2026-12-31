@@ -5,12 +5,6 @@ import PublishingGitCore
 /// A deliberately narrow synchronizer for an behind-only branch. It never
 /// stages, stashes, resets, cleans, commits, pushes, or force-fetches.
 public struct RepositorySafeSyncService: Sendable {
-  private struct RemoteTreeEntry: Sendable {
-    let mode: String
-    let blobOID: String
-    let path: String
-  }
-
   private let git: GitCommandRunner
 
   public init(gitCommandRunner: GitCommandRunner = GitCommandRunner(timeout: 120)) {
@@ -131,24 +125,9 @@ public struct RepositorySafeSyncService: Sendable {
       }
       guard let isolation else { throw error }
       let originalMessage = error.localizedDescription
-      let restoration: [String]
-      do {
-        restoration = try restoreMissingPaths(
-          isolation: isolation,
-          root: root,
-          expected: confirmation.snapshot.identicalUntrackedCollisions
-        )
-      } catch let recoveryError as RepositorySafeSyncError {
-        throw RepositorySafeSyncError.partial(
-          recoveryDirectory: isolation.url.path,
-          message: "\(originalMessage)；恢复备份失败：\(recoveryError.localizedDescription)"
-        )
-      } catch {
-        throw RepositorySafeSyncError.partial(
-          recoveryDirectory: isolation.url.path,
-          message: "\(originalMessage)；恢复备份失败：\(error.localizedDescription)"
-        )
-      }
+      let restoration = restoreMissingPaths(
+        isolation: isolation, root: root,
+        expected: confirmation.snapshot.identicalUntrackedCollisions)
       let message = originalMessage
       if restoration.isEmpty {
         throw RepositorySafeSyncError.recoveryRequired(
@@ -221,7 +200,7 @@ public struct RepositorySafeSyncService: Sendable {
       [$0.path, $0.sourcePath].compactMap { $0 }
     }
     guard staged.isEmpty else { throw RepositorySafeSyncError.stagedChanges(staged.sorted()) }
-    let localChanges = try statuses.map { try freezeLocalChange($0, root: root) }.sorted {
+    let localChanges = try freezeLocalChanges(statuses, root: root).sorted {
       $0.path < $1.path
     }
 
@@ -231,14 +210,12 @@ public struct RepositorySafeSyncService: Sendable {
     let remoteChanges = try parseRemoteChanges(rawRemoteDiff, root: root).sorted {
       $0.path < $1.path
     }
-    try requireNoIgnoredCollisions(remoteChanges, root: root)
-    try validateRemoteTreeEntries(remoteChanges, remoteSHA: trackedRemote, root: root)
+    let paths = try RepositorySyncPathComparison.Index(paths: remoteChanges.map(\.path), root: root)
+    try requireNoIgnoredCollisions(remoteChanges, paths: paths, root: root)
+    let entries = try fileQueries(root).entries(
+      for: remoteChanges.filter { !$0.isDeletion }.map(\.path), in: .tree(trackedRemote))
     let collisions = try validateOverlaps(
-      local: localChanges,
-      remote: remoteChanges,
-      remoteSHA: trackedRemote,
-      root: root
-    )
+      local: localChanges, remote: remoteChanges, paths: paths, entries: entries)
     let fingerprint = makeFingerprint(
       context: context,
       head: head,
@@ -307,7 +284,7 @@ public struct RepositorySafeSyncService: Sendable {
     let values = try output(
       ["rev-list", "--left-right", "--count", "\(local)...\(remote)"], root: root
     )
-    .split(whereSeparator: { $0.isWhitespace })
+    .split(whereSeparator: \.isWhitespace)
     guard values.count == 2, let ahead = Int(values[0]), let behind = Int(values[1]) else {
       throw RepositorySafeSyncError.invalidRepository("无法计算本地与远端的提交差异。")
     }
@@ -316,43 +293,39 @@ public struct RepositorySafeSyncService: Sendable {
 
   private func liveRemoteSHA(branch: String, root: URL) throws -> String {
     let line = try output(["ls-remote", "--heads", "origin", "refs/heads/\(branch)"], root: root)
-    guard let sha = line.split(whereSeparator: { $0.isWhitespace }).first.map(String.init),
-      isSHA(sha)
+    guard let sha = line.split(whereSeparator: \.isWhitespace).first.map(String.init), isSHA(sha)
     else {
       throw RepositorySafeSyncError.remoteBranchMissing(branch)
     }
     return sha
   }
 
-  private func freezeLocalChange(_ raw: GitPorcelainStatusRecord, root: URL) throws
-    -> RepositorySafeSyncChange
+  private func fileQueries(_ root: URL) -> RepositorySyncFileQueries {
+    RepositorySyncFileQueries(
+      output: { try output($0, root: root) },
+      invalidLocal: RepositorySafeSyncError.unsafeLocalChanges)
+  }
+
+  private func freezeLocalChanges(_ changes: [GitPorcelainStatusRecord], root: URL) throws
+    -> [RepositorySafeSyncChange]
   {
-    try validatePath(raw.path, root: root)
-    if let source = raw.sourcePath { try validatePath(source, root: root) }
-    let deletion = raw.status.contains("D")
-    let url = root.appendingPathComponent(raw.path)
-    if deletion && !FileManager.default.fileExists(atPath: url.path) {
-      return RepositorySafeSyncChange(
-        status: raw.status, path: raw.path, sourcePath: raw.sourcePath, isDeletion: true)
+    var modes: [String: String] = [:]
+    for raw in changes {
+      try validatePath(raw.path, root: root)
+      if let source = raw.sourcePath { try validatePath(source, root: root) }
+      let url = root.appendingPathComponent(raw.path)
+      if raw.status.contains("D"), try RepositorySyncPathComparison.isAbsent(url) { continue }
+      guard raw.status == "??" || raw.status == " M" || raw.status == " D" else {
+        throw RepositorySafeSyncError.unsafeLocalChanges([raw.path])
+      }
+      modes[raw.path] = try regularFileAttributes(url, path: raw.path).mode
     }
-    guard raw.status == "??" || raw.status == " M" || raw.status == " D" else {
-      throw RepositorySafeSyncError.unsafeLocalChanges([raw.path])
+    let blobs = try fileQueries(root).worktreeBlobs(changes.map(\.path).filter { modes[$0] != nil })
+    return changes.map { raw in
+      RepositorySafeSyncChange(
+        status: raw.status, path: raw.path, sourcePath: raw.sourcePath,
+        blobOID: blobs[raw.path], mode: modes[raw.path], isDeletion: modes[raw.path] == nil)
     }
-    let attributes = try regularFileAttributes(url, path: raw.path)
-    try requireNoFilters(path: raw.path, root: root)
-    let blob = try output(
-      ["hash-object", "--no-filters", "--", raw.path], root: root
-    )
-    .trimmedForPublishing
-    guard isSHA(blob) else { throw RepositorySafeSyncError.unsafeLocalChanges([raw.path]) }
-    return RepositorySafeSyncChange(
-      status: raw.status,
-      path: raw.path,
-      sourcePath: raw.sourcePath,
-      blobOID: blob,
-      mode: attributes.mode,
-      isDeletion: false
-    )
   }
 
   private func parseRemoteChanges(_ text: String, root: URL) throws -> [RepositorySafeSyncChange] {
@@ -372,7 +345,7 @@ public struct RepositorySafeSyncService: Sendable {
   /// Apply repeats this inspection; merge also refuses ignored overwrites to
   /// protect files created after the final inspection.
   private func requireNoIgnoredCollisions(
-    _ remote: [RepositorySafeSyncChange], root: URL
+    _ remote: [RepositorySafeSyncChange], paths: RepositorySyncPathComparison.Index, root: URL
   ) throws {
     let ignored = try output(
       ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
@@ -381,7 +354,7 @@ public struct RepositorySafeSyncService: Sendable {
       String($0).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     }
     let collisions = ignored.filter { path in
-      remote.contains { !$0.isDeletion && pathsOverlap(path, $0.path) }
+      paths.overlappingIndices(for: path).contains { !remote[$0].isDeletion }
     }
     guard collisions.isEmpty else {
       throw RepositorySafeSyncError.unsafeLocalChanges(Array(Set(collisions)).sorted())
@@ -391,13 +364,14 @@ public struct RepositorySafeSyncService: Sendable {
   private func validateOverlaps(
     local: [RepositorySafeSyncChange],
     remote: [RepositorySafeSyncChange],
-    remoteSHA: String,
-    root: URL
+    paths: RepositorySyncPathComparison.Index,
+    entries: [String: RepositorySyncFileQueries.Entry]
   ) throws -> [RepositorySafeSyncCollision] {
     var collisions: [RepositorySafeSyncCollision] = []
     for localChange in local {
-      for remoteChange in remote where pathsOverlap(localChange.path, remoteChange.path) {
-        guard localChange.path == remoteChange.path,
+      for index in paths.overlappingIndices(for: localChange.path) {
+        let remoteChange = remote[index]
+        guard localChange.path.utf8.elementsEqual(remoteChange.path.utf8),
           localChange.status == "??",
           remoteChange.status == "A",
           !localChange.isDeletion,
@@ -407,8 +381,9 @@ public struct RepositorySafeSyncService: Sendable {
           throw RepositorySafeSyncError.unsafeRemoteChanges(
             [localChange.path, remoteChange.path].sorted())
         }
-        let remoteEntry = try remoteTreeEntry(path: remoteChange.path, sha: remoteSHA, root: root)
-        guard remoteEntry.mode == localMode, remoteEntry.blobOID == localBlob else {
+        guard let remoteEntry = entries[remoteChange.path],
+          remoteEntry.mode == localMode, remoteEntry.blobOID == localBlob
+        else {
           throw RepositorySafeSyncError.collisionMismatch([localChange.path])
         }
         collisions.append(
@@ -422,31 +397,6 @@ public struct RepositorySafeSyncService: Sendable {
       }
     }
     return Array(Set(collisions)).sorted { $0.path < $1.path }
-  }
-
-  private func remoteTreeEntry(path: String, sha: String, root: URL) throws -> RemoteTreeEntry {
-    let text = try output(["--literal-pathspecs", "ls-tree", "-z", sha, "--", path], root: root)
-    guard let record = text.split(separator: "\0", omittingEmptySubsequences: true).first,
-      let tab = record.firstIndex(of: "\t")
-    else { throw RepositorySafeSyncError.unsafeRemoteChanges([path]) }
-    let metadata = record[..<tab].split(separator: " ")
-    guard metadata.count == 3,
-      let mode = metadata.first.map(String.init),
-      ["100644", "100755"].contains(mode),
-      let blob = metadata.dropFirst(2).first.map(String.init), isSHA(blob),
-      String(record[record.index(after: tab)...]) == path
-    else { throw RepositorySafeSyncError.unsafeRemoteChanges([path]) }
-    return RemoteTreeEntry(mode: mode, blobOID: blob, path: path)
-  }
-
-  private func validateRemoteTreeEntries(
-    _ changes: [RepositorySafeSyncChange],
-    remoteSHA: String,
-    root: URL
-  ) throws {
-    for change in changes where !change.isDeletion {
-      _ = try remoteTreeEntry(path: change.path, sha: remoteSHA, root: root)
-    }
   }
 
   private func verifyApplied(snapshot: RepositorySafeSyncSnapshot, root: URL) throws {
@@ -465,18 +415,18 @@ public struct RepositorySafeSyncService: Sendable {
     )
     let current = try GitPorcelainStatusRecord.parseChanges(
       currentRaw, invalidRepository: RepositorySafeSyncError.invalidRepository)
-    let expected = snapshot.localChanges.filter { local in
-      !snapshot.identicalUntrackedCollisions.contains(where: { $0.path == local.path })
-    }
-    let frozenCurrent = try current.map { try freezeLocalChange($0, root: root) }.sorted {
-      $0.path < $1.path
-    }
+    let reconciled = snapshot.identicalUntrackedCollisions.map(\.path)
+    let reconciledSet = Set(reconciled)
+    let expected = snapshot.localChanges.filter { !reconciledSet.contains($0.path) }
+    let frozenCurrent = try freezeLocalChanges(current, root: root).sorted { $0.path < $1.path }
     guard frozenCurrent == expected.sorted(by: { $0.path < $1.path }) else {
       throw RepositorySafeSyncError.snapshotDrift
     }
+    let entries = try fileQueries(root).entries(for: reconciled, in: .tree(head))
     for collision in snapshot.identicalUntrackedCollisions {
-      let entry = try remoteTreeEntry(path: collision.path, sha: head, root: root)
-      guard entry.blobOID == collision.remoteBlobOID, entry.mode == collision.mode else {
+      guard let entry = entries[collision.path],
+        entry.blobOID == collision.remoteBlobOID, entry.mode == collision.mode
+      else {
         throw RepositorySafeSyncError.snapshotDrift
       }
     }
@@ -497,7 +447,7 @@ public struct RepositorySafeSyncService: Sendable {
     for collision in snapshot.identicalUntrackedCollisions {
       let source = root.appendingPathComponent(collision.path)
       let sourceAttributes = try regularFileAttributes(source, path: collision.path)
-      try requireNoFilters(path: collision.path, root: root)
+      try fileQueries(root).requireNoFilters([collision.path])
       let sourceBlob = try output(
         ["hash-object", "--no-filters", "--", collision.path],
         root: root
@@ -542,21 +492,26 @@ public struct RepositorySafeSyncService: Sendable {
     isolation: RepositorySafeSyncIsolation,
     root: URL,
     expected: [RepositorySafeSyncCollision]
-  ) throws -> [String] {
+  ) -> [String] {
     var unrestored: [String] = []
     for collision in expected {
-      let destination = root.appendingPathComponent(collision.path)
-      let held = isolation.isolatedURL(for: collision.path)
-      guard FileManager.default.fileExists(atPath: held.path) else { continue }
-      let heldAttributes = try regularFileAttributes(held, path: collision.path)
-      let heldBlob = try hashCopiedFileNoFilters(held, root: root)
-      _ = try isolation.restoreCopyIfMissing(collision.path, to: root)
-      let restoredAttributes = try regularFileAttributes(destination, path: collision.path)
-      let restoredBlob = try output(
-        ["hash-object", "--no-filters", "--", collision.path], root: root
-      ).trimmedForPublishing
-      if restoredAttributes.mode != heldAttributes.mode || restoredBlob != heldBlob {
-        unrestored.append(collision.path)
+      do {
+        let destination = root.appendingPathComponent(collision.path)
+        let held = isolation.isolatedURL(for: collision.path)
+        var mode = collision.mode
+        var blob = collision.localBlobOID
+        if try !RepositorySyncPathComparison.isAbsent(held) {
+          mode = try regularFileAttributes(held, path: collision.path).mode
+          blob = try hashCopiedFileNoFilters(held, root: root)
+          _ = try isolation.restoreCopyIfMissing(collision.path, to: root)
+        }
+        let restored = try regularFileAttributes(destination, path: collision.path)
+        let digest = try output(
+          ["hash-object", "--no-filters", "--", collision.path], root: root
+        ).trimmedForPublishing
+        if restored.mode != mode || digest != blob { unrestored.append(collision.path) }
+      } catch {
+        unrestored.append("\(collision.path)（\(error.localizedDescription)）")
       }
     }
     return unrestored.sorted()
@@ -578,18 +533,6 @@ public struct RepositorySafeSyncService: Sendable {
     return (
       permissions & 0o111 == 0 ? "100644" : "100755", (attrs[.size] as? NSNumber)?.int64Value ?? 0
     )
-  }
-
-  private func requireNoFilters(path: String, root: URL) throws {
-    let attributes = try output(
-      ["check-attr", "-z", "filter", "working-tree-encoding", "--", path], root: root
-    )
-    .split(separator: "\0", omittingEmptySubsequences: false).map(String.init)
-    guard attributes.count >= 6 else { throw RepositorySafeSyncError.unsafeLocalChanges([path]) }
-    let values = stride(from: 2, to: attributes.count, by: 3).map { attributes[$0].lowercased() }
-    guard values.allSatisfy({ $0 == "unspecified" || $0 == "unset" }) else {
-      throw RepositorySafeSyncError.unsafeLocalChanges([path])
-    }
   }
 
   private func hashCopiedFileNoFilters(_ file: URL, root: URL) throws -> String {
@@ -635,10 +578,6 @@ public struct RepositorySafeSyncService: Sendable {
     return Data(pieces.joined(separator: "\u{1D}").utf8).base64EncodedString()
   }
 
-  private func pathsOverlap(_ lhs: String, _ rhs: String) -> Bool {
-    lhs == rhs || lhs.hasPrefix(rhs + "/") || rhs.hasPrefix(lhs + "/")
-  }
-
   private func isUnmerged(_ status: String) -> Bool {
     ["DD", "AU", "UD", "UA", "DU", "AA", "UU"].contains(status)
   }
@@ -648,7 +587,7 @@ public struct RepositorySafeSyncService: Sendable {
   }
 
   private func isSHA(_ value: String) -> Bool {
-    [40, 64].contains(value.count) && value.allSatisfy { $0.isASCII && $0.isHexDigit }
+    RepositorySyncFileQueries.isObjectID(value)
   }
 
   private func output(_ arguments: [String], root: URL) throws -> String {

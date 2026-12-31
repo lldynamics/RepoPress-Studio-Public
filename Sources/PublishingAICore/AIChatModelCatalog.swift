@@ -100,7 +100,7 @@ public enum AIChatModelCatalog {
     config: AIProviderConfig
   ) -> [String] {
     uniqueModels([
-      activeModel,
+      config.resolvedOpenAISelection(activeModel.trimmedForPublishing),
       model(for: .fast, config: config, currentModel: activeModel),
       model(for: .standard, config: config, currentModel: activeModel),
       model(for: .highQuality, config: config, currentModel: activeModel),
@@ -127,7 +127,7 @@ public enum AIChatModelCatalog {
     config: AIProviderConfig,
     currentModel: String
   ) -> String {
-    let trimmedCurrentModel = currentModel.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedCurrentModel = config.resolvedOpenAISelection(currentModel.trimmedForPublishing)
     guard !config.normalizedModel.isEmpty || !trimmedCurrentModel.isEmpty else {
       return ""
     }
@@ -206,7 +206,8 @@ public enum AIChatModelCatalog {
     case .deepSeek:
       return AIProviderPreset.deepSeekHighQualityModel
     case .openAICompatible:
-      return "gpt-4.1"
+      // Review changes the task instructions, not the model or the reasoning tier.
+      return fallback
     case .anthropic:
       return "claude-sonnet-4-6"
     case .gemini:

@@ -262,6 +262,76 @@ struct PaletteCommand: Identifiable {
   let systemImage: String
   var shortcut: String? = nil
   let action: () -> Void
+
+  static func ranked(_ items: [Self], by favorites: [String]) -> [Self] {
+    guard !favorites.isEmpty else { return items }
+    let pinned = favorites.compactMap { id in items.first { $0.id == id } }
+    return pinned + items.filter { !favorites.contains($0.id) }
+  }
+}
+
+extension WorkspaceCommandPalette {
+  func registeredAutomationCommand(
+    _ command: WorkbenchAutomationCommandID,
+    shortcut: String? = nil,
+    action: @escaping () -> Void
+  ) -> PaletteCommand {
+    guard let descriptor = WorkbenchAutomationRegistry.descriptor(for: command) else {
+      return PaletteCommand(
+        id: "automation:\(command.rawValue)",
+        title: command.rawValue,
+        detail: "",
+        systemImage: "questionmark.circle",
+        shortcut: shortcut,
+        action: action
+      )
+    }
+    return PaletteCommand(
+      id: "automation:\(command.rawValue)",
+      title: descriptor.title,
+      detail: descriptor.detail,
+      systemImage: descriptor.systemImage,
+      shortcut: shortcut,
+      action: action
+    )
+  }
+}
+
+struct PaletteFavoriteButton: View {
+  @Environment(\.workbenchAccentColor) private var workbenchAccentColor
+  let store: WorkbenchStore
+  let command: PaletteCommand
+  @State private var failure: String?
+
+  var body: some View {
+    let siteID = store.activeProfileID
+    let current = store.writingPreferences[siteID]
+    let pinned = current.commands.contains(command.id)
+    let label = pinned ? String(localized: "取消命令收藏") : String(localized: "收藏命令")
+    Button {
+      guard pinned || current.commands.count < 24 else {
+        failure = String(localized: "最多收藏 24 条命令，请先取消一条收藏。")
+        return
+      }
+      var updated = current
+      updated.toggleCommand(command.id)
+      if !store.saveWritingPreferences(updated, for: siteID) {
+        failure = String(localized: "未能保存写作偏好，请检查工作区状态。")
+      }
+    } label: {
+      Image(systemName: pinned ? "star.fill" : "star")
+        .foregroundStyle(pinned ? workbenchAccentColor : WorkbenchTheme.secondaryText)
+        .frame(width: 26, height: 26)
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(WorkbenchFocusRingButtonStyle())
+    .help(label)
+    .accessibilityLabel(Text(verbatim: label + " · " + command.title))
+    .accessibilityIdentifier("workspace-command-favorite-" + command.id)
+    .popover(isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+      Text(failure ?? "").frame(maxWidth: 240).padding()
+    }
+  }
 }
 
 struct PaletteSnapshot {

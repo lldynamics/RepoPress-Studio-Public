@@ -885,10 +885,13 @@ final class WorkbenchStoreRemotePublishingLifecycleTests: WorkbenchStoreRemotePu
       )
     ])
     let tokenStore = repositoryTokenStoreForTest()
+    let persistence = try TestWorkbenchFactory.persistence()
     let store = WorkbenchStore(
-      persistence: try TestWorkbenchFactory.persistence(),
+      persistence: persistence,
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      deploymentStatusService: DeploymentStatusService(transport: deploymentTransport),
+      deploymentStatusService: DeploymentStatusService(
+        transport: InspectingRollbackTransport(inner: deploymentTransport, persistence: persistence)
+      ),
       keychainTokenStore: .inMemoryAI(),
       repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
@@ -1000,6 +1003,14 @@ final class WorkbenchStoreRemotePublishingLifecycleTests: WorkbenchStoreRemotePu
       reviewTitle: "Publish Review Me"
     )
     store.setReleaseRecords([original])
+
+    var orphan = original
+    orphan.siteProfileID = UUID()
+    let unavailable = await store.withdrawRemoteReview(orphan)
+    XCTAssertNil(unavailable)
+    let before = await transport.capturedRequests()
+    XCTAssertTrue(before.isEmpty)
+    XCTAssertEqual(store.releaseRecords.map(\.id), [original.id])
 
     let result = await store.withdrawRemoteReview(original)
 
@@ -1370,4 +1381,16 @@ final class WorkbenchStoreRemotePublishingLifecycleTests: WorkbenchStoreRemotePu
     XCTAssertTrue(requests.isEmpty)
   }
 
+}
+
+private struct InspectingRollbackTransport: RemoteRepositoryHTTPTransport {
+  let inner: SequencedWorkbenchRemoteRepositoryTransport
+  let persistence: WorkbenchPersistence
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    let recorded = try XCTUnwrap(persistence.load()?.releaseRecords.first)
+    XCTAssertEqual(recorded.kind, .remoteRollback)
+    XCTAssertEqual(recorded.commitSHA, "rollback-sha")
+    return try await inner.data(for: request)
+  }
 }

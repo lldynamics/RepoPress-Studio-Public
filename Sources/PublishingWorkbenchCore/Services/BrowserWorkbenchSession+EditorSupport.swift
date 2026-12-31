@@ -8,6 +8,8 @@ extension BrowserWorkbenchSession {
     async throws -> [String: Any]
   {
     switch path {
+    case "/api/editor/writing-preferences":
+      return try handleWritingPreferences(payload, store: store)
     case "/api/editor/completions":
       return try await editorCompletions(payload: payload, store: store)
     case "/api/editor/backlink":

@@ -4,6 +4,36 @@ import XCTest
 @testable import PersonalSitePublisherMac
 
 final class AssetResourceManagerPresentationTests: XCTestCase {
+  @MainActor
+  func testOpenDirectoryRequiresCurrentSiteAndPhysicalDirectoryAndReportsOpenFailure() throws {
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? manager.removeItem(at: root) }
+    let site = root.appendingPathComponent("site")
+    let assets = site.appendingPathComponent("images")
+    try manager.createDirectory(at: assets, withIntermediateDirectories: true)
+    try manager.createSymbolicLink(
+      at: site.appendingPathComponent("link"), withDestinationURL: root)
+    var opened: [URL] = []
+    func attempt(_ path: String, active: URL? = nil, succeeds: Bool = true) -> String? {
+      AssetResourceManagerPresentation.openDirectory(
+        repository: site.path, assetRoot: path, activeRoot: (active ?? site).path
+      ) { url in
+        opened.append(url)
+        return succeeds
+      }
+    }
+    for path in ["link", "..", ".", "", "/images", "missing"] {
+      XCTAssertNotNil(attempt(path))
+    }
+    XCTAssertNotNil(attempt("images", active: root))
+    XCTAssertTrue(opened.isEmpty)
+    XCTAssertNotNil(attempt("images", succeeds: false))
+    XCTAssertNil(attempt("images"))
+    XCTAssertEqual(
+      opened.map(\.path), Array(repeating: assets.resolvingSymlinksInPath().path, count: 2))
+  }
+
   func testFilterCasesExposeDistinctNonEmptyTitlesAndIDs() {
     let cases = AssetResourceManagerFilter.allCases
     XCTAssertEqual(cases.count, 4)

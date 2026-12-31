@@ -2,6 +2,14 @@ import Foundation
 
 // MARK: - GitLab publishing
 extension RemoteRepositoryPublishService {
+  static func gitLabMarkdown(_ bytes: Data, path: String) throws -> String {
+    guard let text = String(data: bytes, encoding: .utf8) else {
+      throw RemoteRepositoryPublishError.invalidSourceFile(
+        path: path, reason: CoreL10n.text("文件不是有效的 UTF-8 文本。"))
+    }
+    return text
+  }
+
   func publishToGitLab(
     package: PublishPackage,
     repository: RemoteRepository,
@@ -139,7 +147,8 @@ extension RemoteRepositoryPublishService {
               action: remoteState.exists ? "update" : "create",
               filePath: file.repositoryPath,
               content: file.kind == .markdown
-                ? String(data: data, encoding: .utf8) ?? "" : data.base64EncodedString(),
+                ? try Self.gitLabMarkdown(data, path: file.repositoryPath)
+                : data.base64EncodedString(),
               encoding: file.kind == .markdown ? nil : "base64",
               lastCommitID: remoteState.lastCommitID
             )

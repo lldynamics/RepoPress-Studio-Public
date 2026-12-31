@@ -1,4 +1,4 @@
-import PublishingWorkbenchCore
+import PublishingDomainContracts
 import SwiftUI
 
 extension PublishReadinessTarget {
@@ -54,29 +54,5 @@ enum PublishMetadataFieldAnchor {
   static func id(for field: String?) -> String {
     let supported = ["title", "slug", "summary", "tags", "date", "draft"]
     return "publish-metadata-" + (field.flatMap { supported.contains($0) ? $0 : nil } ?? "title")
-  }
-}
-
-/// A draft whose flag was cleared for a formal publish. It returns to a draft
-/// unless that publish is confirmed.
-struct PublishDraftFlagRestoration {
-  private(set) var draftID: UUID?
-
-  @MainActor
-  mutating func clearDraftFlag(of draftID: UUID, in store: WorkbenchStore) {
-    guard store.draft(for: draftID)?.articleState == .draft else { return }
-    store.setArticleState(.ready, for: draftID)
-    self.draftID = draftID
-  }
-
-  mutating func commit() { draftID = nil }
-
-  @MainActor
-  mutating func restore(in store: WorkbenchStore) {
-    guard let draftID else { return }
-    self.draftID = nil
-    if store.draft(for: draftID)?.articleState == .ready {
-      store.setArticleState(.draft, for: draftID)
-    }
   }
 }

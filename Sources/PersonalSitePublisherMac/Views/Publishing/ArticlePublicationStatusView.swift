@@ -298,3 +298,186 @@ struct VerifiedArticleComparisonView: View {
     }
   }
 }
+
+/// The selected article's status stays independent. This capsule follows the
+/// confirmed revision even when the writer moves to another document.
+struct WorkspaceArticleUpdateStatus: View {
+  private typealias Item = WorkspaceArticleUpdateTracker.Item
+
+  private struct Status {
+    let title: String
+    let message: String
+    let tint: Color
+    let symbol: String
+    var pending: Bool = false
+  }
+
+  let store: WorkbenchStore
+  @ObservedObject private var session: WorkspacePublishSession
+  @ObservedObject private var tracker: WorkspaceArticleUpdateTracker
+  @ObservedObject private var observation: WorkbenchReleaseHistoryObservationFacade
+  let compact: Bool
+  @State private var showsUpdates = false
+
+  init(store: WorkbenchStore, session: WorkspacePublishSession, compact: Bool) {
+    self.store = store
+    self.session = session
+    self.tracker = session.articleUpdates
+    self.observation = store.releaseHistoryObservation
+    self.compact = compact
+  }
+
+  var body: some View {
+    let items = tracker.items.filter { $0.profileID == store.activeProfileID }
+    if let latest = items.first {
+      let status = self.status(for: latest)
+      let name = articleTitle(for: latest)
+      Button {
+        showsUpdates.toggle()
+      } label: {
+        HStack(spacing: WorkbenchSpacing.tight) {
+          indicator(status)
+          if !compact {
+            Text(verbatim: name).lineLimit(1).frame(maxWidth: 86)
+            Text(status.title).lineLimit(1)
+          }
+          if items.count > 1 {
+            Text(verbatim: String(items.count)).monospacedDigit()
+          }
+        }
+        .font(.workbenchMetadata.weight(.medium))
+        .foregroundStyle(status.tint)
+        .padding(.horizontal, WorkbenchSpacing.card)
+        .padding(.vertical, WorkbenchSpacing.tight)
+        .background(WorkbenchBackgroundStyle.control, in: Capsule())
+      }
+      .buttonStyle(WorkbenchFocusRingButtonStyle())
+      .help(Text(verbatim: "\(name) · \(status.title)"))
+      .accessibilityLabel(Text(verbatim: "\(name) · \(status.title)"))
+      .accessibilityHint("查看发布进度")
+      .accessibilityIdentifier("publish-update-progress")
+      .popover(isPresented: $showsUpdates) {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.content) {
+          Text("文章更新进度").font(.workbenchHeadline)
+          ScrollView {
+            LazyVStack(alignment: .leading, spacing: WorkbenchSpacing.content) {
+              ForEach(items) { item in
+                if item.id != latest.id { Divider() }
+                updateRow(item)
+              }
+            }
+          }
+          .frame(maxHeight: 360)
+          .scrollBounceBehavior(.basedOnSize)
+        }
+        .padding(WorkbenchSpacing.spacious)
+        .frame(width: 380)
+      }
+      .onChange(of: store.activeProfileID) { showsUpdates = false }
+      .onDisappear { showsUpdates = false }
+    }
+  }
+
+  private func articleTitle(for item: Item) -> String {
+    guard let draft = store.draft(for: item.draftID), draft.visibility == .public,
+      draft.belongs(toSiteProfileID: item.profileID)
+    else { return String(localized: "更新文章") }
+    return item.title
+  }
+
+  @ViewBuilder
+  private func indicator(_ status: Status) -> some View {
+    if status.pending {
+      ProgressView().controlSize(.small)
+    } else {
+      Image(systemName: status.symbol).foregroundStyle(status.tint)
+    }
+  }
+
+  private func updateRow(_ item: Item) -> some View {
+    let status = self.status(for: item)
+    return VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
+      Text(verbatim: articleTitle(for: item)).font(.workbenchHeadline).lineLimit(2)
+      HStack {
+        indicator(status)
+        Text(status.title).foregroundStyle(status.tint)
+        if let commit = receipt(for: item)?.commitSHA {
+          Spacer()
+          Text(verbatim: String(commit.prefix(8)))
+            .font(.workbenchMetadata.monospaced())
+            .foregroundStyle(.workbenchSecondary)
+        }
+      }
+      if !status.message.isEmpty {
+        Text(status.message)
+          .foregroundStyle(.workbenchSecondary)
+          .fixedSize(horizontal: false, vertical: true)
+          .textSelection(.enabled)
+      }
+      if let outcome = resolvedOutcome(for: item) {
+        HStack {
+          Button("查看发布结果") {
+            guard store.activeProfileID == item.profileID, !session.isBusy,
+              !session.presentsSheet
+            else { return }
+            showsUpdates = false
+            session.outcome = outcome
+          }
+          .disabled(session.isBusy || session.presentsSheet)
+          Spacer()
+          Button("从工具栏移除") {
+            tracker.dismiss(item.id)
+          }
+          .buttonStyle(.link)
+        }
+      }
+    }
+    .font(.workbenchMetadata)
+  }
+
+  private func receipt(for item: Item) -> ReleaseRecord? {
+    store.releaseRecords.first {
+      $0.id == item.id && $0.kind == .remoteDirectCommit
+        && $0.siteProfileID == item.profileID && $0.draftID == item.draftID
+    }
+  }
+
+  // An uncertain push may be verified by the existing recovery flow later.
+  // Only a confirmed receipt from this operation can supersede its warning.
+  private func resolvedOutcome(for item: Item) -> WorkspacePublishSession.Outcome? {
+    guard let outcome = item.outcome, outcome.status != .success,
+      let record = receipt(for: item)
+    else { return item.outcome }
+    return .init(
+      message: record.summary, status: .success, recordID: record.id, offersPushRetry: false)
+  }
+
+  private func status(for item: Item) -> Status {
+    guard let outcome = resolvedOutcome(for: item) else {
+      return Status(
+        title: String(localized: "正在提交并推送…"), message: "",
+        tint: WorkbenchTheme.progress, symbol: "paperplane", pending: true)
+    }
+    guard outcome.status == .success else {
+      return Status(
+        title: outcome.offersPushRetry
+          ? String(localized: "推送待核对") : String(localized: "发布没有完成"),
+        message: outcome.message, tint: WorkbenchTheme.warning,
+        symbol: "exclamationmark.triangle.fill")
+    }
+    guard let record = receipt(for: item), let progress = store.articlePublishProgress(for: record)
+    else {
+      return Status(
+        title: String(localized: "已推送，尚未确认上线"), message: outcome.message,
+        tint: WorkbenchTheme.warning, symbol: "exclamationmark.triangle.fill")
+    }
+    let verified = progress.phase == .online
+    return Status(
+      title: progress.title, message: progress.message,
+      tint: progress.isPending
+        ? WorkbenchTheme.progress
+        : (verified ? WorkbenchTheme.success : WorkbenchTheme.warning),
+      symbol: verified ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
+      pending: progress.isPending)
+  }
+}

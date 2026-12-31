@@ -1,3 +1,5 @@
+import Foundation
+
 enum MarkdownToolbarFormattingItem: String, CaseIterable, Identifiable {
   case headingMenu
   case bold
@@ -56,6 +58,58 @@ enum MarkdownToolbarLayout {
     .strikethrough,
     .chineseTypography,
   ]
+}
+
+/// The row and both overflow menus are projections of the same selection.
+/// Each command keeps one home at every toolbar width.
+struct MarkdownFormattingToolSelection: Equatable {
+  typealias Item = MarkdownToolbarFormattingItem
+
+  static let storageKey = "writing.pinnedFormattingTools.v1"
+  static let maximumCount = 6
+  static let available = Item.allCases.filter { !MarkdownToolbarLayout.overflowMenus.contains($0) }
+  private(set) var pinned: [Item]
+
+  init(data: Data = Data()) {
+    guard let ids = WorkbenchPreferenceJSON.decode([String].self, from: data) else {
+      pinned = MarkdownToolbarLayout.essentialItems
+      return
+    }
+    var unique = [Item]()
+    for id in ids {
+      guard let item = Item(rawValue: id), Self.available.contains(item), !unique.contains(item)
+      else { continue }
+      unique.append(item)
+      if unique.count == Self.maximumCount { break }
+    }
+    // Distinguish an intentional empty row from obsolete or corrupted IDs.
+    pinned = unique.isEmpty && !ids.isEmpty ? MarkdownToolbarLayout.essentialItems : unique
+  }
+
+  var data: Data { WorkbenchPreferenceJSON.encode(pinned.map(\.rawValue)) ?? Data() }
+  var primary: [Item] { pinned + MarkdownToolbarLayout.overflowMenus }
+  var insertItems: [Item] {
+    ([.link, .image] + MarkdownToolbarLayout.insertMenuItems).filter { !pinned.contains($0) }
+  }
+  var formatItems: [Item] {
+    ([.headingMenu, .bold, .italic, .listMenu] + MarkdownToolbarLayout.formatMenuItems)
+      .filter { !pinned.contains($0) }
+  }
+  var remaining: [Item] { Self.available.filter { !pinned.contains($0) } }
+
+  mutating func toggle(_ item: Item) {
+    if let index = pinned.firstIndex(of: item) {
+      pinned.remove(at: index)
+    } else if Self.available.contains(item), pinned.count < Self.maximumCount {
+      pinned.append(item)
+    }
+  }
+
+  mutating func move(_ item: Item, by offset: Int) {
+    guard let index = pinned.firstIndex(of: item), pinned.indices.contains(index + offset)
+    else { return }
+    pinned.swapAt(index, index + offset)
+  }
 }
 
 enum MarkdownFormattingToolbarLayout {

@@ -12,7 +12,7 @@ extension ArticleDraft {
       tags: profile.defaultTags,
       categories: profile.defaultCategories,
       authors: profile.defaultAuthor.nilIfEmpty.map { [$0] } ?? [],
-      bodyMarkdown: ""
+      wordCount: 0
     )
   }
 
@@ -25,7 +25,7 @@ extension ArticleDraft {
       date: now,
       articleDateIsTrusted: true,
       slug: SlugService.fallbackSlug(date: now),
-      bodyMarkdown: ""
+      wordCount: 0
     )
   }
 

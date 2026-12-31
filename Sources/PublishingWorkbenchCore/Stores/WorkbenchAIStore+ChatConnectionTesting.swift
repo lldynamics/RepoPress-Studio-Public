@@ -142,3 +142,134 @@ extension WorkbenchAIStore {
     return try aiChatAvailableAPIKey(for: selection.connection)
   }
 }
+
+public struct AIChatQuickSetupTarget: Hashable, Sendable {
+  let scope: AIChatConnectionTestScope
+  public let connection: AIConnectionProfile
+  public let sites: [UUID: String]
+  public let storageMode: AICredentialStorageMode
+
+  public var canChooseProvider: Bool { connection.config == AIProviderConfig() }
+
+  static func isPresetEndpoint(_ config: AIProviderConfig) -> Bool {
+    AIProviderPreset.allCases.contains(config.preset)
+      && config.preset != .custom && config.preset != .local
+      && config.requiresAPIKey && config.baseURL == config.preset.defaultBaseURL
+      && config.advancedSettings == nil && config.capabilityProbeEvidence == nil
+  }
+
+  func accepts(_ config: AIProviderConfig) -> Bool {
+    guard !config.normalizedModel.isEmpty, config.chatCompletionsURL != nil else { return false }
+    if !canChooseProvider {
+      var original = connection.config
+      original.model = config.model
+      return original == config
+    }
+    if config.isLocalEndpoint {
+      return AIProviderConfig().applyingDetectedLocalEngine(
+        baseURL: config.baseURL, model: config.model) == config
+    }
+    return Self.isPresetEndpoint(config)
+  }
+}
+
+public enum AIChatQuickSetupOutcome: Sendable {
+  case connected, interrupted, probeFailed, saveFailed
+}
+
+extension WorkbenchAIStore {
+  func chatQuickSetupTarget(for scope: AIChatConnectionTestScope) -> AIChatQuickSetupTarget? {
+    guard !store.isRecoveryWriteProtected,
+      let selection = chatConnectionTestSelection(for: scope),
+      (selection.site == nil) == (aiChatContextMode == .general),
+      selection.selectedModel.isEmpty
+    else { return nil }
+    let connection = selection.connection
+    let isBlank = connection.config == AIProviderConfig()
+    guard isBlank || AIChatQuickSetupTarget.isPresetEndpoint(connection.config) else { return nil }
+    let owners = store.profiles.filter { $0.aiConnectionProfileID == connection.id }
+    // A shared, previously configured profile can have different legacy keys per site.
+    guard owners.count <= 1 || isBlank else { return nil }
+    return AIChatQuickSetupTarget(
+      scope: scope, connection: connection,
+      sites: Dictionary(uniqueKeysWithValues: owners.map { ($0.id, $0.name) }),
+      storageMode: aiCredentialStorageMode(forConnectionProfileID: connection.id))
+  }
+
+  private func quickSetupStillAvailable(_ target: AIChatQuickSetupTarget) -> Bool {
+    guard chatQuickSetupTarget(for: target.scope) == target else { return false }
+    let availability = aiKeyAvailability(forConnectionProfileID: target.connection.id)
+    return !availability.hasToken && availability.accessFailureMessage == nil
+  }
+
+  /// Probe a staged preset without persisting a key, changing a site binding or
+  /// borrowing the current conversation's prompt, attachments or credentials.
+  func setUpChatConnection(
+    target: AIChatQuickSetupTarget, config: AIProviderConfig, apiKey: String,
+    allowSharing: Bool, enableRemoteAI: Bool
+  ) async -> AIChatQuickSetupOutcome {
+    let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+    let lane = AIGenerationLane.connectionTest
+    guard !Task.isCancelled, aiRequests[lane] == nil, target.accepts(config),
+      quickSetupStillAvailable(target)
+    else { return .interrupted }
+    if config.requiresAPIKey {
+      guard !key.isEmpty, allowSharing, isRemoteAIEnabled || enableRemoteAI else {
+        return .interrupted
+      }
+      grantAIDataSharingConsent(for: config, enablingRemoteAI: enableRemoteAI)
+    } else if !key.isEmpty {
+      return .interrupted
+    }
+    guard aiDataSharingConsentStore.presentation(for: config).isGranted else { return .interrupted }
+
+    // End the probe before saving, since changing a connection cancels its old requests.
+    do {
+      let generation = beginAIRequest(lane, updatesPresentation: false)
+      defer { finishAIRequest(lane, generation: generation) }
+      let siteID: UUID?
+      switch target.scope {
+      case .article(_, _, let id, _): siteID = id
+      case .general, .newGeneral: siteID = nil
+      }
+      aiRequests[lane]?.authorization = AINonStreamingAuthorizationBinding(
+        profileID: siteID, connectionID: target.connection.id, config: config)
+      aiRequests[lane]?.contextCheck = { [weak self] in
+        guard let self else { return false }
+        return self.chatQuickSetupTarget(for: target.scope) == target
+          && self.aiDataSharingConsentStore.presentation(for: config).isGranted
+      }
+      let authorize: @Sendable () async throws -> Void = { [weak self] in
+        guard let self else { throw CancellationError() }
+        try await self.checkAIRequest(lane, generation: generation)
+      }
+      _ = try await awaitAIRequest(lane, generation: generation) { [self] in
+        try await aiConnectionTestService.testChatConnection(
+          config: config, apiKey: config.requiresAPIKey ? key : nil,
+          model: config.normalizedModel, authorizeTransmission: authorize)
+      }
+    } catch is CancellationError {
+      return .interrupted
+    } catch {
+      return .probeFailed
+    }
+
+    guard !Task.isCancelled, quickSetupStillAvailable(target) else { return .interrupted }
+    var updated = target.connection
+    if updated.name == updated.config.normalizedDisplayName {
+      updated.name = config.normalizedDisplayName
+    }
+    updated.config = config
+    if updated != target.connection, !store.updateAIConnectionProfile(updated) {
+      return .saveFailed
+    }
+    if config.requiresAPIKey, !saveAIAPIKey(key, forConnectionProfileID: updated.id) {
+      if updated != target.connection, store.aiConnectionProfile(for: updated.id) == updated {
+        _ = store.updateAIConnectionProfile(target.connection)
+      }
+      return .saveFailed
+    }
+    aiChatMessage = "AI 连接正常，可以发送消息。"
+    return .connected
+  }
+}

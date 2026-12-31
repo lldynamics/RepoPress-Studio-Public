@@ -98,12 +98,26 @@ struct AIChatStarterPromptItem: Identifiable {
   }
 }
 
+/// This is the only view subscribed to the changing assistant message. Keep
+/// header actions inside it so copying mid-stream uses the visible reply.
+private struct AIChatStreamingMessageRow<Content: View>: View {
+  @ObservedObject var reply: AIChatStreamingReply
+  let onUpdate: (UUID) -> Void
+  let content: (AIPublishingChatMessage) -> Content
+
+  var body: some View {
+    content(reply.message)
+      .onChange(of: reply.message.content) { _, _ in onUpdate(reply.messageID) }
+  }
+}
+
 struct AIChatConversationInspectorSection: View {
   @Environment(\.showPublishChecks) private var showPublishChecks
   let context: AIChatInspectorConversationContext
   let actions: AIChatContextInspectorActions
   let isAIKeyMissing: Bool
   let configureAIConnection: () -> Void
+  let onStreamingUpdate: (UUID) -> Void
   @State private var copiedMessageID: UUID?
 
   var body: some View {
@@ -182,7 +196,7 @@ struct AIChatConversationInspectorSection: View {
           .foregroundStyle(.workbenchSecondary)
         }
 
-        ForEach(context.messages) { message in
+        messageRows { message in
           AIChatMessageSurface(
             role: message.role,
             timestamp: message.createdAt,
@@ -195,7 +209,7 @@ struct AIChatConversationInspectorSection: View {
                 role: message.role,
                 messageID: message.id,
                 latestMessageID: latestMessageID,
-                isChatRunning: context.isChatRunning
+                isChatRunning: context.streamingReply != nil
               )
               AIChatAssistantMessageContent(
                 content: AIPublishingChatMessageCompositionService.displayContent(for: message),
@@ -345,6 +359,18 @@ struct AIChatConversationInspectorSection: View {
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  private func messageRows<Row: View>(
+    @ViewBuilder content: @escaping (AIPublishingChatMessage) -> Row
+  ) -> some View {
+    ForEach(context.messages) { message in
+      if let reply = context.streamingReply, reply.messageID == message.id {
+        AIChatStreamingMessageRow(reply: reply, onUpdate: onStreamingUpdate, content: content)
+      } else {
+        content(message)
+      }
+    }
   }
 
   @ViewBuilder

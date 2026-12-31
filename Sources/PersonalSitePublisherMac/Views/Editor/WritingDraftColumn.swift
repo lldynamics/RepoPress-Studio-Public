@@ -45,6 +45,7 @@ struct WritingDraftColumn: View {
   @State var folderExpansionContentScope: DraftListContentScope?
   let draftLoadMorePrefetchThreshold = 15
   @FocusState var isSearchFieldFocused: Bool
+  @FocusState var focusedSearchToken: WritingDraftSearchToken?
   @State var draftPendingDeletion: ArticleDraft?
   @State var draftPendingUnpublish: ArticleDraft?
   @State var selectedDraftIDs: Set<UUID> = []
@@ -53,6 +54,8 @@ struct WritingDraftColumn: View {
   @State var isAIBatchMaintenancePresented = false
   @State var isTemplatePickerPresented = false
   @State var isWritingCalendarPresented = false
+  @State var isSavedFiltersPresented = false
+  @State var savedFilterApplication: SavedFilterApplication?
   @State var browserHandoff: WritingHandoff?
   @State var pagesRoot: URL?
   @State var pagesProfile: SiteProfile?
@@ -182,6 +185,8 @@ struct WritingDraftColumn: View {
       _ in refreshBrowserHandoff()
     }
     .onChange(of: store.activeProfileID) { _, _ in
+      isSavedFiltersPresented = false
+      savedFilterApplication = nil
       refreshBrowserHandoff()
       synchronizeFolderExpansionState()
       synchronizePublicationDateExpansionState(reset: true, revealSelection: true)
@@ -432,6 +437,12 @@ struct WritingCalendarHost: View {
       })
     return WritingCalendarView(
       weeklyAdded: progress.added, writingStreak: progress.streak,
+      weekGoal: store.writingPreferences[profile.id].weekly,
+      saveGoal: { goal in
+        var prefs = store.writingPreferences[profile.id]
+        prefs.weekly = goal
+        return store.saveWritingPreferences(prefs, for: profile.id)
+      },
       scopeTitle: scope.isGeneral ? String(localized: "仅本地草稿") : profile.name,
       loadMonth: { month, start, end, timeZone in
         await loadMonth(month, start: start, end: end, timeZone: timeZone)

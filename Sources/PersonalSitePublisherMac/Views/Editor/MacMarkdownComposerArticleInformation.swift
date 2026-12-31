@@ -20,10 +20,15 @@ extension MacMarkdownComposerView {
         preferredBodyWidth: CGFloat(editorComfortConfiguration.bodyWidth),
         geometry: editorColumnGeometry
       ) {
-        Text("从这里开始写作。")
-          .font(.workbenchBody)
-          .foregroundStyle(.workbenchSecondary)
-          .frame(maxWidth: .infinity, alignment: .leading)
+        ViewThatFits(in: .horizontal) {
+          Text("输入 / 插入块，[[ 关联文章，@ 引用资料库，拖入或粘贴图片")
+          Text("/ 插入块 · [[ 关联文章 · @ 引用资料库")
+          Text("输入 / 插入块")
+        }
+        .font(.workbenchBody)
+        .lineLimit(1)
+        .foregroundStyle(.workbenchSecondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
       }
       .padding(.top, WorkbenchSpacing.content)
       .allowsHitTesting(false)
@@ -83,20 +88,22 @@ extension MacMarkdownComposerView {
       .controlSize(.small)
       .help("保留正文标题，并关闭此站点的重复标题提示。")
       .accessibilityIdentifier("markdown-keep-duplicate-body-title")
-      DisclosureGroup(isExpanded: $presentationState.showsDuplicateTitleActions) {
-        ViewThatFits(in: .horizontal) {
-          HStack(spacing: WorkbenchSpacing.control) {
-            removeButton
-            keepButton
-          }
-          .fixedSize(horizontal: true, vertical: false)
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: WorkbenchSpacing.control) {
+          noticeLabel
+          Spacer(minLength: WorkbenchSpacing.control)
+          removeButton
+          keepButton
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        DisclosureGroup(isExpanded: $presentationState.showsDuplicateTitleActions) {
           VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
             removeButton
             keepButton
           }
+        } label: {
+          noticeLabel
         }
-      } label: {
-        noticeLabel
       }
       .onChange(of: requestedDraftID) { presentationState.showsDuplicateTitleActions = true }
       .font(.workbenchMetadata)
@@ -538,28 +545,7 @@ extension MacMarkdownComposerView {
     .padding(.bottom, WorkbenchSpacing.tight)
     .background(WorkbenchWritingSurface.color(usesWarmPaper: isWarmPaperBackgroundEnabled))
     .environmentObject(zenModeController)
-    .onKeyPress(.tab) {
-      zenModeController.beginKeyboardNavigation()
-      return .ignored
-    }
-    .onKeyPress(.leftArrow) {
-      zenModeController.beginKeyboardNavigation()
-      return .ignored
-    }
-    .onKeyPress(.rightArrow) {
-      zenModeController.beginKeyboardNavigation()
-      return .ignored
-    }
-    .onKeyPress(.upArrow) {
-      zenModeController.beginKeyboardNavigation()
-      return .ignored
-    }
-    .onKeyPress(.downArrow) {
-      zenModeController.beginKeyboardNavigation()
-      return .ignored
-    }
-    .onExitCommand { zenModeController.endKeyboardNavigation() }
-    .onDisappear { zenModeController.endKeyboardNavigation() }
+    .zenModeKeyboardNavigation(zenModeController)
   }
 
   var metadataPills: some View {

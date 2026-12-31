@@ -1,4 +1,13 @@
 import test from 'node:test';
+import './layout.test.mjs';
+import './input.test.mjs';
+import './pairing.test.mjs';
+import './offline-recovery.test.mjs';
+import './capture-queue.test.mjs';
+import './session.test.mjs';
+import './events.test.mjs';
+import './blocks.test.mjs';
+import './versions.test.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -20,24 +29,112 @@ const Flow = require(path.join(RESOURCES_DIR, 'workbench-flow.js'));
 const Publish = require(path.join(RESOURCES_DIR, 'workbench-publish.js'));
 const Search = require(path.join(RESOURCES_DIR, 'workbench-search.js'));
 
-test('NAS pairing and save messages identify the host in both languages', () => {
+function workbenchLabels(language, edition) {
   const source = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-areas.js'), 'utf8');
   const translations = require(path.join(RESOURCES_DIR, 'workbench-en.json'));
+  const context = vm.createContext({
+    navigator: { language }, window: { RepoPressEnglish: translations },
+    NodeFilter: { SHOW_TEXT: 4 },
+    document: {
+      documentElement: { dataset: { workbenchHost: 'linux', workbenchMode: 'full', workbenchEdition: edition } },
+      getElementById: () => ({}), createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => []
+    }
+  });
+  vm.runInContext(fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-pairing.js'), 'utf8'), context);
+  vm.runInContext(source, context);
+  return context;
+}
+
+test('desktop pairing and recovery point to the launcher while standalone Linux still uses the terminal', () => {
   for (const language of ['zh-Hans', 'en']) {
-    const context = vm.createContext({
-      navigator: { language }, window: { RepoPressEnglish: translations },
-      NodeFilter: { SHOW_TEXT: 4 },
-      document: {
-        documentElement: { dataset: { workbenchHost: 'linux', workbenchMode: 'full', workbenchEdition: 'nas' } },
-        getElementById: () => ({}), createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => []
-      }
-    });
-    vm.runInContext(source, context);
+    const {ui} = workbenchLabels(language, 'desktop');
+    const help = '从 Mac 菜单栏打开设备配对链接，或在这里输入配对码。';
+    assert.match(ui('已连接 Mac'), language === 'en' ? /local workbench/iu : /本机工作台/u);
+    assert.match(ui('The pairing link is invalid or expired.'), language === 'en' ? /launcher/iu : /启动器/u);
+    assert.match(ui('连接 Mac 工作台'), language === 'en' ? /local workbench/iu : /本机工作台/u);
+    assert.match(ui(help), language === 'en' ? /launcher/iu : /启动器/u);
+    assert.match(ui(help), /手动连接/u);
+    assert.doesNotMatch(ui(help), /terminal|终端|Mac/iu);
+    assert.match(ui('此设备的会话已失效，请从 Mac 菜单栏重新配对。未提交的修改保留在本标签页。'),
+      language === 'en' ? /this tab/iu : /本标签页/u);
+    assert.match(ui('未收到 Mac 的完整响应。请检查服务与网络，刷新后核对操作结果。'),
+      language === 'en' ? /launcher/iu : /启动器/u);
+    assert.match(workbenchLabels(language, undefined).ui(help),
+      language === 'en' ? /Linux server terminal/u : /Linux 服务终端/u);
+  }
+});
+
+test('NAS pairing and save messages identify the host in both languages', () => {
+  for (const language of ['zh-Hans', 'en']) {
+    const context = workbenchLabels(language, 'nas');
     assert.match(context.ui('当前为 Mac 已保存版本'), /NAS/u);
     assert.match(context.ui('从 Mac 菜单栏打开设备配对链接，或在这里输入配对码。'),
       language === 'en' ? /NAS container terminal/u : /NAS 容器终端/u);
     assert.equal(context.ui('工作台 · RepoPress Studio'), 'RepoPress NAS');
   }
+});
+
+test('format controls track undo/redo across edits without repeated DOM writes', () => {
+  const editor = require(path.join(RESOURCES_DIR, 'workbench-editor.js'));
+  let queries = 0, writes = 0;
+  const controls = [{format: 'bold'}, {fmt: 'undo'}, {format: 'redo'}, {}].map(dataset => ({
+    dataset, set disabled(value) { this.off = value; writes++; }
+  }));
+  const render = editor.connectFormatControls({querySelectorAll() { queries++; return controls; }});
+  const states = () => controls.map(item => item.off);
+  render(true);
+  assert.deepEqual(states(), [true, true, true, true]);
+  const history = {undo: [{}], redo: []};
+  render(false, history);
+  assert.deepEqual(states(), [false, false, true, false]);
+  history.undo.push({});
+  render(false, history);
+  assert.equal(writes, 8);
+  history.redo.push(...history.undo.splice(0));
+  render(false, history);
+  assert.deepEqual(states(), [false, true, false, false]);
+  render(true, history);
+  assert.deepEqual(states(), [true, true, true, true]);
+  assert.equal(queries, 1);
+});
+
+test('math preview shares a lazy request and retries without replacing a later preview', async () => {
+  const scripts = [], expressions = [], replacements = [];
+  const context = vm.createContext({
+    window: {}, NodeFilter:{SHOW_TEXT:4}, Node:{ELEMENT_NODE:1, TEXT_NODE:3},
+    document:{
+      body:{dataset:{writingConnect:'manual'}},
+      head:{append(script) { scripts.push(script); }},
+      createElement:tag=>({tag, remove() {}, content:{childNodes:[]}}),
+      createDocumentFragment:()=>({append() {}}),
+      createTreeWalker:root=>({
+        currentNode:null, nextNode() { if (this.currentNode) return false; this.currentNode=root.child; return true; }
+      })
+    }
+  });
+  vm.runInContext(fs.readFileSync(path.join(RESOURCES_DIR,'workbench-writing.js'),'utf8'),context);
+  const render = context.window.RepoPressWriting.renderMathInFragment;
+  const root = textContent => ({
+    textContent, child:{textContent,parentNode:{replaceChild(_,old) { replacements.push(old.textContent); }}}
+  });
+  render(root('plain text $2'));
+  assert.equal(scripts.length,0);
+  const failed = render(root('$x$'));
+  assert.equal(scripts[0].src,'/katex.min.js');
+  scripts[0].onerror();
+  await failed;
+  assert.deepEqual(replacements,[]);
+  const old = root('$old$');
+  const requests = [render(old), render(root('$y$'))];
+  assert.equal(scripts.length,2);
+  old.child.parentNode = null;
+  context.katex = {renderToString(expr) { expressions.push(expr); return '<math></math>'; }};
+  scripts[1].onload();
+  await Promise.all(requests);
+  render(root('$z$'));
+  assert.equal(scripts.length,2);
+  assert.deepEqual(expressions,['y','z']);
+  assert.deepEqual(replacements,['$y$','$z$']);
 });
 
 test('the paired editor leaves event binding to its configured writing instance', () => {
@@ -143,6 +240,8 @@ test('Static checks: workbench.html scripts match disk files, server registratio
   const serverSwift = fs.readFileSync(SERVER_SWIFT, 'utf8');
   const scriptSrcs = [...html.matchAll(/<script\s+defer\s+src="\/([^"]+)"/g)].map(m => m[1]);
   for (const dep of [
+    'workbench-pairing.js', 'workbench-offline.js', 'workbench-input.js',
+    'workbench-session.js', 'workbench-events.js', 'workbench-blocks.js', 'workbench-versions.js',
     'workbench-core.js', 'workbench-ui.js', 'workbench-transport.js',
     'workbench-recovery.js', 'workbench-publish.js', 'workbench-search.js'
   ]) {
@@ -255,7 +354,7 @@ test('Writing tabs and filters share stash reads only during the current render'
     + source.slice(source.indexOf('  function renderList('), source.indexOf('  function validateDoc('));
   const reads = [], filtered = [];
   const element = {
-    value: '', textContent: 'Current', querySelector: () => ({}), querySelectorAll: () => [],
+    value: '', textContent: 'Current', children: [], querySelector: () => ({}), querySelectorAll: () => [],
     setAttribute() {}, replaceChildren() {}
   };
   let tabs;
@@ -270,7 +369,7 @@ test('Writing tabs and filters share stash reads only during the current render'
       reads.push(id);
       return id === 'saved' ? {title: context.currentSiteID, body: 'local'} : null;
     },
-    UI: {renderWritingTabs(_, items) { tabs = items; }},
+    UI: {...UI, renderWritingTabs(_, items) { tabs = items; }},
     Core: {...Core, matchesWritingFilter(_, item, local, pinned) {
       filtered.push([item.id, local?.title, pinned]);
       return false;
@@ -354,35 +453,6 @@ test('Writing tabs reorder without duplicates and comparison aligns repeated hea
     [['removed',2,'old'], ['added',2,'new'], ['added',4,'extra']]);
   assert.deepEqual(Core.comparisonChanges('same','same').rows, []);
   assert.equal(Core.comparisonChanges('a\nb\nc', '1\n2\n3', 2).truncated, true);
-});
-
-test('Version restore keeps typing and IME edits made during the request for manual review', async () => {
-  const source = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench.js'), 'utf8');
-  const handler = source.slice(source.indexOf("$('restore-version').onclick ="), source.indexOf("$('version-list').addEventListener('change'"));
-  for (const mode of ['unchanged', 'new input', 'composition', 'site changed']) {
-    const fields = { 'restore-version': {}, 'version-list': {value:'v'} };
-    let finish, body = 'original', held = null;
-    const ctx = {
-      $: key => fields[key], ui: key => key, window:{confirm:()=>true}, perform: work=>work(),
-      token:'session', currentSiteID:'site', currentIsLocalDraft:false, article:{id:'one',version:'1'},
-      composing:false, conflict:null, changed:()=>body !== 'original', snapshot:()=>({...ctx.article,body}),
-      editorStillMatches:before=>before.body === body, api:()=>new Promise(resolve=>{finish=resolve;}),
-      stash:()=>{held=body;}, clearTimeout, autosaveTimer:null, queueDraftRefresh(){}, notice(){},
-      validateDoc:doc=>doc, showArticle:doc=>{body=doc.body;}, reviewBeforeSave:false
-    };
-    runInNewContext(handler, ctx);
-    const request = fields['restore-version'].onclick();
-    if (mode === 'new input') body = 'fresh words';
-    if (mode === 'composition') ctx.composing = true;
-    if (mode === 'site changed') ctx.currentSiteID = 'other';
-    finish({id:'one',version:'2',body:'restored'});
-    await request;
-    assert.equal(body, mode === 'unchanged' ? 'restored' : mode === 'new input' ? 'fresh words' : 'original');
-    if (mode === 'new input' || mode === 'composition') {
-      assert.equal(held, body);
-      assert.equal(ctx.reviewBeforeSave, true);
-    }
-  }
 });
 
 test('Draft notifications coalesce while saving or composing, including an update during refresh', async () => {
@@ -737,6 +807,68 @@ test('Transport: headers, timeouts, SSE parser, and api/SSE lifecycle behavior',
   assert.equal(notices.length, 1);
 });
 
+test('Transport: recover an interrupted loopback pairing once without replaying other operations', async () => {
+  const code = 'a'.repeat(64);
+  const source = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-transport.js'), 'utf8');
+  function attempt({ path = 'pair', host = '127.0.0.1', protocol = 'http:', standalone = true,
+                     token = null, edition = '', pairingCode = code,
+                     fail = () => { throw new TypeError('interrupted'); }, retry, onPause } = {}) {
+    const calls = [], waits = [];
+    const abort = new AbortController();
+    const browser = {
+      window: {}, location: new URL(protocol + '//' + host + ':30888/'), AbortController,
+      document: { documentElement: { dataset: { workbenchEdition: edition } } },
+      clearTimeout,
+      setTimeout(callback, ms) {
+        if (ms > 5000) return setTimeout(callback, ms);
+        waits.push(ms);
+        onPause?.(abort, value => { token = value; });
+        return setTimeout(callback, 0);
+      }
+    };
+    vm.runInNewContext(source, browser);
+    let offline = 0;
+    const transport = browser.window.RepoPressTransport.createTransport({
+      standalone, getToken: () => token, getSiteID: () => '', getTabID: () => 'b'.repeat(64),
+      getDeviceKey: () => null, isOnline: () => true, onOffline: () => { offline++; },
+      fetchImpl: async (url, request) => {
+        calls.push([url, request.body]);
+        if (calls.length === 1) return fail();
+        if (retry) return retry();
+        return { ok: true, json: async () => ({ token: 'paired' }) };
+      }
+    });
+    return { result: transport.api(path, { code: pairingCode }, abort.signal), calls, waits, offline: () => offline };
+  }
+  const cold = attempt();
+  assert.equal((await cold.result).token, 'paired');
+  assert.deepEqual(cold.calls, Array(2).fill(['/api/pair', JSON.stringify({ code })]));
+  assert.equal(cold.waits.length, 1);
+  assert.ok(cold.waits[0] > 0 && cold.waits[0] < 1000);
+  assert.equal(cold.offline(), 0);
+  const twice = attempt({ retry: () => { throw new TypeError('still offline'); } });
+  await assert.rejects(twice.result);
+  assert.equal(twice.calls.length, 2);
+  assert.equal(twice.offline(), 1);
+  for (const options of [
+    { path: 'save', token: 'active' }, { path: 'site/publish-all', token: 'active' },
+    { token: 'active' }, { standalone: false }, { host: 'example.test' },
+    { protocol: 'https:' }, { edition: 'nas' }, { pairingCode: 'invalid' },
+    { fail: () => ({ ok: false, status: 503, json: async () => ({ error: 'unavailable' }) }) },
+    { fail: () => ({ ok: false, status: 429, json: async () => ({ error: 'too many' }) }) },
+    { fail: () => ({ ok: false, status: 401, json: async () => ({ error: 'expired' }) }) },
+    { fail: () => ({ ok: true, json: async () => { throw new TypeError('incomplete body'); } }) },
+    { fail: () => { throw new DOMException('cancelled', 'AbortError'); } },
+    { onPause: abort => abort.abort() }, { onPause: (_, setToken) => setToken('replacement') }
+  ]) {
+    const rejected = attempt(options);
+    await assert.rejects(rejected.result);
+    assert.equal(rejected.calls.length, 1);
+    if (options.onPause) assert.equal(rejected.offline(), 0);
+    else assert.equal(rejected.waits.length, 0);
+  }
+});
+
 test('Transport: a silent stream is replaced and an old response cannot reconnect it', { timeout: 2000 }, async () => {
   const events = [];
   let requests = 0;
@@ -972,6 +1104,30 @@ test('Recovery: source-only insertions, missing ancestors and stale or too-large
     {...mine, coverAttachmentID:'missing'}, {...saved, sourceOnly:false, coverAttachmentID:'kept'});
   assert.equal(cover.resolve(['mine','mine']), null);
   assert.equal(cover.resolve(['latest','latest']).coverAttachmentID, 'kept');
+});
+
+test('Recovery: confirmed logout removes only workbench copies and waits for IndexedDB', async () => {
+  const storage = createFakeStorage();
+  const local = createFakeStorage();
+  const session = Core.createSessionStore(storage);
+  session.remember('repopress.recovery.d1', 'draft');
+  session.remember('repopress.standalone.recovery.d2', 'draft');
+  session.remember('layout', 'keep');
+  for (const key of ['repopress.idbStash.d1', 'repopress.offlineCaptureQueue.site', 'repopress.studio.offline.site',
+    'repopress.offlineCaptureQueue', 'repopress.offline.readingActions', 'unrelated']) local.setItem(key, '1');
+  const deleted = [];
+  const tx = { objectStore: () => ({ clear() { queueMicrotask(() => tx.oncomplete()); } }) };
+  const stash = { openDB: async () => ({ transaction: (name, mode) => {
+    assert.equal(name, 'drafts'); assert.equal(mode, 'readwrite'); return tx;
+  } }) };
+  const host = { sessionStorage: storage, localStorage: local, caches: { delete: async key => deleted.push(key) } };
+  assert.equal(await Recovery.clearPairedContent({ stash, session, host }), true);
+  assert.deepEqual(deleted, ['repopress-pending-share-v1']);
+  assert.deepEqual(Object.keys(local), ['unrelated']);
+  assert.deepEqual(Object.keys(storage), ['layout']);
+  assert.equal(session.stored('repopress.recovery.d1'), null);
+  host.caches.delete = async () => { throw new Error('denied'); };
+  assert.equal(await Recovery.clearPairedContent({ stash, session, host }), false);
 });
 
 test('Recovery: offline candidate collection, resume decision, ordering, and writer rotation', () => {
@@ -1425,10 +1581,12 @@ test('Core: formattedRange supports touch indent, outdent, moveUp, and moveDown'
 test('Transport: isSSEStale and reconnectSSEIfStale replace stale streams on mobile wake', async () => {
   let opens = 0;
   let aborts = 0;
+  let releases = 0;
   const fetchImpl = (_url, init) => {
     opens += 1;
     init.signal?.addEventListener('abort', () => { aborts += 1; });
     const stream = new ReadableStream({
+      cancel() { releases++; },
       start(controller) {
         controller.enqueue(new TextEncoder().encode(': ping\n\n'));
       }
@@ -1463,6 +1621,8 @@ test('Transport: isSSEStale and reconnectSSEIfStale replace stale streams on mob
   assert.equal(aborts, 1);
   assert.equal(opens, 2);
   transport.stopSSE();
+  assert.equal(aborts, 2);
+  assert.equal(releases, 2);
 });
 
 test('Mobile UX contracts: P0/P1/P2 markup, CSS safety, and helper exports are present', () => {
@@ -1505,7 +1665,9 @@ test('Wave 2 NAS parity UI contracts: partial restore, slug redirect, rich-text,
   const aiJS = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-ai.js'), 'utf8');
   const transportJS = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-transport.js'), 'utf8');
 
-  assert.match(wbJS, /version-partial-restore/u);
+  assert.match(wbJS, /RepoPressVersions/u);
+  const versionsJS = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-versions.js'), 'utf8');
+  assert.match(versionsJS, /version-partial-restore/u);
   assert.match(wbJS, /unpublish-impact/u);
   assert.match(wbJS, /slug-impact/u);
   assert.match(wbJS, /slug-apply/u);
@@ -1637,7 +1799,9 @@ test('Wave 4 Mobile UX & A11y contracts: insert-block sheet, offline cache hooks
 
   assert.match(html, /id="insert-block-btn"[^>]*aria-haspopup="dialog"/u);
   assert.match(wbJS, /function openInsertBlockDialog/u);
-  assert.match(wbJS, /id = 'insert-block-dialog'/u);
+  assert.match(wbJS, /window\.RepoPressBlocks\.open\(/u);
+  const blocksJS = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-blocks.js'), 'utf8');
+  assert.match(blocksJS, /id = 'insert-block-dialog'/u);
   assert.match(css, /\.insert-block-tabs button\.is-active \{ background: var\(--primary-fill\); color: var\(--on-primary\)/u);
   assert.match(libraryJS, /openOfflineCacheDialog/u);
   assert.match(libraryJS, /aria-haspopup', 'menu'/u);
@@ -1654,6 +1818,39 @@ test('Wave 4 Mobile UX & A11y contracts: insert-block sheet, offline cache hooks
   assert.match(siteJS, /sidebarToggle\.setAttribute\('aria-expanded'/u);
   assert.match(mediaJS, /toggle-sidebar'\)\?\.setAttribute\('aria-expanded'/u);
   assert.match(aiJS, /dlg\.setAttribute\('aria-labelledby', titleID\)/u);
+});
+
+test('writing metrics track the last edit, not a merged undo step, with exact UTF-16 line starts', () => {
+  const history = { text: '第一段\n二 e\u0301cole\n', undo: [], redo: [], typedAt: 0 };
+  let metrics = Core.writingMetrics(history.text);
+  let seed = 932733;
+  const random = n => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) % n;
+  const edits = ['', '新', 'x', '\n', '　', '👩🏽‍💻', '\n## emoji 😃\n', '\u0301', '\n\n', 'é', '\r\n', 'x_y', '𠀀', 'ق'];
+  function replace(start, length, insert, now) {
+    const old = history.text;
+    const text = old.slice(0,start) + insert + old.slice(start + length);
+    const end = start + insert.length;
+    const step = Core.recordBodyEdit(history, text, 'insertText', [start,start + length], [end,end], now);
+    if (step) {
+      const next = Core.writingMetrics(text, metrics, step);
+      assert.deepEqual(next, Core.writingMetrics(text));
+      const inverse = {start:step.start, added:step.removed, removed:step.added};
+      assert.deepEqual(Core.writingMetrics(old,next,inverse), metrics);
+      metrics = next;
+    } else assert.equal(old,text);
+  }
+  replace(0,0,'A',1);
+  replace(1,0,'B',2);
+  assert.equal(history.undo.length,1);
+  replace(0,history.text.length,'\n\n',3);
+  replace(1,1,'abc',4);
+  for (let i = 0; i < 1500; i++) {
+    const start = random(history.text.length + 1);
+    replace(start, Math.min(random(5),history.text.length - start), edits[random(edits.length)], i + 5);
+  }
+  const paste = '中文\n'.repeat(70000);
+  replace(0,history.text.length,paste,5000);
+  replace(history.text.length - 1,1,'',5001);
 });
 
 test('shared edit history coalesces typing and separates cursor jumps', () => {
@@ -1722,6 +1919,136 @@ test('Writing shortcuts and citations preserve paragraphs and label the source',
     '\n\n> a\n> b\n>\n> — [doc](<https://example.org/>)\n\n');
 });
 
+test('Writing shortcuts share the native mappings and respect focus, composition and modifiers', () => {
+  const editor = require(path.join(RESOURCES_DIR, 'workbench-editor.js'));
+  for (const mod of ['metaKey', 'ctrlKey']) {
+    const action = (key, extra = {}, editing = true) =>
+      editor.shortcutAction({ key, [mod]: true, ...extra }, editing);
+    assert.equal(action('k'), 'link');
+    assert.equal(action('k', {}, false), null);
+    assert.equal(action('K', { shiftKey: true }, false), 'palette');
+    assert.equal(action('/'), 'comment');
+    assert.equal(action('/', {}, false), null);
+    assert.equal(action('/', { altKey: true }, false), 'shortcuts');
+    assert.equal(action('÷', { altKey: true, code: 'Slash' }), 'shortcuts');
+    for (const extra of [{ isComposing: true }, { defaultPrevented: true }, { altKey: true },
+      { metaKey: true, ctrlKey: true }]) assert.equal(action('k', extra), null);
+    assert.equal(action('/', { shiftKey: true }), null);
+    assert.equal(action('/', { altKey: true, getModifierState: k => k === 'AltGraph' }), null);
+  }
+  assert.equal(editor.shortcutAction({ key: '/' }, true), null);
+  assert.equal(editor.shortcutLabel('palette', true), '⇧⌘K');
+  assert.equal(editor.shortcutLabel('shortcuts', false), 'Ctrl+Alt+/');
+  assert.equal(editor.shortcutLabel('link', false), 'Ctrl+K');
+  const line = editor.commentRange('before\n  中英🙂  \nafter', 10, 10);
+  assert.equal(line.replacement, '<!--   中英🙂   -->');
+  assert.equal(editor.commentRange(line.replacement, 0, line.replacement.length).replacement, '  中英🙂  ');
+  assert.equal(editor.commentRange('x paragraph y', 2, 11).replacement, '<!-- paragraph -->');
+});
+
+test('Slash commands use the same Markdown formatting as the toolbar and leave literal text alone', () => {
+  const editor = require(path.join(RESOURCES_DIR, 'workbench-editor.js'));
+  const context = {window: {RepoPressCore: Core, RepoPressEditor: editor}, document: {body: {dataset: {writingConnect:'manual'}}}};
+  vm.runInNewContext(fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-writing.js'), 'utf8'), context);
+  const writing = context.window.RepoPressWriting;
+  const trigger = text => writing.detectCompletionTrigger(text, text.length);
+  for (const text of ['https://example.org', 'a/b', '    /h2', '/a/b', '~~~\n/h2', '```sh\n/table',
+    '````\n```\n/h2', '  \t/h2', 'path /table', 'two / three', 'echo /h2',
+    'inline ` /code', '- sentence /task']) assert.equal(trigger(text), null, text);
+  assert.equal(trigger('~~~\n/path\n~~~\n  /h2').query, 'h2');
+  assert.equal(trigger('> /table').query, 'table');
+  assert.equal(trigger('  > 1. - [x] /ta').query, 'ta');
+  assert.equal(trigger('>/h2').query, 'h2');
+  assert.equal(trigger('[[Article').trigger, '[[');
+  assert.equal(trigger('@source').trigger, '@');
+  assert.equal(trigger('![](/upload').trigger, '](');
+  const candidates = text => editor.slashCandidates(trigger(text), writing.formattedRange, key => key);
+  for (const command of ['h1','h2','h3','quote','list','ol','task','code','table','callout','link']) {
+    const token = '/' + command;
+    const [item] = candidates('🙂\n  ' + token);
+    assert.equal(item.title, token);
+    assert.equal(item.expectedText, token);
+    assert.deepEqual(item.range, { location: 5, length: token.length });
+    const kind = ({list:'bullet', ol:'numbered', code:'codeblock'})[command] || command;
+    const edit = writing.formattedRange(kind, '', 0, 0);
+    assert.equal(item.replacement, edit.replacement);
+    assert.deepEqual(item.selection, {location: 5 + edit.selectFrom, length: edit.selectTo - edit.selectFrom});
+  }
+  assert.equal(candidates('/H2')[0].replacement, '## ');
+  assert.equal(candidates('/表格')[0].title, '/table');
+  assert.equal(candidates('/unknown').length, 0);
+  const local = candidates('/ta');
+  const custom = { title: '/tagline', replacement: 'Summary' };
+  const merged = editor.mergeSlashCandidates(local, [{ title:'/table' }, custom]);
+  assert.equal(merged.filter(item => item.title === '/table').length, 1);
+  assert.equal(merged.at(-1), custom);
+});
+
+test('Typing a new slash command, switching documents or going offline supersedes pending completions', async () => {
+  const editor = require(path.join(RESOURCES_DIR, 'workbench-editor.js'));
+  const node = () => Object.assign(new EventTarget(), {
+    dataset:{}, classList:{ toggle() {}, add() {}, remove() {} }, rows:[],
+    setAttribute() {}, removeAttribute() {}, append() {},
+    replaceChildren(...rows) { this.rows = rows; }, querySelectorAll() { return this.rows; }
+  });
+  const body = Object.assign(node(), {value:'', selectionStart:0, selectionEnd:0});
+  const nodes = { body, tableToolbar:node(), completionPopover:node() };
+  const window = Object.assign(new EventTarget(), {RepoPressCore:Core, RepoPressEditor:editor});
+  const document = Object.assign(new EventTarget(), {
+    body:{dataset:{writingConnect:'manual'}}, documentElement:node(), createElement:node,
+    getElementById:id => nodes[id] ?? null, querySelectorAll:() => []
+  });
+  const timers = new Set();
+  const tick = () => { for (const run of timers) run(); timers.clear(); };
+  vm.runInNewContext(fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-writing.js'), 'utf8'), {
+    window, document, workbenchSourceOnly:false, TextEncoder,
+    setTimeout:fn => { timers.add(fn); return fn; }, clearTimeout:fn => timers.delete(fn)
+  });
+  let id = 'one', online = true, editable = true;
+  const pending = [], edits = [];
+  const writing = window.RepoPressWriting;
+  writing.connect({
+    getDocument:() => ({id}), canEdit:() => editable, canFetchCompletions:() => online,
+    slashCandidates:state => editor.slashCandidates(state, writing.formattedRange, key => key),
+    applyCompletion:edit => edits.push(edit.replacement),
+    api:() => new Promise(resolve => pending.push(resolve))
+  });
+  const input = text => {
+    body.value = text;
+    body.selectionStart = body.selectionEnd = text.length;
+    body.dispatchEvent(new Event('input'));
+  };
+  const key = key => body.dispatchEvent(Object.assign(new Event('keydown', {cancelable:true}), {key}));
+  const respond = async () => {
+    pending.shift()({candidates:[{title:'late',replacement:'stale'}]});
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  input('/custom'); tick();
+  input('/h2');
+  await respond();
+  assert.equal(nodes.completionPopover.rows.length,1);
+  assert.equal(key('Enter'),false);
+  assert.deepEqual(edits,['## ']);
+  input('/another'); tick();
+  id = 'two';
+  window.dispatchEvent(new Event('workbench:draft-opened'));
+  await respond();
+  assert.equal(nodes.completionPopover.hidden,true);
+  input('/table'); tick();
+  assert.equal(key('Escape'),false);
+  await respond();
+  assert.equal(nodes.completionPopover.hidden,true);
+  online = false;
+  input('/h3'); tick();
+  assert.equal(key('Tab'),false);
+  assert.deepEqual(edits,['## ','### ']);
+  editable = false;
+  input('/h2'); tick();
+  assert.equal(key('Enter'),true);
+  assert.equal(pending.length,0);
+  assert.deepEqual(edits,['## ','### ']);
+});
+
 test('Media presets clamp dimensions and similarity only suggests close thumbnails', () => {
   const assets = require(path.join(RESOURCES_DIR, 'workbench-assets.js'));
   assert.deepEqual(assets.options({quality:108,dimension:120,format:'svg'}),
@@ -1748,6 +2075,62 @@ test('AI selection review identifies a change that also rewrites the rest of the
   assert.equal(tools.selectionChange({...original,selectedText:'stale'},'a山川b'),null);
 });
 
+test('Article search chips compose fields and replace only an unfinished prefix', () => {
+  assert.equal(Flow.appendSearchPrefix('', 'category:'), 'category:');
+  assert.equal(Flow.appendSearchPrefix('category:随笔 tag:', '-tag:'), 'category:随笔 -tag:');
+  assert.equal(Flow.appendSearchPrefix('内容  ', 'body:'), '内容 body:');
+  assert.equal(Flow.appendSearchPrefix('正文tag:', 'body:'), '正文tag: body:');
+  assert.equal(Flow.editorHint(key => key, false, false, false), '输入 / 插入块');
+  const full = Flow.editorHint(key => key, true, true, true);
+  for (const hint of ['/', '[[', '@', '粘贴图片']) assert.ok(full.includes(hint));
+  assert.ok(!Flow.editorHint(key => key, true, false, true).includes('@'));
+});
+
+test('Article field search rechecks unsaved copies without resurrecting stale server matches', () => {
+  const copy = {title:'Memo', body:'📖 术语 A+B (test)', tags:['本周','速记'], categories:['读书笔记']};
+  const {match, matchCopy} = Flow.articleSearch('category:读书 tag:速记 -tag:旧版 body:“a+b (test)”');
+  const hit = match(copy);
+  assert.deepEqual([hit.field,hit.start,hit.match], ['body',copy.body.indexOf('A'), 'A+B (test)']);
+  assert.equal(matchCopy(hit, null), hit);
+  assert.deepEqual(matchCopy(null, copy), hit);
+  assert.equal(matchCopy(hit, {...copy, body:'old'}), null);
+  assert.equal(matchCopy(hit, {...copy, tags:['速记','旧版']}), null);
+  assert.equal(matchCopy(hit, {...copy, categories:['速记']}), null);
+  assert.equal(Flow.articleSearch('tag:"本周 · 速记"').match(copy), null);
+  const exactTag = Flow.articleSearch('tag:"本周 · 速记"').match({...copy,tags:[...copy.tags,'本周 · 速记']});
+  assert.equal(exactTag.start, '本周 · 速记 · '.length);
+  assert.equal(Flow.articleSearch('body:').match(copy), null);
+  assert.equal(Flow.articleSearch('-tag:旧版').match(copy).match, '');
+  assert.equal(Flow.articleSearch('a+b (test)').match(copy).field, 'body');
+  assert.equal(Flow.articleSearch('a+b  (test)').match(copy), null);
+  assert.equal(Flow.articleSearch('tag:速记', true).match(copy), null);
+  assert.equal(Flow.articleSearch('body:"术语 A+B"', true).match(copy).field, 'body');
+});
+
+test('Writing home uses current visible rows, counts recovery separately and respects the 90-day boundary', () => {
+  const studio = require(path.join(RESOURCES_DIR, 'workbench-studio.js'));
+  const row = { id:'old', articleState:'ready', siteDraft:false, updatedAt:'2026-02-18' };
+  const rows = [row, {...row, id:'local', localDraft:true, updatedAt:'2026-05-18'},
+    {...row, id:'private', isPrivate:true, updatedAt:'2026-05-21'},
+    {id:'exact', updatedAt:'2026-02-19'}, {id:'none'}];
+  const seen = [];
+  const groups = studio.homeGroups(rows, item => { seen.push(item.id); return item.id === 'exact'; }, new Date(2026,4,20));
+  const ids = group => group.map(item=>item.id);
+  assert.deepEqual(ids(groups.recent), ['local','exact','old','none']);
+  assert.deepEqual(ids(groups.ready), ['old']);
+  assert.deepEqual(ids(groups.tasks), ['exact']);
+  assert.deepEqual(ids(groups.stale), ['old']);
+  assert.deepEqual(seen, ['old','local','exact','none']);
+  const masked = studio.homeGroups([row], () => ({isPrivate:true}), new Date(2026,4,20));
+  for (const key of ['recent','ready','tasks','stale']) assert.deepEqual(masked[key], []);
+  assert.equal(rows[0].id, 'old');
+  assert.deepEqual(studio.homeGroups([],()=>true).recent, []);
+  const days = Array.from({length:30},(_,i)=>studio.dayKey(new Date(2026,4,21-i)));
+  const activity = studio.activity(days.map((date,i)=>({date,siteDraft:i===2,isPrivate:i===8,localDraft:i===28})),
+    new Date(2026,4,20));
+  assert.deepEqual(activity.weeks,[6,7,6,6]);
+});
+
 test('Dashboard limits published trends to public site articles and groups only reviewed files', () => {
   const studio = require(path.join(RESOURCES_DIR, 'workbench-studio.js'));
   const publish = require(path.join(RESOURCES_DIR, 'workbench-publish.js'));
@@ -1758,4 +2141,47 @@ test('Dashboard limits published trends to public site articles and groups only 
   const grouped=publish.fileGroups({files:['a','c'],changedFiles:[{path:'a',status:'D'},{path:'b',status:'A'}]},x=>x);
   assert.deepEqual(Array.from(grouped.values()).flat(),['a','c']);
   assert.deepEqual(grouped.get('删除'),['a']);
+});
+
+test('Transport: late rejection, 401 and success from an older remembered pairing have no effects', async () => {
+  for (const status of [0, 401, 200]) {
+    const pending = Promise.withResolvers();
+    const effects = [];
+    let generation = 1;
+    const transport = Transport.createTransport({
+      fetchImpl: () => pending.promise, getToken: () => 'remembered-device',
+      getTabID: () => 'one', getDeviceKey: () => 'test-only', getSiteID: () => 'site',
+      capturePairing() { const start = generation; return () => start === generation; },
+      isOnline: () => false, setOnline: () => effects.push('online'), onOffline: () => effects.push('offline'),
+      onExpired: () => effects.push('expired'), onNotice: () => effects.push('notice'),
+      onSiteRefresh: () => effects.push('site'), onRenderControls: () => effects.push('render')
+    });
+    const first = transport.api('list');
+    generation++;
+    if (status) pending.resolve({ ok:status === 200, status, json:async () => ({}) });
+    else pending.reject(new Error('offline'));
+    await assert.rejects(first, /浏览器会话已更改/);
+    assert.deepEqual(effects, []);
+  }
+});
+
+test('Writing: draft-specific save state takes priority over stale project and publication labels', () => {
+  const article = { publicationStage:'verifiedOnline', saveProgress:'applicationSaving' };
+  const state = () => Publish.savePresentation({article});
+  assert.equal(state().dot, 'saving');
+  assert.equal(state().status, '正在保存到软件…');
+  assert.ok(Publish.updateProgress(article, {...article, saveProgress:'projectSaving'}));
+  assert.equal(state().status, '正在保存到项目…');
+  assert.ok(Publish.updateProgress(article, {...article, saveProgress:'projectFailed',filePending:true}));
+  assert.equal(state().dot, 'conflict');
+  assert.equal(state().status, '项目保存失败');
+  Publish.updateProgress(article, {saveProgress:'unbound',publicationStage:'ready'});
+  assert.equal(state().status, '已保存在软件，尚未写入项目');
+  assert.equal(article.filePending, undefined);
+  Publish.updateProgress(article, {saveProgress:'project',publicationStage:'draft'});
+  assert.equal(state().status,'已保存到项目');
+  Publish.updateProgress(article, {saveProgress:'project',publicationStage:'needsAttention'});
+  assert.equal(state().dot, 'conflict');
+  assert.equal(state().status, '发布需要核对');
+  assert.equal(Publish.updateProgress(article, {...article}), false);
 });

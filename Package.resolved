@@ -1,5 +1,5 @@
 {
-  "originHash" : "bde0e70e1c88fbaca2be639929f3dfbd3ab56fb47986a3155e477fd406faa617",
+  "originHash" : "cda356f9b4c4a47145dd6c20c51fc427b9d37bdcd8771ecf78bfc7c51f1917a4",
   "pins" : [
     {
       "identity" : "sparkle",
@@ -15,8 +15,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/tree-sitter/swift-tree-sitter",
       "state" : {
-        "revision" : "08ef81eb8620617b55b08868126707ad72bf754f",
-        "version" : "0.25.0"
+        "revision" : "08ef81eb8620617b55b08868126707ad72bf754f"
       }
     },
     {

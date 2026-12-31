@@ -241,11 +241,10 @@ extension WorkbenchStore {
         "旧地址已被其他文章占用：\(impact.conflictingAliasRoutes.joined(separator: "、"))。"
       )
     }
-    flushDraftBodyEditorBuffer(for: draftID)
-    _ = publishingStore.recordVersionsBeforeBatchProcessing(
-      draftIDs: Set([draftID]),
-      store: self
-    )
+    guard checkpointBatchRecoveryVersions(for: [draftID]) else {
+      return slugChangeFailure(
+        CoreL10n.text("未能保存恢复版本，旧地址仍待处理。请检查版本历史和保存状态。"))
+    }
     guard var refreshedTarget = draft(for: draftID) else {
       return slugChangeFailure("目标文章在提交时消失，未写入 aliases。")
     }

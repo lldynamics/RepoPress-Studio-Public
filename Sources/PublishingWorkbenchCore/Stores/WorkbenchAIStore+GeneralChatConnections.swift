@@ -62,6 +62,7 @@ extension WorkbenchAIStore {
         $0.id == resolvedID && $0.scope == .general
       })
     else { return false }
+    guard allowsChatHistory(aiConversations[index], config: connection.config) else { return false }
     var updated = aiConversations
     updated[index].connectionProfileID = connectionProfileID
     updated[index].updatedAt = Date()

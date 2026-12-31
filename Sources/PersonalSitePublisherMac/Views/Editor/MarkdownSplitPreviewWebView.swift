@@ -31,8 +31,15 @@ final class MarkdownSplitPreviewController: NSObject, ObservableObject, WKNaviga
   private var latestInputs: RenderInputs?
   private var pendingScrollUpdate: MarkdownScrollSyncUpdate?
   private var renderGeneration: UInt64 = 0
+  private var documentGeneration: UInt64 = 0
   private var attachmentCache = MarkdownSplitPreviewAttachmentResolver.Cache()
   private var pageCopyNonce: String?
+  private struct AppliedPreview {
+    let version: UInt64
+    let theme: MarkdownSplitPreviewTheme
+    let snapshot: MarkdownSplitPreviewSnapshot
+  }
+  private var applied: AppliedPreview?
   private var consecutiveProcessTerminationCount = 0
 
   struct RenderInputs: Equatable, Sendable {
@@ -44,16 +51,35 @@ final class MarkdownSplitPreviewController: NSObject, ObservableObject, WKNaviga
   }
 
   struct RenderOutput: Sendable {
-    let document: MarkdownSplitPreviewDocument
+    let snapshot: MarkdownSplitPreviewSnapshot
     let attachmentCache: MarkdownSplitPreviewAttachmentResolver.Cache
+    var document: MarkdownSplitPreviewDocument { snapshot.document }
+  }
+
+  nonisolated static func debounceDelay(utf16Length: Int) -> Int {
+    switch utf16Length {
+    case ..<8_000: 70
+    case ..<24_000: 110
+    case ..<60_000: 180
+    case ..<100_000: 220
+    default: 250
+    }
+  }
+
+  private func resetPage() {
+    renderGeneration &+= 1
+    renderTask?.cancel()
+    renderTask = nil
+    isShellLoaded = false
+    loadedLibraries.removeAll()
+    pageCopyNonce = nil
+    applied = nil
   }
 
   func attach(_ webView: WKWebView) {
     guard self.webView !== webView else { return }
+    resetPage()
     self.webView = webView
-    isShellLoaded = false
-    loadedLibraries.removeAll()
-    pageCopyNonce = nil
     consecutiveProcessTerminationCount = 0
     webView.navigationDelegate = self
     let theme = latestInputs?.theme ?? MarkdownSplitPreviewTheme()
@@ -63,12 +89,9 @@ final class MarkdownSplitPreviewController: NSObject, ObservableObject, WKNaviga
 
   func detach(_ webView: WKWebView) {
     guard self.webView === webView else { return }
-    renderTask?.cancel()
-    renderTask = nil
+    resetPage()
     self.webView = nil
-    isShellLoaded = false
-    loadedLibraries.removeAll()
-    pageCopyNonce = nil
+    pendingScrollUpdate = nil
     consecutiveProcessTerminationCount = 0
     attachmentCache = .init()
   }
@@ -79,7 +102,7 @@ final class MarkdownSplitPreviewController: NSObject, ObservableObject, WKNaviga
     bodyMarkdown: String,
     theme: MarkdownSplitPreviewTheme,
     attachments: [DraftAttachment],
-    debounceMilliseconds: Int = 70
+    debounceMilliseconds: Int? = nil
   ) {
     let next = RenderInputs(
       draftID: draftID,
@@ -88,17 +111,28 @@ final class MarkdownSplitPreviewController: NSObject, ObservableObject, WKNaviga
       theme: theme,
       attachments: attachments
     )
-    let isImmediateSwitch = latestInputs?.draftID != draftID || latestInputs == nil
-    guard latestInputs != next || !isShellLoaded else { return }
+    let isImmediateSwitch = latestInputs?.draftID != draftID
+    guard latestInputs != next else { return }
+    if isImmediateSwitch {
+      documentGeneration &+= 1
+      applied = nil
+      attachmentCache = .init()
+      if latestInputs != nil { pendingScrollUpdate = nil }
+    }
+    let delay =
+      isImmediateSwitch
+      ? 0
+      : (debounceMilliseconds ?? Self.debounceDelay(utf16Length: bodyMarkdown.utf16.count))
     latestInputs = next
     consecutiveProcessTerminationCount = 0
     renderGeneration &+= 1
     let generation = renderGeneration
     renderTask?.cancel()
+    guard isShellLoaded else { return }
     renderTask = Task { @MainActor [weak self] in
-      if !isImmediateSwitch, debounceMilliseconds > 0 {
+      if delay > 0 {
         do {
-          try await Task.sleep(for: .milliseconds(debounceMilliseconds))
+          try await Task.sleep(for: .milliseconds(delay))
         } catch {
           return
         }
@@ -111,8 +145,10 @@ final class MarkdownSplitPreviewController: NSObject, ObservableObject, WKNaviga
   func applyEditorScroll(_ update: MarkdownScrollSyncUpdate) {
     guard update.source != .preview else { return }
     pendingScrollUpdate = update
-    guard isShellLoaded, let webView else { return }
-    pendingScrollUpdate = nil
+    guard isShellLoaded, let applied, let webView else { return }
+    // Follow immediately in the current DOM and replay the most recent scroll
+    // once, if edits are still waiting for a newer line map.
+    if applied.version == renderGeneration { pendingScrollUpdate = nil }
     webView.callAsyncJavaScript(
       Self.applyScrollScript,
       arguments: [
@@ -126,6 +162,7 @@ final class MarkdownSplitPreviewController: NSObject, ObservableObject, WKNaviga
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
     guard webView === self.webView else { return }
+    resetPage()
     isShellLoaded = true
     consecutiveProcessTerminationCount = 0
     let nonce = UUID().uuidString
@@ -148,11 +185,7 @@ final class MarkdownSplitPreviewController: NSObject, ObservableObject, WKNaviga
 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
     guard webView === self.webView else { return }
-    renderTask?.cancel()
-    renderTask = nil
-    isShellLoaded = false
-    loadedLibraries.removeAll()
-    pageCopyNonce = nil
+    resetPage()
     guard consecutiveProcessTerminationCount < 3 else { return }
     consecutiveProcessTerminationCount += 1
     let theme = latestInputs?.theme ?? MarkdownSplitPreviewTheme()
@@ -176,10 +209,14 @@ final class MarkdownSplitPreviewController: NSObject, ObservableObject, WKNaviga
 
   func handleScriptMessage(name: String, body: Any) {
     guard let payload = body as? [String: Any] else { return }
+    if let version = payload["version"] as? String {
+      guard let applied, String(applied.version) == version else { return }
+    }
     switch name {
     case Self.scrollMessageHandlerName:
       guard let progress = Self.doubleValue(from: payload["progress"]) else { return }
       let line = Self.intValue(from: payload["sourceLine"]).flatMap { $0 > 0 ? $0 : nil }
+      pendingScrollUpdate = nil
       onPreviewScroll?(MarkdownScrollSyncPosition(sourceLine: line, progress: progress))
     case Self.lineJumpMessageHandlerName:
       if let line = Self.intValue(from: payload["sourceLine"]), line > 0 {
@@ -226,51 +263,49 @@ final class MarkdownSplitPreviewController: NSObject, ObservableObject, WKNaviga
   }
 
   private func performRender(_ inputs: RenderInputs, generation: UInt64) async {
-    guard isShellLoaded, let webView else { return }
-    guard let output = await Self.renderDocument(inputs, attachmentCache: attachmentCache)
-    else { return }
-    guard !Task.isCancelled, renderGeneration == generation, self.webView === webView else {
-      return
+    guard isShellLoaded, let webView, let nonce = pageCopyNonce else { return }
+    let document = documentGeneration
+    let previous = applied
+    func isCurrent() -> Bool {
+      !Task.isCancelled && self.renderGeneration == generation
+        && self.webView === webView && self.pageCopyNonce == nonce
     }
-    attachmentCache = output.attachmentCache
-    let document = output.document
+    guard
+      let output = await Self.renderDocument(
+        inputs, attachmentCache: attachmentCache, previous: previous?.snapshot
+      ), isCurrent()
+    else { return }
 
-    if !document.mathItems.isEmpty {
+    let snapshot = output.snapshot
+    if snapshot.blocks.contains(where: { !$0.mathItems.isEmpty }) {
       await ensureBundledLibraryLoaded(named: "katex.min", in: webView, generation: generation)
     }
-    if !document.mermaidItems.isEmpty {
+    guard isCurrent() else { return }
+    if snapshot.blocks.contains(where: { !$0.mermaidItems.isEmpty }) {
       await ensureBundledLibraryLoaded(named: "mermaid.min", in: webView, generation: generation)
     }
-    guard !Task.isCancelled, renderGeneration == generation, self.webView === webView else {
+    guard isCurrent() else { return }
+
+    var accepted = await Self.applySnapshot(
+      snapshot, theme: inputs.theme, in: webView, generation: generation, base: previous?.version,
+      themeChanged: previous?.theme != inputs.theme)
+    if !accepted, previous != nil, isCurrent() {
+      // Never apply a delta to a different revision, even after an undo.
+      accepted = await Self.applySnapshot(
+        snapshot, theme: inputs.theme, in: webView, generation: generation, base: nil)
+    }
+    guard accepted else {
+      if isCurrent() { applied = nil }
       return
     }
-
-    let mermaidPayloads: [[String: Any]] = document.mermaidItems.map {
-      ["id": $0.id, "source": $0.source]
-    }
-    let mathPayloads: [[String: Any]] = document.mathItems.map {
-      ["id": $0.id, "source": $0.source, "displayMode": $0.displayMode]
-    }
-    let css = MarkdownSplitPreviewDocumentService.stylesheet(for: inputs.theme)
-
-    webView.callAsyncJavaScript(
-      Self.renderDOMScript,
-      arguments: [
-        "css": css,
-        "html": document.titleHTML + document.bodyHTML,
-        "mermaidItems": mermaidPayloads,
-        "mathItems": mathPayloads,
-        "isDark": inputs.theme.isDark,
-        "generation": String(generation),
-      ],
-      in: nil,
-      in: .page
-    ) { [weak self] _ in
-      Task { @MainActor [weak self] in
-        guard let self, let pending = self.pendingScrollUpdate else { return }
-        self.applyEditorScroll(pending)
-      }
-    }
+    // A new keystroke can cancel the task after WebKit applied the patch.
+    // Record the actual DOM base for that next edit, never for a new document.
+    guard self.webView === webView, pageCopyNonce == nonce, documentGeneration == document,
+      generation > (applied?.version ?? 0)
+    else { return }
+    attachmentCache = output.attachmentCache
+    applied = AppliedPreview(version: generation, theme: inputs.theme, snapshot: snapshot)
+    if isCurrent(), let pendingScrollUpdate { applyEditorScroll(pendingScrollUpdate) }
   }
 
   private func ensureBundledLibraryLoaded(
@@ -283,12 +318,13 @@ final class MarkdownSplitPreviewController: NSObject, ObservableObject, WKNaviga
     guard !Task.isCancelled, renderGeneration == generation, self.webView === webView else {
       return
     }
+    let nonce = pageCopyNonce
     let didLoad: Bool = await withCheckedContinuation { continuation in
       webView.evaluateJavaScript(script + "\n; true;") { _, error in
         continuation.resume(returning: error == nil)
       }
     }
-    if didLoad {
+    if didLoad, self.webView === webView, nonce == pageCopyNonce {
       loadedLibraries.insert(name)
     }
   }
@@ -296,22 +332,24 @@ final class MarkdownSplitPreviewController: NSObject, ObservableObject, WKNaviga
   // File I/O, base64 encoding and Markdown parsing must not occupy the UI executor.
   nonisolated static func renderDocument(
     _ inputs: RenderInputs,
-    attachmentCache: MarkdownSplitPreviewAttachmentResolver.Cache = .init()
+    attachmentCache: MarkdownSplitPreviewAttachmentResolver.Cache = .init(),
+    previous: MarkdownSplitPreviewSnapshot? = nil
   ) async -> RenderOutput? {
     guard !Task.isCancelled else { return nil }
     let worker = Task.detached(priority: .userInitiated) { () -> RenderOutput? in
       guard !Task.isCancelled else { return nil }
       var resolver = MarkdownSplitPreviewAttachmentResolver(
         attachments: inputs.attachments, previousCache: attachmentCache)
-      let document = MarkdownSplitPreviewDocumentService.render(
+      let snapshot = MarkdownSplitPreviewDocumentService.renderSnapshot(
         title: inputs.title,
         markdown: inputs.bodyMarkdown,
         resolveAttachmentDataURL: inputs.attachments.isEmpty ? nil : { resolver.dataURL(for: $0) },
         copyCodeLabel: String(localized: "复制代码"),
-        copiedCodeLabel: String(localized: "已复制")
+        copiedCodeLabel: String(localized: "已复制"),
+        previous: previous, isCancelled: { Task.isCancelled }
       )
       guard !Task.isCancelled else { return nil }
-      return RenderOutput(document: document, attachmentCache: resolver.cache)
+      return RenderOutput(snapshot: snapshot, attachmentCache: resolver.cache)
     }
     return await withTaskCancellationHandler {
       await worker.value
@@ -431,20 +469,6 @@ extension MarkdownSplitPreviewController {
     const __repopressCopyNonce = typeof copyNonce === 'string' ? copyNonce : '';
     window.__repopressSuppressUntil = 0;
     let rafPending = false;
-    const topSourceLine = () => {
-      const nodes = document.querySelectorAll('#preview-root [data-source-line]');
-      let chosen = 0;
-      const threshold = 28;
-      for (const node of nodes) {
-        const rect = node.getBoundingClientRect();
-        const line = parseInt(node.getAttribute('data-source-line') || '0', 10);
-        if (!Number.isFinite(line) || line <= 0) continue;
-        if (rect.top <= threshold) chosen = line;
-        else if (chosen === 0) { chosen = line; break; }
-        else break;
-      }
-      return chosen;
-    };
     window.addEventListener('scroll', () => {
       if ( performance.now() < window.__repopressSuppressUntil || rafPending ) return;
       rafPending = true;
@@ -454,8 +478,10 @@ extension MarkdownSplitPreviewController {
         const doc = document.documentElement;
         const maxScroll = Math.max(0, doc.scrollHeight - window.innerHeight);
         const progress = maxScroll > 0 ? Math.min(1, Math.max(0, window.scrollY / maxScroll)) : 0;
-        const sourceLine = topSourceLine();
-        window.webkit?.messageHandlers?.repopressSplitPreviewScroll?.postMessage({ progress, sourceLine });
+        const sourceLine = window.__repopressTopLine();
+        window.webkit?.messageHandlers?.repopressSplitPreviewScroll?.postMessage({
+          progress, sourceLine, version: window.__repopressPreviewVersion
+        });
       });
     }, { passive: true });
     document.addEventListener('click', (event) => {
@@ -466,7 +492,7 @@ extension MarkdownSplitPreviewController {
       const code = codeEl?.textContent ?? '';
       window.webkit?.messageHandlers?.repopressSplitPreviewCopy?.postMessage({
         code,
-        nonce: __repopressCopyNonce
+        nonce: __repopressCopyNonce, version: window.__repopressPreviewVersion
       });
       const copiedLabel = btn.getAttribute('data-copied-label') || 'Copied';
       const copyLabel = btn.getAttribute('data-copy-label') || 'Copy';
@@ -478,84 +504,23 @@ extension MarkdownSplitPreviewController {
       if (!block) return;
       const line = parseInt(block.getAttribute('data-source-line') || '0', 10);
       if (Number.isFinite(line) && line > 0) {
-        window.webkit?.messageHandlers?.repopressSplitPreviewJump?.postMessage({ sourceLine: line });
+        window.webkit?.messageHandlers?.repopressSplitPreviewJump?.postMessage({
+          sourceLine: line, version: window.__repopressPreviewVersion
+        });
       }
     });
-    """
+    """ + "\n" + blockBridgeScript
 
   fileprivate static let applyScrollScript = """
     const doc = document.documentElement;
     const maxScroll = Math.max(0, doc.scrollHeight - window.innerHeight);
     let targetY = Math.min(maxScroll, Math.max(0, progress * maxScroll));
     if (sourceLine > 0 && progress > 0.002 && progress < 0.998) {
-      const nodes = Array.from(document.querySelectorAll('#preview-root [data-source-line]'))
-        .map((el) => ({ el, line: parseInt(el.getAttribute('data-source-line') || '0', 10) }))
-        .filter((item) => Number.isFinite(item.line) && item.line > 0);
-      if (nodes.length > 0) {
-        let prev = nodes[0];
-        let next = nodes[nodes.length - 1];
-        for (const item of nodes) {
-          if (item.line <= sourceLine) prev = item;
-          if (item.line >= sourceLine) { next = item; break; }
-        }
-        const prevTop = prev.el.getBoundingClientRect().top + window.scrollY;
-        const nextTop = next.el.getBoundingClientRect().top + window.scrollY;
-        const ratio = next.line > prev.line ? (sourceLine - prev.line) / (next.line - prev.line) : 0;
-        targetY = Math.min(maxScroll, Math.max(0, prevTop + (nextTop - prevTop) * ratio - 16));
-      }
+      const y = window.__repopressSourceY(sourceLine);
+      if (Number.isFinite(y)) targetY = Math.min(maxScroll, Math.max(0, y - 16));
     }
     window.__repopressSuppressUntil = performance.now() + 140;
     window.scrollTo({ top: targetY, behavior: 'instant' });
-    return true;
-    """
-
-  fileprivate static let renderDOMScript = """
-    window.__repopressGeneration = generation;
-    const styleEl = document.getElementById('repopress-preview-style');
-    if (styleEl && styleEl.textContent !== css) styleEl.textContent = css;
-    const root = document.getElementById('preview-root');
-    if (!root) return false;
-    window.__repopressSuppressUntil = performance.now() + 100;
-    root.innerHTML = html;
-    if (globalThis.katex && Array.isArray(mathItems)) {
-      for (const item of mathItems) {
-        const el = document.getElementById(item.id);
-        if (!el) continue;
-        try {
-          el.innerHTML = globalThis.katex.renderToString(item.source, {
-            displayMode: Boolean(item.displayMode),
-            output: 'mathml',
-            throwOnError: false,
-            trust: false,
-            maxExpand: 500,
-            maxSize: 20
-          });
-        } catch (_) {}
-      }
-    }
-    const engine = globalThis.mermaid || globalThis.__esbuild_esm_mermaid_nm?.mermaid?.default;
-    if (engine && Array.isArray(mermaidItems) && mermaidItems.length > 0) {
-      engine.initialize({
-        startOnLoad: false,
-        securityLevel: 'strict',
-        theme: isDark ? 'dark' : 'default',
-        maxTextSize: 16000,
-        maxEdges: 200,
-        suppressErrorRendering: true,
-        flowchart: { htmlLabels: false },
-        secure: ['secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'maxEdges', 'suppressErrorRendering', 'theme']
-      });
-      let idx = 0;
-      for (const item of mermaidItems) {
-        if (window.__repopressGeneration !== generation) break;
-        const el = document.getElementById(item.id);
-        if (!el) continue;
-        try {
-          const out = await engine.render('repopressSplitMermaid_' + generation + '_' + (idx++), item.source);
-          if (window.__repopressGeneration === generation && el) el.innerHTML = out.svg;
-        } catch (_) {}
-      }
-    }
     return true;
     """
 }

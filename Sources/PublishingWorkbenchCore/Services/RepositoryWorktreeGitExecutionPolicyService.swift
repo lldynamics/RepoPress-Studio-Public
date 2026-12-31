@@ -226,16 +226,3 @@ extension RepositoryWorktreePushRetryService {
     return result.standardOutput
   }
 }
-
-extension RepositoryWorktreePublishService {
-  func localRemoteURL(_ value: String, root: URL) -> URL? {
-    if value.lowercased().hasPrefix("file://") {
-      return URL(string: value)?.standardizedFileURL
-    }
-    guard value.hasPrefix("/") || value.hasPrefix("./") || value.hasPrefix("../") else {
-      return nil
-    }
-    return URL(fileURLWithPath: value, relativeTo: root).standardizedFileURL
-  }
-
-}

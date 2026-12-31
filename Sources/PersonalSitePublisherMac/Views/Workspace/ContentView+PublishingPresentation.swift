@@ -174,6 +174,13 @@ extension ContentView {
         confirmAction: { publishSession.finishBuildAuthorization(request, allow: true) }
       )
       .interactiveDismissDisabled(false)
+    } else if let review = publishSession.pendingReview, let update = review.compactUpdate {
+      CompactArticleUpdateConfirmationView(
+        update: update,
+        fullReviewAction: { publishSession.showFullReview(review.id) },
+        cancelAction: { publishSession.discardReview(store: store) },
+        confirmAction: { publishSession.confirm(review, store: store) }
+      )
     } else if let review = publishSession.pendingReview {
       RepositoryWorktreePublishConfirmationView(
         confirmation: review.confirmation,
@@ -181,7 +188,7 @@ extension ContentView {
         siteName: store.activeProfile.name,
         isUpdate: review.target.draftID.flatMap(store.draft(for:))?.articleState == .published,
         note: review.clearedDraftFlag
-          ? String(localized: "这篇文章原是草稿，已为本次发布取消草稿标记；取消发布会恢复为草稿。") : nil,
+          ? String(localized: "这篇文章仍是草稿。确认发布后才会取消草稿标记。") : nil,
         isPublishing: publishSession.isPublishing,
         cancelAction: { publishSession.discardReview(store: store) },
         confirmAction: { publishSession.confirm(review, store: store) }
@@ -219,7 +226,7 @@ extension ContentView {
         },
         dismissAction: { publishSession.outcome = nil }
       )
-    } else if publishSession.isBusy {
+    } else if publishSession.isBusy && !publishSession.isBackgroundPublishing {
       ProgressView(publishSession.progressTitle ?? String(localized: "正在准备发布…"))
         .padding(WorkbenchSpacing.spacious)
         .frame(width: 580)

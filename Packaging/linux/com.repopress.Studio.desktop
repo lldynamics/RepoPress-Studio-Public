@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=RepoPress Studio
+Comment=Open your local writing workspace in the default browser
+Comment[zh_CN]=在默认浏览器中打开本机写作工作台
+Exec=/usr/bin/python3 -I -B /usr/lib/repopress-studio/Sources/RepoPressWorkbenchServer/desktop/supervisor.py
+Icon=com.repopress.Studio
+Categories=Office;TextEditor;
+Terminal=false
+StartupNotify=true
+Actions=ControlPanel;
+
+[Desktop Action ControlPanel]
+Name=Manage local workbench
+Name[zh_CN]=管理本机工作台
+Exec=/usr/bin/python3 -I -B /usr/lib/repopress-studio/Sources/RepoPressWorkbenchServer/desktop/supervisor.py --control-panel

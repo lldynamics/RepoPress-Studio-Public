@@ -57,7 +57,8 @@ let package = Package(
     ),
     .package(
       url: "https://github.com/tree-sitter/swift-tree-sitter",
-      exact: "0.25.0"
+      // The wrapper has no 0.25.0 tag. Keep the exact source used by the existing lockfile.
+      revision: "08ef81eb8620617b55b08868126707ad72bf754f"
     ),
     .package(
       url: "https://github.com/tree-sitter-grammars/tree-sitter-markdown",

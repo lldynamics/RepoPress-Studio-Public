@@ -410,7 +410,13 @@ struct ArticleInspectorTabs: View {
     WorkspaceTaskSEOSection(draft: $draft, store: store)
   }
 
+  @ViewBuilder
   private var imageContent: some View {
+    if section == .writing, !draft.isGeneralDraft {
+      SiteImagePresetControls(profileID: draft.siteProfileID)
+        .id(draft.siteProfileID)
+        .accessibilityIdentifier("article-images-import-preset")
+    }
     WorkspaceTaskImageSection(
       draft: $draft,
       state: WorkspaceTaskImageState(

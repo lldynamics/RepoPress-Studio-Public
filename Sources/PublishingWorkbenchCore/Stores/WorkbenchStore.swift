@@ -19,6 +19,7 @@ public final class WorkbenchStore: ObservableObject {
   private let seoSocialPreviewService: SEOSocialPreviewService
   public let managedAttachmentFileStore: ManagedAttachmentFileStore
   public let rssReaderFileURL: URL?
+  package let workspaceDataID: UUID?
   public let workspaceBackupDirectoryURL: URL?
   let siteDraftFileStore: SiteDraftFileStore
   let draftRecoveryJournal: DraftRecoveryJournal
@@ -28,10 +29,9 @@ public final class WorkbenchStore: ObservableObject {
     idle: .milliseconds(250), maximumWait: .seconds(1))
   var draftRecoveryWriteGeneration: UInt64 = 0
 
-  /// Safe mode keeps the persisted workspace available while skipping
-  /// automatic preflight, preview, and maintenance startup work.
+  /// Safe mode skips automatic preflight, preview, and maintenance startup work.
   public let isSafeMode: Bool
-
+  public let writingPreferences: WritingPreferencesStore
   let publishingStore: PublishingStore
   let aiWorkspaceStore: AIWorkspaceStore
   let repositoryStore: RepositoryStore
@@ -107,11 +107,8 @@ public final class WorkbenchStore: ObservableObject {
   var safeTerminationProof: WorkbenchSafeTerminationProof?
   @Published public internal(set) var pendingDraftRecoveries: [DraftRecoveryRecord] = []
   @Published public private(set) var draftRecoveryJournalErrorMessage: String?
-  private let draftTaskQueue = DraftTaskQueueCache()
-  /// Coalesces preflight refresh requests by draft. A metadata request keeps
-  /// the pending list notification bit set even when a later body-only request
-  /// cancels and replaces its delayed task; the eventual calculation therefore
-  /// cannot downgrade a metadata invalidation to a body-only one.
+  let draftTaskQueue = DraftTaskQueueCache()
+  /// Coalescing body edits must preserve pending metadata invalidations.
   var pendingPreflightDraftListNotifications = Set<UUID>()
   private var knownArticleTitlesCacheRevision: UInt64?
   private var knownArticleTitlesCache = Set<String>()
@@ -199,6 +196,7 @@ public final class WorkbenchStore: ObservableObject {
 
   public init(
     persistence: WorkbenchPersistence = WorkbenchPersistence(),
+    workspaceDataID: UUID? = nil,
     operationLedgerPersistence: WorkbenchOperationLedgerPersistence? = nil,
     initialSnapshotSource: WorkbenchInitialSnapshotSource = .persistence,
     safeMode: Bool = false,
@@ -250,6 +248,7 @@ public final class WorkbenchStore: ObservableObject {
       aiDataSharingConsentStore: aiDataSharingConsentStore,
       newArticleFrontMatterPreset: newArticleFrontMatterPreset)
     self.newArticleFrontMatterPreset = d.newArticleFrontMatterPreset
+    self.workspaceDataID = workspaceDataID
     self.isSafeMode = safeMode
     let draftRecoveryJournal = DraftRecoveryJournal(fileURL: persistence.draftRecoveryJournalURL)
     let loadedDraftRecoveryRecords: [DraftRecoveryRecord]
@@ -329,6 +328,7 @@ public final class WorkbenchStore: ObservableObject {
       requiresPersistenceRecoveryDecision = true
     }
     let snapshot = snapshotLoad.snapshot
+    writingPreferences = WritingPreferencesStore(snapshot?.writingPreferencesByProfileID ?? [:])
     var initialProfiles = Self.restoredProfilesEnsuringPublishingSite(snapshot?.profiles ?? [])
     var initialAIConnectionProfiles = snapshot?.aiConnectionProfiles ?? []
     var didMigrateAIConnectionProfiles = false
@@ -376,7 +376,9 @@ public final class WorkbenchStore: ObservableObject {
           < ArticleDraft.currentSoftwareGuideSeedVersion
     }
     var initialDrafts = ArticleDraft.normalizingLegacyScopes(in: snapshotDrafts)
-    let startupWordCountBackfillDrafts: [ArticleDraft]
+    // Leave unchanged legacy counts for the next body edit. Recalculating
+    // them now would also change the site-file reconciliation baseline.
+    var startupWordCountBackfillDrafts: [ArticleDraft] = []
     var initialSoftwareGuideSeedVersion = snapshot?.softwareGuideSeedVersion ?? 0
     var didInstallDefaultSoftwareGuides = false
     if shouldInstallDefaultSoftwareGuides {
@@ -400,11 +402,6 @@ public final class WorkbenchStore: ObservableObject {
       }
     } else if initialDrafts.isEmpty {
       initialDrafts = [ArticleDraft.empty(profile: activeProfile)]
-      startupWordCountBackfillDrafts = initialDrafts
-    } else {
-      // Leave unchanged legacy counts for the next body edit. Recalculating
-      // them now would also change the site-file reconciliation baseline.
-      startupWordCountBackfillDrafts = []
     }
 
     self.softwareGuideSeedVersion = initialSoftwareGuideSeedVersion
@@ -511,8 +508,7 @@ public final class WorkbenchStore: ObservableObject {
     )
     self.publishingStore = restoredPublishingStore
     let unresolvedDraftRecoveryRecords = loadedDraftRecoveryRecords.filter { record in
-      restoredPublishingStore.draft(for: record.draftID)?.bodyMarkdown
-        != record.recoveredBodyMarkdown
+      !record.matchesRecoveredBody(restoredPublishingStore.draft(for: record.draftID)?.bodyMarkdown)
     }
     self.draftRecoveryRecords = Self.mergedRecoveryRecords(from: unresolvedDraftRecoveryRecords)
     self.pendingDraftRecoveries = unresolvedDraftRecoveryRecords.sorted {
@@ -749,8 +745,8 @@ public final class WorkbenchStore: ObservableObject {
     if let draftID { retained.removeValue(forKey: draftID) }
     if pruningResolvedRecords {
       let resolvedDraftIDs = retained.compactMap { draftID, record -> UUID? in
-        guard let draft = drafts.first(where: { $0.id == draftID }),
-          draft.bodyMarkdown == record.recoveredBodyMarkdown
+        guard let draft = draft(for: draftID),
+          record.matchesRecoveredBody(draft.bodyMarkdown)
         else {
           return nil
         }

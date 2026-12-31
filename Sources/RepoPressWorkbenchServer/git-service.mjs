@@ -1,3 +1,4 @@
+import { gitExecutionPolicy, sanitizeGitErrorDetail } from './git-execution-policy.mjs';
 import { parsePorcelainPath, changedPaths, receiptSummary } from './writing-review.mjs';
 import { checkRemoteReceipts, recoverAbandonedReceipts, reviewedIndex } from './publication-recovery.mjs';
 import { editorialPreflight, extractMarkdownImages } from './editor-helpers.mjs';
@@ -21,34 +22,6 @@ const MAX_PATCH_CHARS = 8192;
 
 function sha256(text) {
   return createHash('sha256').update(String(text ?? '')).digest('hex');
-}
-
-const SAFE_GIT_ENV_KEYS = [
-  'PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'TMPDIR', 'TEMP', 'TMP',
-  'SSH_AUTH_SOCK', 'SSH_AGENT_PID', 'GIT_SSH', 'GIT_SSH_COMMAND',
-  'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_AUTHOR_NAME',
-  'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL',
-  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY',
-  'http_proxy', 'https_proxy', 'no_proxy'
-];
-
-function buildSafeGitEnv(repoRoot) {
-  const env = {
-    GIT_TERMINAL_PROMPT: '0',
-    GIT_CEILING_DIRECTORIES: dirname(repoRoot),
-    LC_ALL: 'C'
-  };
-  for (const key of SAFE_GIT_ENV_KEYS) {
-    if (process.env[key] !== undefined) env[key] = process.env[key];
-  }
-  return env;
-}
-
-function sanitizeGitErrorDetail(raw) {
-  return String(raw || 'Git command failed.')
-    .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s@]+)@/gu, '$1***@')
-    .trim()
-    .slice(0, 600);
 }
 
 function writeAtomically(filePath, text) {
@@ -267,25 +240,8 @@ export class GitService {
     if (!this.hasIsolatedGitRepo()) {
       throw new WorkbenchError(400, 'This site does not have a local .git repository.');
     }
-    const env = buildSafeGitEnv(this.repoRoot);
-    if (localOnly) env.GIT_NO_LAZY_FETCH = '1';
-    if (indexFile) env.GIT_INDEX_FILE = indexFile;
-    // Neutralize dangerous repository-local .git/config execution hooks (fsmonitor,
-    // hooksPath, ext:: protocol, pager, and untrusted core.sshCommand) while still
-    // honoring explicit operator-supplied GIT_SSH / GIT_SSH_COMMAND env variables.
-    const safetyArgs = [
-      '-c', 'core.quotepath=false',
-      '-c', 'core.fsmonitor=false',
-      '-c', 'core.hooksPath=/dev/null',
-      '-c', 'core.pager=cat',
-      '-c', 'protocol.ext.allow=never'
-    ];
-    if (env.GIT_SSH === undefined && env.GIT_SSH_COMMAND === undefined) {
-      safetyArgs.push('-c', 'core.sshCommand=ssh');
-    }
-    if (localOnly) {
-      safetyArgs.push('-c', 'credential.helper=');
-    }
+    const { env, safetyArgs, blocked } = await gitExecutionPolicy(this, { localOnly, indexFile, timeout });
+    if (blocked) throw new WorkbenchError(409, 'Repository Git configuration is not supported for workbench operations.');
     const fullArgs = [...safetyArgs, ...args];
     try {
       const { stdout, stderr } = await execFileAsync(this.gitBin, fullArgs, {
@@ -1102,9 +1058,9 @@ export class GitService {
 
   async inspectGitConfigSafety() {
     if (!this.hasIsolatedGitRepo()) return [];
-    const keys = await this.runGit(['config', '--local', '--no-includes', '--name-only', '--list']);
-    const names = new Set(keys.stdout.toLowerCase().split('\n'));
+    const { names, blocked } = await gitExecutionPolicy(this);
     const warnings = [];
+    if (blocked) warnings.push({ title: '仓库包含不受支持的 Git 配置', detail: '请在本机核对仓库配置和引用文件。工作台已暂停对此仓库的 Git 操作。' });
     if (names.has('core.hookspath')) {
       warnings.push({ title: '仓库配置了自定义 Git hooksPath', detail: '.git/config 中检测到 core.hooksPath，请确认钩子脚本来源可信。' });
     }

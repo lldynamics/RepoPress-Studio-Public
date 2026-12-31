@@ -308,16 +308,19 @@ final class MainWorkbenchEnhancementsTests: XCTestCase {
     let session = RepositoryImageBrowserSession()
     var rescanCount = 0
 
-    let toolbar = WorkspaceImagesToolbar(session: session) {
-      rescanCount += 1
+    let toolbar = HStack {
+      WorkspaceImagesToolbar(session: session, profileID: UUID()) {
+        rescanCount += 1
+      }
     }
     .padding(WorkbenchSpacing.control)
 
-    let fixture = EditorAccessibilityFixture(toolbar, width: 220, height: 64)
+    let fixture = EditorAccessibilityFixture(toolbar, width: 360, height: 64)
     defer { fixture.tearDown() }
 
     try await fixture.wait {
       fixture.element(identifier: "workspace-images-rescan") != nil
+        && fixture.element(identifier: "workspace-images-import-preset") != nil
     }
     try fixture.press(identifier: "workspace-images-rescan")
     XCTAssertEqual(rescanCount, 1)

@@ -1,3 +1,6 @@
+import PublishingCoreSupport
+import PublishingDomainContracts
+import PublishingGitCore
 import XCTest
 
 @testable import PublishingWorkbenchCore
@@ -88,7 +91,7 @@ final class PublishPreviewSnapshotReuseTests: XCTestCase {
       draftIssuesWithRepository: issuesWithRepository,
       store: store
     )
-    assertEquivalent(reusedReadiness, expectedReadiness)
+    PublishPreviewAssertions.assertEquivalent(reusedReadiness, expectedReadiness)
 
     let mode = store.preferredRemoteRepositoryPublishMode(for: profile)
     let expectedRemotePreview = store.remoteRepositoryPublishPreview(
@@ -105,12 +108,14 @@ final class PublishPreviewSnapshotReuseTests: XCTestCase {
       draftIssuesWithRepository: issuesWithRepository,
       store: store
     )
-    assertEquivalent(reusedRemotePreview, expectedRemotePreview)
+    PublishPreviewAssertions.assertEquivalent(reusedRemotePreview, expectedRemotePreview)
 
     store.refreshPublishPreview(for: draft)
 
-    assertEquivalent(try XCTUnwrap(store.localPublishReadiness), expectedReadiness)
-    assertEquivalent(try XCTUnwrap(store.remotePublishPreviewSnapshot), expectedRemotePreview)
+    PublishPreviewAssertions.assertEquivalent(
+      try XCTUnwrap(store.localPublishReadiness), expectedReadiness)
+    PublishPreviewAssertions.assertEquivalent(
+      try XCTUnwrap(store.remotePublishPreviewSnapshot), expectedRemotePreview)
 
     let snapshot = try XCTUnwrap(store.cachedPublishPreview(for: draft.id))
     assertEquivalent(
@@ -122,39 +127,6 @@ final class PublishPreviewSnapshotReuseTests: XCTestCase {
       remotePreview: expectedRemotePreview,
       reviewDraft: expectedReviewDraft
     )
-  }
-
-  private func assertEquivalent(
-    _ actual: LocalPublishReadiness,
-    _ expected: LocalPublishReadiness
-  ) {
-    XCTAssertEqual(actual.writeReadiness, expected.writeReadiness)
-    XCTAssertEqual(actual.commitReadiness, expected.commitReadiness)
-    XCTAssertEqual(actual.changedFileCount, expected.changedFileCount)
-    XCTAssertEqual(actual.fileCount, expected.fileCount)
-    XCTAssertEqual(
-      issueSignatures(actual.writeBlockingIssues), issueSignatures(expected.writeBlockingIssues))
-    XCTAssertEqual(
-      issueSignatures(actual.commitBlockingIssues), issueSignatures(expected.commitBlockingIssues))
-    XCTAssertEqual(issueSignatures(actual.warningIssues), issueSignatures(expected.warningIssues))
-  }
-
-  private func assertEquivalent(
-    _ actual: RemoteRepositoryPublishPreview,
-    _ expected: RemoteRepositoryPublishPreview
-  ) {
-    XCTAssertEqual(actual.provider, expected.provider)
-    XCTAssertEqual(actual.repositoryName, expected.repositoryName)
-    XCTAssertEqual(actual.mode, expected.mode)
-    XCTAssertEqual(actual.branchName, expected.branchName)
-    XCTAssertEqual(actual.targetBranch, expected.targetBranch)
-    XCTAssertEqual(actual.changedPaths, expected.changedPaths)
-    XCTAssertEqual(actual.remoteConflictPaths, expected.remoteConflictPaths)
-    XCTAssertEqual(actual.remoteRiskState, expected.remoteRiskState)
-    XCTAssertEqual(actual.hasToken, expected.hasToken)
-    XCTAssertEqual(actual.accessCheck, expected.accessCheck)
-    XCTAssertEqual(issueSignatures(actual.blockingIssues), issueSignatures(expected.blockingIssues))
-    XCTAssertEqual(issueSignatures(actual.warningIssues), issueSignatures(expected.warningIssues))
   }
 
   private func assertEquivalent(
@@ -174,19 +146,22 @@ final class PublishPreviewSnapshotReuseTests: XCTestCase {
     XCTAssertEqual(snapshot.localPublishPreview.package.draftID, context.draftID)
     XCTAssertEqual(snapshot.remotePublishPreview.changedPaths, remotePreview.changedPaths)
     XCTAssertEqual(snapshot.remoteReviewDraft, reviewDraft)
-    assertEquivalent(snapshot.publishPackage, package)
-    assertEquivalent(snapshot.localPublishPreview, localPreview)
-    assertEquivalent(snapshot.localPublishReadiness, readiness)
-    assertEquivalent(snapshot.remotePublishPreview, remotePreview)
+    PublishPreviewAssertions.assertEquivalent(snapshot.publishPackage, package)
+    PublishPreviewAssertions.assertEquivalent(snapshot.localPublishPreview, localPreview)
+    PublishPreviewAssertions.assertEquivalent(snapshot.localPublishReadiness, readiness)
+    PublishPreviewAssertions.assertEquivalent(snapshot.remotePublishPreview, remotePreview)
   }
+}
 
-  private func assertEquivalent(_ actual: LocalPublishPreview, _ expected: LocalPublishPreview) {
+@MainActor
+enum PublishPreviewAssertions {
+  static func assertEquivalent(_ actual: LocalPublishPreview, _ expected: LocalPublishPreview) {
     assertEquivalent(actual.package, expected.package)
     XCTAssertEqual(actual.fileDiffs, expected.fileDiffs)
     XCTAssertEqual(issueSignatures(actual.issues), issueSignatures(expected.issues))
   }
 
-  private func assertEquivalent(_ actual: PublishPackage, _ expected: PublishPackage) {
+  static func assertEquivalent(_ actual: PublishPackage, _ expected: PublishPackage) {
     XCTAssertEqual(actual.draftID, expected.draftID)
     XCTAssertEqual(actual.title, expected.title)
     XCTAssertEqual(actual.draftSummary, expected.draftSummary)
@@ -199,7 +174,40 @@ final class PublishPreviewSnapshotReuseTests: XCTestCase {
     XCTAssertEqual(actual.reviewChecklist, expected.reviewChecklist)
   }
 
-  private func issueSignatures(_ issues: [PreflightIssue]) -> [String] {
+  static func assertEquivalent(
+    _ actual: LocalPublishReadiness,
+    _ expected: LocalPublishReadiness
+  ) {
+    XCTAssertEqual(actual.writeReadiness, expected.writeReadiness)
+    XCTAssertEqual(actual.commitReadiness, expected.commitReadiness)
+    XCTAssertEqual(actual.changedFileCount, expected.changedFileCount)
+    XCTAssertEqual(actual.fileCount, expected.fileCount)
+    XCTAssertEqual(
+      issueSignatures(actual.writeBlockingIssues), issueSignatures(expected.writeBlockingIssues))
+    XCTAssertEqual(
+      issueSignatures(actual.commitBlockingIssues), issueSignatures(expected.commitBlockingIssues))
+    XCTAssertEqual(issueSignatures(actual.warningIssues), issueSignatures(expected.warningIssues))
+  }
+
+  static func assertEquivalent(
+    _ actual: RemoteRepositoryPublishPreview,
+    _ expected: RemoteRepositoryPublishPreview
+  ) {
+    XCTAssertEqual(actual.provider, expected.provider)
+    XCTAssertEqual(actual.repositoryName, expected.repositoryName)
+    XCTAssertEqual(actual.mode, expected.mode)
+    XCTAssertEqual(actual.branchName, expected.branchName)
+    XCTAssertEqual(actual.targetBranch, expected.targetBranch)
+    XCTAssertEqual(actual.changedPaths, expected.changedPaths)
+    XCTAssertEqual(actual.remoteConflictPaths, expected.remoteConflictPaths)
+    XCTAssertEqual(actual.remoteRiskState, expected.remoteRiskState)
+    XCTAssertEqual(actual.hasToken, expected.hasToken)
+    XCTAssertEqual(actual.accessCheck, expected.accessCheck)
+    XCTAssertEqual(issueSignatures(actual.blockingIssues), issueSignatures(expected.blockingIssues))
+    XCTAssertEqual(issueSignatures(actual.warningIssues), issueSignatures(expected.warningIssues))
+  }
+
+  private static func issueSignatures(_ issues: [PreflightIssue]) -> [String] {
     issues.map { issue in
       "\(issue.severity)|\(issue.title)|\(issue.message)|\(issue.field ?? "")"
     }

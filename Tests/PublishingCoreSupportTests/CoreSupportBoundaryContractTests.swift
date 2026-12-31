@@ -4,6 +4,17 @@ import XCTest
 @testable import PublishingCoreSupport
 
 final class CoreSupportBoundaryContractTests: XCTestCase {
+  func testBoundedHTTPDiagnosticsHideAuthenticationAndTruncatedPrivateKeys() {
+    let text =
+      "Proxy-Authorization: Basic fake-value\nAuthorization: Token sample-value\n"
+      + "-----BEGIN PRIVATE " + "KEY-----\nprivate-material" + String(repeating: "x", count: 12_000)
+    let result = HTTPErrorResponseSanitizer.sanitize(text: text)
+    for secret in ["fake-value", "sample-value", "private-material"] {
+      XCTAssertFalse(result.contains(secret))
+    }
+    XCTAssertTrue(result.contains("已截断"))
+  }
+
   func testCredentialRedirectRequiresMatchingSecureOriginIncludingEffectivePort() throws {
     let source = try url("https://EXAMPLE.com/api")
     XCTAssertTrue(
@@ -50,7 +61,8 @@ final class CoreSupportBoundaryContractTests: XCTestCase {
     ]
     for (encoding, byteOrderMark) in encodings {
       let encoded = try XCTUnwrap(declaration.data(using: encoding))
-      for data in [encoded, Data(byteOrderMark) + encoded] {
+      let padding = try XCTUnwrap(String(repeating: " ", count: 300).data(using: encoding))
+      for data in [encoded, Data(byteOrderMark) + encoded, padding + encoded] {
         XCTAssertThrowsError(try UntrustedXMLParserGuard.validate(data: data, limits: limits)) {
           XCTAssertEqual($0 as? UntrustedXMLParserGuard.Failure, .forbiddenDeclaration)
         }

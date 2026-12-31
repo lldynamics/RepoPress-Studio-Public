@@ -217,7 +217,7 @@ extension WorkbenchStore {
     flushDraftBodyEditorBuffers()
     guard !publishingStore.draftBodyEditorBuffers.values.contains(where: \.isDirty),
       pending.allSatisfy({ id, buffer in
-        drafts.first(where: { $0.id == id })?.bodyMarkdown == buffer.bodyMarkdown
+        drafts.contains { $0.id == id && buffer.hasSameSource(as: $0.bodyMarkdown) }
       })
     else { throw WorkspaceExchangeError.previewChanged }
   }

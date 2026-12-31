@@ -3,7 +3,7 @@ import Foundation
 import PublishingDomainContracts
 
 @MainActor
-public final class ImageWorkbenchStore: ObservableObject {
+public final class ImageWorkbenchStore: ObservableObject, ImageBatchCommands {
   private unowned let store: WorkbenchStore
   private let imageWorkbenchService: SiteImageWorkbenchService
   private let persistence: WorkbenchPersistence
@@ -682,126 +682,31 @@ public final class ImageWorkbenchStore: ObservableObject {
     )
   }
 
-  public func optimizeSelectedDraftJPEGImages() {
-    guard let selectedDraft = store.selectedDraft else {
+  public func processSelectedDraftImages(_ operation: ImageBatchOperation) {
+    if operation == .cropCover16By9 {
+      cropSelectedDraftCoverImageForSocialPreview()
+      return
+    }
+    guard let draft = store.selectedDraft else {
       imageActionMessage = CoreL10n.text("请先选择一篇文章。")
       return
     }
-    startImageBatch(.optimizeJPEG, drafts: [selectedDraft])
+    startImageBatch(operation, drafts: [draft])
   }
 
-  public func sanitizeSelectedDraftImagePrivacy() {
-    guard let selectedDraft = store.selectedDraft else {
-      imageActionMessage = CoreL10n.text("请先选择一篇文章。")
+  public func processVisibleDraftImages(
+    _ operation: ImageBatchOperation, includedAttachmentIDsByDraftID selection: [UUID: Set<UUID>]?
+  ) {
+    guard operation != .cropCover16By9 else { return }
+    let visible = store.visibleDrafts
+    guard let selection else {
+      startImageBatch(operation, drafts: visible)
       return
     }
-    startImageBatch(.removePrivacyMetadata, drafts: [selectedDraft])
-  }
-
-  public func sanitizeVisibleDraftImagePrivacy() {
-    startImageBatch(.removePrivacyMetadata, drafts: store.visibleDrafts)
-  }
-
-  public func sanitizeVisibleDraftImagePrivacy(
-    includedAttachmentIDsByDraftID: [UUID: Set<UUID>]
-  ) {
     startImageBatch(
-      .removePrivacyMetadata,
-      drafts: store.visibleDrafts.filter {
-        includedAttachmentIDsByDraftID[$0.id]?.isEmpty == false
-      },
-      includedAttachmentIDsByDraftID: includedAttachmentIDsByDraftID
-    )
-  }
-
-  public func optimizeVisibleDraftJPEGImages() {
-    startImageBatch(.optimizeJPEG, drafts: store.visibleDrafts)
-  }
-
-  public func optimizeVisibleDraftJPEGImages(
-    includedAttachmentIDsByDraftID: [UUID: Set<UUID>]
-  ) {
-    startImageBatch(
-      .optimizeJPEG,
-      drafts: store.visibleDrafts.filter {
-        includedAttachmentIDsByDraftID[$0.id]?.isEmpty == false
-      },
-      includedAttachmentIDsByDraftID: includedAttachmentIDsByDraftID
-    )
-  }
-
-  public func convertSelectedDraftImagesToWebP() {
-    guard let selectedDraft = store.selectedDraft else {
-      imageActionMessage = CoreL10n.text("请先选择一篇文章。")
-      return
-    }
-
-    startImageBatch(.convertWebP, drafts: [selectedDraft])
-  }
-
-  public func convertVisibleDraftImagesToWebP() {
-    startImageBatch(.convertWebP, drafts: store.visibleDrafts)
-  }
-
-  public func convertVisibleDraftImagesToWebP(
-    includedAttachmentIDsByDraftID: [UUID: Set<UUID>]
-  ) {
-    startImageBatch(
-      .convertWebP,
-      drafts: store.visibleDrafts.filter {
-        includedAttachmentIDsByDraftID[$0.id]?.isEmpty == false
-      },
-      includedAttachmentIDsByDraftID: includedAttachmentIDsByDraftID
-    )
-  }
-
-  public func optimizeSelectedDraftSVGImages() {
-    guard let selectedDraft = store.selectedDraft else {
-      imageActionMessage = CoreL10n.text("请先选择一篇文章。")
-      return
-    }
-
-    startImageBatch(.optimizeSVG, drafts: [selectedDraft])
-  }
-
-  public func optimizeVisibleDraftSVGImages() {
-    startImageBatch(.optimizeSVG, drafts: store.visibleDrafts)
-  }
-
-  public func optimizeVisibleDraftSVGImages(
-    includedAttachmentIDsByDraftID: [UUID: Set<UUID>]
-  ) {
-    startImageBatch(
-      .optimizeSVG,
-      drafts: store.visibleDrafts.filter {
-        includedAttachmentIDsByDraftID[$0.id]?.isEmpty == false
-      },
-      includedAttachmentIDsByDraftID: includedAttachmentIDsByDraftID
-    )
-  }
-
-  public func resizeSelectedDraftLargeImages() {
-    guard let selectedDraft = store.selectedDraft else {
-      imageActionMessage = CoreL10n.text("请先选择一篇文章。")
-      return
-    }
-
-    startImageBatch(.resizeLargeImages, drafts: [selectedDraft])
-  }
-
-  public func resizeVisibleDraftLargeImages() {
-    startImageBatch(.resizeLargeImages, drafts: store.visibleDrafts)
-  }
-
-  public func resizeVisibleDraftLargeImages(
-    includedAttachmentIDsByDraftID: [UUID: Set<UUID>]
-  ) {
-    startImageBatch(
-      .resizeLargeImages,
-      drafts: store.visibleDrafts.filter {
-        includedAttachmentIDsByDraftID[$0.id]?.isEmpty == false
-      },
-      includedAttachmentIDsByDraftID: includedAttachmentIDsByDraftID
+      operation,
+      drafts: visible.filter { selection[$0.id]?.isEmpty == false },
+      includedAttachmentIDsByDraftID: selection
     )
   }
 

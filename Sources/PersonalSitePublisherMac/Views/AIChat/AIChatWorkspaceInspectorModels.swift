@@ -179,6 +179,39 @@ enum AIChatConnectionReadiness: Equatable {
   }
 }
 
+/// Scroll scheduling is bookkeeping, not view state. Keeping it off the
+/// inspector's published properties prevents a second list refresh per tick.
+@MainActor
+final class AIChatLatestMessageScroll {
+  private var task: Task<Void, Never>?
+  private var generation: UInt64 = 0
+
+  func cancel() {
+    generation &+= 1
+    task?.cancel()
+    task = nil
+  }
+
+  func schedule(isPinned: @escaping @MainActor () -> Bool, scroll: @escaping @MainActor () -> Void)
+  {
+    guard isPinned(), task == nil else { return }
+    generation &+= 1
+    let scheduled = generation
+    task = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: .milliseconds(90))
+      guard let self, !Task.isCancelled, scheduled == self.generation else { return }
+      self.task = nil
+      guard
+        AIChatScrollPinningPolicy.shouldFollowScheduledScroll(
+          isPinnedToLatest: isPinned(), scheduledGeneration: scheduled,
+          currentGeneration: self.generation
+        )
+      else { return }
+      scroll()
+    }
+  }
+}
+
 struct AIChatInspectorConversationContext {
   /// General conversations deliberately have no implicit draft. Site
   /// conversations retain the draft only for explicit editing affordances.
@@ -187,6 +220,7 @@ struct AIChatInspectorConversationContext {
   let conversationTitle: String
   let messages: [AIPublishingChatMessage]
   let totalMessageCount: Int
+  let streamingReply: AIChatStreamingReply?
   let relatedSuggestions: [AIChatRelatedSuggestionPresentation]
   let isChatRunning: Bool
   let isAutomationRunning: Bool

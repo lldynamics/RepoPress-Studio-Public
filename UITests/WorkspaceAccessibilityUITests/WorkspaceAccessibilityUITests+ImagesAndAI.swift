@@ -514,10 +514,24 @@ extension WorkspaceAccessibilityUITests {
     )
   }
 
+  private func assistantTestWindow(
+    file: StaticString = #filePath, line: UInt = #line
+  ) -> XCUIElement {
+    let window = application.windows.firstMatch
+    let toolbar = window.descendants(matching: .any)
+      .matching(identifier: "ai-assistant-toolbar-button").firstMatch
+    let ready = waitForUIState(timeout: 10) {
+      window.exists && !window.identifier.isEmpty && toolbar.exists && toolbar.isHittable
+    }
+    XCTAssertTrue(
+      ready, "The writing window and its AI toolbar must be ready.", file: file, line: line)
+    // Keep inspecting this instance even if another window moves to the front.
+    return application.windows.matching(identifier: window.identifier).firstMatch
+  }
+
   func testAIInspectorMenuOpensAndSelectsInMainWindow() {
     launchApplication(surface: "writing")
-    XCTAssertTrue(element(identifier: "ai-assistant-toolbar-button").waitForExistence(timeout: 10))
-    let mainWindow = application.windows.firstMatch
+    let mainWindow = assistantTestWindow()
     let initialWindowCount = application.windows.count
     let inspector = mainWindow.descendants(matching: .any)
       .matching(identifier: "ai-assistant-inspector").firstMatch
@@ -538,27 +552,39 @@ extension WorkspaceAccessibilityUITests {
     XCTAssertEqual(application.windows.count, initialWindowCount)
   }
 
-  private func pressAssistantShortcut() {
-    application.activate()
-    XCTAssertTrue(application.wait(for: .runningForeground, timeout: 5))
+  private func pressAssistantShortcut(
+    in window: XCUIElement, file: StaticString = #filePath, line: UInt = #line
+  ) {
+    guard bringWorkbenchForward(file: file, line: line) else { return }
+    // Removing the inspector also moves keyboard focus. Wait for the window's
+    // command to be available again before sending the real key combination.
+    let menu = application.menuBars.menuBarItems["AI"]
+    let command = menu.menuItems.matching(
+      NSPredicate(format: "title == %@", "打开 AI 助手")
+    ).firstMatch
+    let toolbar = window.descendants(matching: .any)
+      .matching(identifier: "ai-assistant-toolbar-button").firstMatch
+    let ready = waitForUIState(timeout: 5) {
+      application.state == .runningForeground && window.exists
+        && application.windows.firstMatch.identifier == window.identifier
+        && toolbar.exists && toolbar.isHittable && toolbar.isEnabled
+        && menu.exists && !menu.isSelected && command.exists && command.isEnabled
+    }
+    guard ready else {
+      XCTFail("The current window's AI command did not become ready.", file: file, line: line)
+      return
+    }
     application.typeKey("a", modifierFlags: [.option, .command])
+    XCTAssertEqual(
+      application.state, .runningForeground,
+      "The workbench lost focus during Option-Command-A. Check for a global shortcut conflict.",
+      file: file, line: line)
   }
 
   func testAIInspectorKeyboardShortcutOpensAndSelectsInMainWindow() {
     launchApplication(surface: "writing")
 
-    let mainWindow = application.windows.firstMatch
-    guard
-      waitForHittableElement(
-        timeout: 10,
-        query: {
-          mainWindow.descendants(matching: .any)
-            .matching(identifier: "ai-assistant-toolbar-button")
-        }) != nil
-    else {
-      XCTFail("The writing toolbar must be ready before exercising its keyboard command.")
-      return
-    }
+    let mainWindow = assistantTestWindow()
     let initialWindowCount = application.windows.count
     let inspector = mainWindow.descendants(matching: .any)
       .matching(identifier: "ai-assistant-inspector")
@@ -570,7 +596,7 @@ extension WorkspaceAccessibilityUITests {
     element(identifier: "workspace-inspector-toggle").click()
     assertIdentifierDisappears("workspace-inspector")
 
-    pressAssistantShortcut()
+    pressAssistantShortcut(in: mainWindow)
     guard inspector.waitForExistence(timeout: 10) else {
       XCTFail("Option-Command-A must open the AI Inspector in the current window.")
       return
@@ -578,7 +604,7 @@ extension WorkspaceAccessibilityUITests {
     XCTAssertTrue(mainWindow.exists)
     XCTAssertEqual(application.windows.count, initialWindowCount)
 
-    pressAssistantShortcut()
+    pressAssistantShortcut(in: mainWindow)
     XCTAssertTrue(inspector.exists, "Repeating Option-Command-A must keep the AI tab open.")
     let inspectorWidth = element(identifier: "workspace-inspector").frame.width
     XCTAssertEqual(
@@ -587,13 +613,13 @@ extension WorkspaceAccessibilityUITests {
     XCTAssertTrue(element(identifier: "article-inspector").waitForExistence(timeout: 10))
     XCTAssertEqual(
       element(identifier: "workspace-inspector").frame.width, inspectorWidth, accuracy: 1)
-    pressAssistantShortcut()
+    pressAssistantShortcut(in: mainWindow)
     XCTAssertTrue(inspector.waitForExistence(timeout: 10))
     XCTAssertEqual(
       element(identifier: "workspace-inspector").frame.width, inspectorWidth, accuracy: 1)
     element(identifier: "workspace-inspector-toggle").click()
     assertIdentifierDisappears("workspace-inspector")
-    pressAssistantShortcut()
+    pressAssistantShortcut(in: mainWindow)
     XCTAssertTrue(inspector.waitForExistence(timeout: 10))
     XCTAssertTrue(mainWindow.exists)
     XCTAssertEqual(application.windows.count, initialWindowCount)

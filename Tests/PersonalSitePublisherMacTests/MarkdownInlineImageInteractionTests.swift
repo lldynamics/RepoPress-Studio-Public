@@ -452,6 +452,48 @@ final class MarkdownInlineImageInteractionTests: MarkdownEditorAppKitInteraction
 
 @MainActor
 extension MarkdownInlineImageInteractionTests {
+  func testInlineRevealKeepsSelectionAndGeometryAndCannotFadeAReplacement() throws {
+    let view = makeTextView()
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 640, height: 480), styleMask: [.borderless],
+      backing: .buffered, defer: false)
+    window.contentView = view
+    window.orderFront(nil)
+    defer { window.orderOut(nil) }
+    let markdown = "![lake](/cover.png)"
+    let source = markdown + "\n\nTail"
+    view.string = source
+    let caret = NSRange(location: source.utf16.count, length: 0)
+    view.setSelectedRange(caret)
+    func card() -> MarkdownInlineAttachmentDrawing {
+      MarkdownInlineAttachmentDrawing(
+        key: "cover", content: .image(path: "/cover.png", accessibilityText: "lake"),
+        documentRange: NSRange(location: 0, length: markdown.utf16.count), sourceText: markdown,
+        frame: NSRect(x: 12, y: 20, width: 180, height: 80), renderingAttributesSnapshots: [],
+        originalParagraphStyle: nil, minimumLineHeight: 80,
+        image: NSImage(size: NSSize(width: 160, height: 80)), isImageLoading: false)
+    }
+    let original = card()
+    view.markdownInlineAttachmentDrawings = [original.key: original]
+    view.inlineImageReveal.begin(original, in: view, wasCached: true)
+    XCTAssertEqual(view.inlineImageReveal.opacity(for: original), 1)
+    let beforeDecode = ProcessInfo.processInfo.systemUptime
+    view.inlineImageReveal.begin(original, in: view, wasCached: false)
+    if window.isVisible && view.visibleRect.intersects(original.frame) {
+      let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+      XCTAssertEqual(
+        view.inlineImageReveal.opacity(for: original, at: beforeDecode), reduced ? 1 : 0)
+    }
+    let replacement = card()
+    view.markdownInlineAttachmentDrawings = [replacement.key: replacement]
+    XCTAssertEqual(view.inlineImageReveal.opacity(for: replacement, at: beforeDecode), 1)
+    XCTAssertEqual(view.markdownInlineAttachmentDrawings[original.key]?.frame, original.frame)
+    XCTAssertEqual(view.string, source)
+    XCTAssertEqual(view.selectedRange(), caret)
+    view.markdownInlineAttachmentDrawings = [:]
+    XCTAssertEqual(view.inlineImageReveal.opacity(for: original, at: beforeDecode), 1)
+  }
+
   func testImageToolbarHitTestingAndContextMenuUseOnlyCurrentImageSource() throws {
     let source = "![alt](/cover.png)\n\nTail"
     let view = makeTextView()

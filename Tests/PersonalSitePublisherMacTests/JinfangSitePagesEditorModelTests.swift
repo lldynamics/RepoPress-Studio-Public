@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import XCTest
 
@@ -191,6 +192,27 @@ final class JinfangSitePagesEditorModelTests: XCTestCase {
     XCTAssertEqual(saved, expected)
   }
 
+  func testWatcherReconcilesChangesDuringStartupWithoutDiscardingUnsavedText() async throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let model = JinfangSitePagesEditorModel(repositoryRoot: fixture.root)
+    model.start()
+    defer { model.stop() }
+    model.open(try XCTUnwrap(model.pages.first(where: { $0.route == "/now/" })))
+    model.updateSource(fixture.now + "\nIn progress")
+    // The main actor has not yielded to the registration callback yet.
+    let reconciled = expectation(description: "First scan after watcher registration")
+    let observation = model.$pages.dropFirst().first().sink { pages in
+      XCTAssertTrue(pages.contains { $0.route == "/opening/" })
+      reconciled.fulfill()
+    }
+    defer { observation.cancel() }
+    try fixture.write("content/opening.md", "+++\ntitle = 'During startup'\n+++\nBody")
+    await fulfillment(of: [reconciled], timeout: 10)
+    XCTAssertEqual(model.selectedDocument?.source, fixture.now + "\nIn progress")
+    XCTAssertTrue(model.hasUnsavedChanges)
+  }
+
   func testWatcherDiscoversExternalAdditionWithoutDiscardingUnsavedText() async throws {
     let fixture = try Fixture()
     defer { fixture.remove() }
@@ -199,8 +221,10 @@ final class JinfangSitePagesEditorModelTests: XCTestCase {
     defer { model.stop() }
     model.open(try XCTUnwrap(model.pages.first(where: { $0.route == "/now/" })))
     model.updateSource(fixture.now + "\nStill editing")
-    // Allow the existing directory watcher to finish installing its event sources.
-    try await Task.sleep(for: .milliseconds(150))
+    let ready = expectation(description: "Watcher completed its initial reconciliation")
+    let observation = model.$pages.dropFirst().first().sink { _ in ready.fulfill() }
+    defer { observation.cancel() }
+    await fulfillment(of: [ready], timeout: 10)
     try fixture.write("content/added.md", "+++\ntitle = 'Added externally'\n+++\nBody")
     for _ in 0..<60 {
       if model.pages.contains(where: { $0.route == "/added/" }) { break }

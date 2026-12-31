@@ -35,10 +35,14 @@ public struct RepositoryWorktreePushRetryService: Sendable {
     try RepositoryGitExecutionPolicyService(gitCommandRunner: git).validate(
       policy: profile.gitExecutionPolicy, rootURL: URL(fileURLWithPath: snapshot.repositoryRoot)
     )
-    let safetyReport = safetyAnalyzer.analyze(
+    let baseReport = safetyAnalyzer.analyze(
       snapshot: worktreeSafetySnapshot(from: snapshot),
       profile: profile
     )
+    let safetyReport = RepositoryPublishSafetyReport(
+      diagnostics: baseReport.diagnostics
+        + RepositoryPublishImagePrivacyReview.diagnostics(
+          rootPath: snapshot.repositoryRoot, entries: [], history: snapshot))
     guard safetyReport.canPublish else {
       throw RepositoryPublishSafetyError.blocked(safetyReport.blockers)
     }
@@ -503,8 +507,7 @@ public struct RepositoryWorktreePushRetryService: Sendable {
       ["ls-remote", "--heads", "origin", "refs/heads/\(branch)"],
       root: root
     )
-    guard let sha = text.split(whereSeparator: { $0.isWhitespace }).first.map(String.init),
-      !sha.isEmpty
+    guard let sha = RepositoryRemotePublicationEvidenceService.exactBranchSHA(text, branch: branch)
     else {
       throw RepositoryWorktreePublishError.remoteBranchMissing(branch)
     }
@@ -537,16 +540,6 @@ public struct RepositoryWorktreePushRetryService: Sendable {
       preserveWhitespace: true
     )
     return try validatedOrigin(raw, profile: profile, root: root)
-  }
-
-  private func localRemoteURL(_ value: String, root: URL) -> URL? {
-    if value.lowercased().hasPrefix("file://") {
-      return URL(string: value)?.standardizedFileURL
-    }
-    guard value.hasPrefix("/") || value.hasPrefix("./") || value.hasPrefix("../") else {
-      return nil
-    }
-    return URL(fileURLWithPath: value, relativeTo: root).standardizedFileURL
   }
 
   func validateRelativePath(_ path: String) throws {

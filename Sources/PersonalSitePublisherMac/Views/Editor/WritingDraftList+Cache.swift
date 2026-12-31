@@ -183,6 +183,13 @@ extension WritingDraftColumn {
       refreshFilteredDraftsCache()
     }
     if !draftListCache.filteredDraftIDs.contains(selectedDraftID) {
+      if let applied = savedFilterApplication,
+        applied.query == searchText, applied.filter == filter,
+        applied.selected.contains(selectedDraftID)
+      {
+        return
+      }
+      savedFilterApplication = nil
       draftFilterDebounceTask?.cancel()
       searchText = ""
       filter = .all
@@ -364,10 +371,18 @@ extension WritingDraftColumn {
         current, taskState: draftListCache.filterTaskStates[draft.id],
         repositoryState: state, hasAdditionalRisk: hasAdditionalRisk)
     }
-    let matchedDrafts =
-      query.isEmpty
-      ? searchableDrafts
-      : searchableDrafts.filter { draft in
+    let matchedDrafts: [ArticleDraft]
+    let search = DraftFullTextSearchService()
+    let parsed = query.contains(":") ? search.parse(query: query) : nil
+    if query.isEmpty {
+      matchedDrafts = searchableDrafts
+    } else if let parsed, parsed.usesFieldSyntax {
+      matchedDrafts = searchableDrafts.filter { draft in
+        let current = liveDrafts[draft.id] ?? draft
+        return search.matches(parsed, draft: store.privacyProtectedSearchDraft(for: current))
+      }
+    } else {
+      matchedDrafts = searchableDrafts.filter { draft in
         draft.title.localizedCaseInsensitiveContains(query)
           || store.matchesPrivacyProtectedDraftSearch(
             draft,
@@ -375,6 +390,7 @@ extension WritingDraftColumn {
             profile: store.activeProfile
           )
       }
+    }
     draftListCache.filteredDraftIDs = sortOrder.sorted(matchedDrafts).map(\.id)
     synchronizeFolderExpansionState()
     refreshVisibleRowPresentations()

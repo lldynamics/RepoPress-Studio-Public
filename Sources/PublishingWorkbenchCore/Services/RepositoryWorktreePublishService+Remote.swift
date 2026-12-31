@@ -42,8 +42,7 @@ extension RepositoryWorktreePublishService {
       ["ls-remote", "--heads", "origin", "refs/heads/\(branch)"],
       root: root
     )
-    guard let sha = text.split(whereSeparator: { $0.isWhitespace }).first.map(String.init),
-      !sha.isEmpty
+    guard let sha = RepositoryRemotePublicationEvidenceService.exactBranchSHA(text, branch: branch)
     else {
       throw RepositoryWorktreePublishError.remoteBranchMissing(branch)
     }

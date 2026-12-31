@@ -10,9 +10,10 @@ extension WorkbenchAIFeatureFacade {
   }
 
   public func availableGeneralChatContextReferences(
-    windowID: UUID? = nil
+    windowID: UUID? = nil, connection: AIConnectionProfile? = nil
   ) -> [AIContextReference] {
-    store.aiStore.availableGeneralAIChatContextReferences(windowID: windowID)
+    store.aiStore.availableGeneralAIChatContextReferences(
+      windowID: windowID, localEndpoint: connection?.config.isLocalEndpoint == true)
   }
 
   /// Applies a chat block against the caller's window-owned selection. A

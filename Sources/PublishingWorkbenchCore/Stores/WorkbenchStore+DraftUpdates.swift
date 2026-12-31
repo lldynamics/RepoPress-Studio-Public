@@ -8,7 +8,7 @@ struct PreparedDraftUpdate {
 
 extension PublishingStore {
   public func updateDraft(_ draft: ArticleDraft, store: WorkbenchStore) {
-    let index = drafts.firstIndex { $0.id == draft.id }
+    let index = documents.draftIndex(for: draft.id)
     let previous = index.map { drafts[$0] }
     let update = prepareDraftUpdate(draft, replacing: previous, store: store)
     if update.hasUnsavedDraftChange, let previous {
@@ -27,7 +27,10 @@ extension PublishingStore {
     if let previous {
       updated.recordLocalUpdate(replacing: previous)
     }
-    let hasUnsavedDraftChange = previous.map { $0 != updated } ?? true
+    let hasUnsavedDraftChange =
+      previous.map {
+        $0 != updated || !DraftMarkdownSnapshot.sameSource($0.bodyMarkdown, updated.bodyMarkdown)
+      } ?? true
     if let previous, hasUnsavedDraftChange {
       SlugChangeRedirectService.recordRouteChange(
         from: previous, to: &updated, profile: store.profile(for: previous))
@@ -79,6 +82,7 @@ extension PublishingStore {
       )
     }
     if update.hasUnsavedDraftChange {
+      store.persistenceStore.noteModifiedDraft(updated.id)
       if scheduleSnapshotAutosave { store.scheduleAutosave() }
       store.scheduleSiteDraftFileAutosave(for: updated)
     }
@@ -101,7 +105,7 @@ extension WorkbenchStore {
   }
 
   private func applyEditorUpdate(_ draft: ArticleDraft, metadataOnly: Bool) -> Bool {
-    guard let current = drafts.first(where: { $0.id == draft.id }) else {
+    guard let current = self.draft(for: draft.id) else {
       setPublishActionMessage(
         CoreL10n.text("这篇文章已被删除或下线，旧编辑器的更改未写入。"),
         status: .warning
@@ -131,7 +135,7 @@ extension WorkbenchStore {
       bufferedDraft.bodyMarkdown = buffer.bodyMarkdown
     }
 
-    let previousDraft = drafts.first { $0.id == bufferedDraft.id }
+    let previousDraft = self.draft(for: bufferedDraft.id)
     publishingStore.updateDraft(bufferedDraft, store: self)
     finishDraftUpdate(from: previousDraft, to: bufferedDraft, buffer: buffer)
   }
@@ -140,12 +144,13 @@ extension WorkbenchStore {
     from previousDraft: ArticleDraft?, to bufferedDraft: ArticleDraft, buffer: DraftBodyEditorBuffer
   ) {
     if bufferedDraft.wordCountNeedsRefresh {
-      scheduleDraftWordCountRefresh(
-        for: bufferedDraft.id,
-        bodyMarkdown: bufferedDraft.bodyMarkdown
-      )
+      refreshWordCountIfNeeded(for: bufferedDraft.id)
     }
-    if !buffer.isDirty, previousDraft?.bodyMarkdown != bufferedDraft.bodyMarkdown {
+    if !buffer.isDirty,
+      previousDraft.map({
+        !DraftMarkdownSnapshot.sameSource($0.bodyMarkdown, bufferedDraft.bodyMarkdown)
+      }) ?? true
+    {
       synchronizeDraftBodyEditorBuffer(with: bufferedDraft)
     }
     switch DraftChangeImpact(previous: previousDraft, updated: bufferedDraft) {
@@ -165,8 +170,7 @@ extension WorkbenchStore {
 
   @discardableResult
   public func createManualVersion(for draftID: UUID) -> Bool {
-    flushDraftBodyEditorBuffer(for: draftID)
-    return publishingStore.createManualVersion(for: draftID, store: self)
+    publishingStore.createManualVersion(for: draftID, store: self)
   }
 
   @discardableResult
@@ -174,8 +178,7 @@ extension WorkbenchStore {
     draftIDs: Set<UUID>,
     persisting: Bool = true
   ) -> Int {
-    flushDraftBodyEditorBuffers()
-    return publishingStore.recordVersionsBeforeBatchProcessing(
+    publishingStore.recordVersionsBeforeBatchProcessing(
       draftIDs: draftIDs,
       store: self,
       persisting: persisting

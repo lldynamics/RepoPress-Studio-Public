@@ -6,6 +6,13 @@ import XCTest
 @testable import PublishingWorkbenchCore
 
 final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishServiceTestCase {
+  func testGitLabRejectsInvalidUTF8InsteadOfProducingAnEmptyAction() throws {
+    XCTAssertThrowsError(
+      try RemoteRepositoryPublishService.gitLabMarkdown(Data([0xFF]), path: "post.md"))
+    XCTAssertEqual(
+      try RemoteRepositoryPublishService.gitLabMarkdown(Data("正文".utf8), path: "post.md"), "正文")
+  }
+
   func testGitLabDirectPublishMigratesPathInSingleCommit() async throws {
     let transport = SequencedRemoteRepositoryTransport(responses: [
       branchHead("target-head"),

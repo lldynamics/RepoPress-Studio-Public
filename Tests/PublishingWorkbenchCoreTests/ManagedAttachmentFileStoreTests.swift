@@ -5,6 +5,22 @@ import XCTest
 @testable import PublishingWorkbenchCore
 
 final class ManagedAttachmentFileStoreTests: XCTestCase {
+  func testDiscardRefusesRedirectedDirectoryAndPreservesUnrelatedFiles() throws {
+    let root = try makeTemporaryDirectory()
+    let files = FileManager.default
+    defer { try? files.removeItem(at: root) }
+    let source = root.appendingPathComponent("a.txt")
+    try Data("original".utf8).write(to: source)
+    let store = ManagedAttachmentFileStore(rootDirectoryURL: root.appendingPathComponent("Managed"))
+    let copy = try store.storeFile(at: source, attachmentID: UUID())
+    try store.discardStoredFile(at: copy)
+    try store.discardStoredFile(at: copy)
+    XCTAssertFalse(files.fileExists(atPath: copy.path))
+    try files.createSymbolicLink(at: copy.deletingLastPathComponent(), withDestinationURL: root)
+    XCTAssertThrowsError(try store.discardStoredFile(at: copy))
+    XCTAssertEqual(try Data(contentsOf: source), Data("original".utf8))
+  }
+
   func testStoredFileRemainsReadableAfterOriginalIsRemoved() throws {
     let temporaryRoot = try makeTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: temporaryRoot) }

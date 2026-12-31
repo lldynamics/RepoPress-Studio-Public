@@ -102,7 +102,7 @@ extension WorkbenchStore {
     notifyEditorObservers: Bool = true,
     preserveRejectedBody: Bool = false
   ) -> DraftBodyEditorBufferStageResult? {
-    guard drafts.contains(where: { $0.id == draftID }) else { return nil }
+    guard let draft = draft(for: draftID) else { return nil }
 
     let current = draftBodyEditorBuffer(for: draftID)
     let canRebaseUnchangedBody =
@@ -132,14 +132,13 @@ extension WorkbenchStore {
       revision: current.revision &+ 1,
       isDirty: true
     )
-    if let draft = drafts.first(where: { $0.id == draftID }) {
-      recordDraftRecovery(for: draft, bodyMarkdown: bodyMarkdown)
-    }
+    recordDraftRecovery(for: draft, bodyMarkdown: bodyMarkdown)
     publishingStore.setDraftBodyEditorBuffer(
       staged,
       for: draftID,
       notifyObservers: notifyEditorObservers
     )
+    persistenceStore.noteModifiedDraft(draftID)
     persistenceStore.markUnsavedChanges()
     scheduleDraftBodyCommit(for: draftID)
     return DraftBodyEditorBufferStageResult(buffer: staged, wasAccepted: true)
@@ -156,7 +155,7 @@ extension WorkbenchStore {
     matchingBaseBody baseBodyMarkdown: String,
     notifyEditorObservers: Bool = true
   ) -> DraftBodyEditorBufferStageResult? {
-    guard drafts.contains(where: { $0.id == draftID }) else { return nil }
+    guard draft(for: draftID) != nil else { return nil }
     let current = draftBodyEditorBuffer(for: draftID)
     guard DraftMarkdownSnapshot.sameSource(current.bodyMarkdown, baseBodyMarkdown) else {
       return DraftBodyEditorBufferStageResult(buffer: current, wasAccepted: false)
@@ -192,7 +191,7 @@ extension WorkbenchStore {
     guard var buffer = publishingStore.draftBodyEditorBuffers[draftID], buffer.isDirty else {
       return
     }
-    guard var draft = drafts.first(where: { $0.id == draftID }) else {
+    guard var draft = draft(for: draftID) else {
       publishingStore.removeDraftBodyEditorBuffer(for: draftID)
       return
     }
@@ -203,7 +202,7 @@ extension WorkbenchStore {
       ) != ImageWorkbenchMarkdownReferenceSignature(markdown: buffer.bodyMarkdown)
     draft.bodyMarkdown = buffer.bodyMarkdown
     publishingStore.updateDraft(draft, store: self)
-    scheduleDraftWordCountRefresh(for: draftID, bodyMarkdown: buffer.bodyMarkdown)
+    refreshWordCountIfNeeded(for: draftID)
     buffer.isDirty = false
     publishingStore.setDraftBodyEditorBuffer(buffer, for: draftID)
     invalidateBodyEditingDerivedCaches(
@@ -224,6 +223,16 @@ extension WorkbenchStore {
     draftWordCountRefreshTasks[draftID]?.cancel()
     draftWordCountRefreshTasks[draftID] = nil
     publishingStore.removeDraftBodyEditorBuffer(for: draftID)
+  }
+
+  /// A local body save normally installs its count with the activity ledger.
+  /// Only legacy or otherwise uncounted bodies need a background scan.
+  func refreshWordCountIfNeeded(for id: UUID) {
+    guard let current = draft(for: id), current.wordCountNeedsRefresh else {
+      draftWordCountRefreshTasks.removeValue(forKey: id)?.cancel()
+      return
+    }
+    scheduleDraftWordCountRefresh(for: id, bodyMarkdown: current.bodyMarkdown)
   }
 
   func scheduleDraftWordCountRefresh(for draftID: UUID, bodyMarkdown: String) {
@@ -259,6 +268,8 @@ extension WorkbenchStore {
         let count = await Task.detached(priority: .utility) {
           MarkdownWritingStatisticsService.statistics(in: bodyMarkdown).writingUnitCount
         }.value
+        guard !Task.isCancelled else { return }
+        await self.persistenceStore.waitForCurrentBackgroundSave()
         guard !Task.isCancelled else { return }
         self.publishingStore.updateDraftWordCount(
           count,

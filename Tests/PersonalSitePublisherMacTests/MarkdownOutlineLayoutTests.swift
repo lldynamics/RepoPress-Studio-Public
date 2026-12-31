@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import CoreGraphics
 import SwiftUI
 import XCTest
@@ -69,6 +70,39 @@ final class MarkdownOutlineLayoutTests: XCTestCase {
 
 @MainActor
 final class MarkdownOutlineDockHostedLayoutTests: XCTestCase {
+  func testNativeDragMovesTheDockButDoesNotPublishUntilMouseUp() async throws {
+    let state = OutlineLayoutProbeState()
+    state.preferredWidth = 280
+    let fixture = EditorAccessibilityFixture(OutlineLayoutHarness(state: state), width: 1_000)
+    defer { fixture.tearDown() }
+    try await fixture.wait { state.outline?.bounds.width == 280 }
+    let outline = try XCTUnwrap(state.outline)
+    let window = fixture.window
+    let frame = outline.convert(outline.bounds, to: nil)
+    let start = frame.minX - MarkdownOutlinePresentationPolicy.resizeHandleWidth / 2
+    func send(_ type: NSEvent.EventType, _ delta: CGFloat) throws {
+      let event = try XCTUnwrap(
+        NSEvent.mouseEvent(
+          with: type, location: NSPoint(x: start + delta, y: frame.midY), modifierFlags: [],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+          context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+      NSApp.sendEvent(event)
+    }
+    var writes: [Double] = []
+    let observer = state.$preferredWidth.dropFirst().sink { writes.append($0) }
+    defer { observer.cancel() }
+    try send(.leftMouseDown, 0)
+    try send(.leftMouseDragged, -10)
+    try await fixture.wait { abs(outline.bounds.width - 290) < 1 }
+    try send(.leftMouseDragged, -40)
+    try await fixture.wait { abs(outline.bounds.width - 320) < 1 }
+    XCTAssertTrue(writes.isEmpty)
+    try send(.leftMouseUp, -40)
+    try await fixture.wait { !writes.isEmpty }
+    XCTAssertEqual(writes, [320])
+    XCTAssertEqual(state.editorMakeCount, 1)
+  }
+
   func testActualPanesNeverOverlapAndEditorSurvivesResizeSideSwitchAndClose() throws {
     let state = OutlineLayoutProbeState()
     let host = NSHostingView(rootView: OutlineLayoutHarness(state: state))

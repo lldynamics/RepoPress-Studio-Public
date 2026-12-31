@@ -8,18 +8,18 @@ import Foundation
 @MainActor
 public final class WorkbenchCommandPresentationFeatureFacade: ObservableObject {
   private unowned let store: WorkbenchStore
-  private var cancellables = Set<AnyCancellable>()
-  private var isChangeNotificationScheduled = false
+  private lazy var changes = WorkbenchPresentationChanges(objectWillChange, menu: true)
 
   init(store: WorkbenchStore) {
     self.store = store
-    observe(store.publishingStore.$selectedDraftID)
-    observe(store.publishingStore.$selectedSection)
-    observe(store.publishingStore.$isInspectorPresented)
-    observe(store.publishingStore.$draftNavigationHistory)
-    observe(store.publishingStore.documents.$drafts.map { $0.map(\.id) })
-    observe(store.publishingStore.publishSession.$localSitePreviewRuntimeStatus.map(\.isRunning))
-    observe(store.aiWorkspaceStore.publisher(for: \.isAIPublishingAssistantPresented))
+    changes.observe(store.publishingStore.$selectedDraftID)
+    changes.observe(store.publishingStore.$selectedSection)
+    changes.observe(store.publishingStore.$isInspectorPresented)
+    changes.observe(store.publishingStore.$draftNavigationHistory)
+    changes.observe(store.publishingStore.documents.$drafts.map { $0.map(\.id) })
+    changes.observe(
+      store.publishingStore.publishSession.$localSitePreviewRuntimeStatus.map(\.isRunning))
+    changes.observe(store.aiWorkspaceStore.publisher(for: \.isAIPublishingAssistantPresented))
   }
 
   public var isInspectorPresented: Bool {
@@ -48,31 +48,5 @@ public final class WorkbenchCommandPresentationFeatureFacade: ObservableObject {
 
   public var isAIAssistantPresented: Bool {
     store.isAIPublishingAssistantPresented
-  }
-
-  private func observe<P: Publisher>(_ publisher: P)
-  where P.Failure == Never, P.Output: Equatable {
-    publisher
-      .removeDuplicates()
-      .dropFirst()
-      .sink { [weak self] _ in self?.scheduleChangeNotification() }
-      .store(in: &cancellables)
-  }
-
-  private func scheduleChangeNotification() {
-    guard !isChangeNotificationScheduled else { return }
-    isChangeNotificationScheduled = true
-
-    // Menu actions can synchronously update several observed values while an
-    // AppKit tracking session is still unwinding. Deliver one invalidation in
-    // the normal run-loop mode so SwiftUI never rebuilds command items inside
-    // the menu-tracking mode.
-    RunLoop.main.perform(inModes: [.default]) { [weak self] in
-      MainActor.assumeIsolated {
-        guard let self else { return }
-        self.isChangeNotificationScheduled = false
-        self.objectWillChange.send()
-      }
-    }
   }
 }

@@ -47,6 +47,13 @@ extension WorkbenchHeadlessService {
       rootURL: layout.knowledgeLibraryURL,
       allowsCloudTransfers: false
     )
+    func permitsDocument(_ id: UUID, isNote: Bool) throws -> Bool {
+      guard isNote else { return true }
+      let entry = try library.noteForExternalRead(
+        documentID: id, includeText: false, excludesPrivateNotes: excludesPrivateDrafts,
+        includeAttachments: false)
+      return entry?.note.isArchived == false
+    }
     switch command {
     case "knowledge.search":
       try arguments.allowing(["query", "limit", "onlyRemoteAIAllowed"])
@@ -63,7 +70,7 @@ extension WorkbenchHeadlessService {
         query: trimmedQuery,
         limit: limit,
         onlyRemoteAIAllowed: excludesPrivateDrafts || onlyRemoteAIAllowed
-      )
+      ).filter { try permitsDocument($0.document.id, isNote: $0.document.kind == .note) }
       return .object([
         "query": .string(trimmedQuery),
         "count": .number(Double(matches.count)),
@@ -93,15 +100,7 @@ extension WorkbenchHeadlessService {
       else {
         throw WorkbenchHeadlessFailure(code: "not_found", message: "Knowledge document not found.")
       }
-      if document.kind == .note,
-        let noteEntry = try library.noteForExternalRead(
-          documentID: documentID,
-          includeText: false,
-          excludesPrivateNotes: excludesPrivateDrafts,
-          includeAttachments: false
-        ),
-        noteEntry.note.isArchived
-      {
+      guard try permitsDocument(documentID, isNote: document.kind == .note) else {
         throw WorkbenchHeadlessFailure(code: "not_found", message: "Knowledge document not found.")
       }
       let text = try library.normalizedText(documentID: documentID)

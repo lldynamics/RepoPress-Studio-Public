@@ -1,5 +1,4 @@
 import AppKit
-import PublishingWorkbenchCore
 import SwiftUI
 
 /// Pure policies shared by the capture bridge and responsive accessibility
@@ -93,7 +92,7 @@ enum ScreenshotCaptureWindowSizingPolicy {
   /// Accessibility APIs to discover or resize the SwiftUI window.
   struct ScreenshotCaptureWindowBridge: NSViewRepresentable {
     static var managesWorkbenchWindowSize: Bool {
-      ScreenshotDemoDataService.isEnabledFromEnvironment
+      WorkbenchLaunchDemoSupport.isDemoEnabled
         && ProcessInfo.processInfo.environment[
           "PERSONAL_SITE_PUBLISHER_DISABLE_CAPTURE_WINDOW_BRIDGE"
         ] != "1"
@@ -216,7 +215,8 @@ enum ScreenshotCaptureWindowSizingPolicy {
         Task { @MainActor in
           try? await Task.sleep(for: .seconds(2))
           configureWindow(window)
-          try? await Task.sleep(for: .milliseconds(500))
+          // Allow rich-text layout and asynchronous thumbnails to finish after resizing.
+          try? await Task.sleep(for: .seconds(4))
           captureWindow(window, to: capturePath)
         }
       }

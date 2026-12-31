@@ -64,7 +64,7 @@ public struct AIProviderConfig: Codable, Hashable, Sendable {
   }
 
   public var normalizedModel: String {
-    model.trimmingCharacters(in: .whitespacesAndNewlines)
+    resolvedOpenAISelection(model.trimmingCharacters(in: .whitespacesAndNewlines))
   }
 
   /// Stable identity for capability evidence. Only scheme, host, port and
@@ -220,7 +220,7 @@ public struct AIProviderConfig: Codable, Hashable, Sendable {
     let model = (candidate ?? normalizedModel)
       .trimmingCharacters(in: .whitespacesAndNewlines)
     guard usesDeepSeekAPI else {
-      return model
+      return resolvedOpenAISelection(model)
     }
 
     switch model {
@@ -392,6 +392,12 @@ public struct AIProviderConfig: Codable, Hashable, Sendable {
   private func staticCapabilitySupport(
     for capability: AIProviderCapability
   ) -> AIProviderCapabilitySupport {
+    if usesOfficialLuna(normalizedModel) {
+      switch capability {
+      case .visionInput, .reasoningControl: return .supported
+      default: break
+      }
+    }
     switch capability {
     case .chat, .streamingResponse:
       guard chatCompletionsURL != nil, !normalizedModel.isEmpty else {
@@ -437,6 +443,7 @@ public struct AIProviderConfig: Codable, Hashable, Sendable {
     guard chatCompletionsURL != nil, !normalizedModel.isEmpty else {
       return .unknown
     }
+    if usesOfficialLuna(normalizedModel) { return .supported }
     guard preset != .custom, preset != .local else {
       return .unknown
     }

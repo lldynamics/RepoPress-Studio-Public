@@ -5,6 +5,31 @@ import XCTest
 @testable import PublishingKnowledgeCore
 
 final class KnowledgeDatabaseBoundaryCoverageTests: XCTestCase {
+  func testActiveDocumentPagesAndIDLookupPreserveInventoryOrderAndExcludeRecycleBin() throws {
+    let root = try makeRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let database = try KnowledgeDatabase(fileURL: root.appendingPathComponent("library.sqlite"))
+    for i in 0..<21 {
+      var record = makeRecord(title: "Page \(i)")
+      record.document.importedAt.addTimeInterval(Double(i % 3))
+      record.document.updatedAt.addTimeInterval(Double(i % 4))
+      try commit(record, into: database)
+    }
+    let id = try XCTUnwrap(database.documents().first?.id)
+    XCTAssertEqual(try database.documents(documentID: id).map(\.id), [id])
+    _ = try database.moveToRecycleBin(documentIDs: [id])
+    XCTAssertTrue(try database.documents(documentID: id).isEmpty)
+    let inventory = try database.documents()
+    XCTAssertEqual(inventory.count, 20)
+    for updatedFirst in [true, false] {
+      let expected = updatedFirst ? inventory.sorted { $0.updatedAt > $1.updatedAt } : inventory
+      for offset in [0, 7, 14, 20, 21] {
+        let page = try database.documents(page: (updatedFirst, 7, offset))
+        XCTAssertEqual(page.map(\.id), expected.dropFirst(offset).prefix(7).map(\.id))
+      }
+    }
+  }
+
   func testImportBatchAtomicallyAssignsCapturedTextAndFoldersAndCanClearFolders() throws {
     let root = try makeRoot()
     defer { try? FileManager.default.removeItem(at: root) }

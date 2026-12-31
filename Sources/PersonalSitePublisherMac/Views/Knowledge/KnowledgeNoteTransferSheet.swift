@@ -10,10 +10,21 @@ struct KnowledgeNoteTransferSheet: View {
   @State private var errorMessage: String?
   @State private var resultMessage: String?
   @State private var isSnapshotBackupPresented = false
-  @AppStorage("knowledgeNoteICloudSyncEnabled") private var iCloudSyncEnabled = false
-  @AppStorage("knowledgeNoteICloudAutoBackupEnabled") private var automaticICloudBackupEnabled =
-    false
-  @AppStorage("knowledgeNoteICloudSnapshotLastError") private var automaticSnapshotError = ""
+  @AppStorage private var iCloudSyncEnabled: Bool
+  @AppStorage private var automaticICloudBackupEnabled: Bool
+  @AppStorage private var automaticSnapshotError: String
+
+  init(knowledge: KnowledgeStore, selectedDocumentIDs: Set<UUID>) {
+    self.knowledge = knowledge
+    self.selectedDocumentIDs = selectedDocumentIDs
+    let preferences = knowledge.notePreferences
+    _iCloudSyncEnabled = AppStorage(
+      wrappedValue: false, preferences.key("knowledgeNoteICloudSyncEnabled"))
+    _automaticICloudBackupEnabled = AppStorage(
+      wrappedValue: false, preferences.key("knowledgeNoteICloudAutoBackupEnabled"))
+    _automaticSnapshotError = AppStorage(
+      wrappedValue: "", preferences.key("knowledgeNoteICloudSnapshotLastError"))
+  }
 
   private var selectedNoteIDs: Set<UUID> {
     let noteIDs = Set(knowledge.documents.filter { $0.kind == .note }.map(\.id))
@@ -99,9 +110,14 @@ struct KnowledgeNoteTransferSheet: View {
       VStack(alignment: .leading, spacing: 10) {
         Toggle("同步笔记与附件到 iCloud", isOn: $iCloudSyncEnabled)
           .accessibilityIdentifier("knowledge-note-cloud-sync")
-        Text("在各设备上登录同一 iCloud 账号，并开启笔记同步。")
+        Text("同步仅对当前工作区开启。同一 iCloud 账号下启用同步的工作区和设备会共享笔记与附件。")
           .font(.workbenchMetadata)
           .foregroundStyle(.workbenchSecondary)
+        if knowledge.notePreferences.needsCloudPreferenceReview {
+          Text("旧版的 iCloud 开关不会自动沿用。请分别确认当前工作区的同步与自动快照设置。")
+            .font(.workbenchMetadata)
+            .foregroundStyle(.workbenchSecondary)
+        }
         Text(syncStatusDescription)
           .font(.workbenchMetadata)
           .foregroundStyle(syncStatusIsFailure ? WorkbenchTheme.risk : WorkbenchTheme.secondaryText)

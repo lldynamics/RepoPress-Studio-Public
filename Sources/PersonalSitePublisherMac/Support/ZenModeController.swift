@@ -173,3 +173,16 @@ final class ZenModeController: ObservableObject {
   }
 
 }
+
+extension View {
+  func zenModeKeyboardNavigation(_ controller: ZenModeController) -> some View {
+    onKeyPress(
+      keys: [.tab, .leftArrow, .rightArrow, .upArrow, .downArrow], phases: [.down, .repeat]
+    ) { _ in
+      controller.beginKeyboardNavigation()
+      return .ignored
+    }
+    .onExitCommand { controller.endKeyboardNavigation() }
+    .onDisappear { controller.endKeyboardNavigation() }
+  }
+}

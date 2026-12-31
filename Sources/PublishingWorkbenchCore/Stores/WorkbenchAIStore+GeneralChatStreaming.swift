@@ -1,4 +1,5 @@
 import Foundation
+import PublishingAICore
 
 extension WorkbenchAIStore {
   func updateGeneralConversationMessages(
@@ -37,6 +38,7 @@ extension WorkbenchAIStore {
     let config = attempt.providerConfig
     let connectionID = attempt.connectionProfileID
     let assistant = authorizedChatAssistant(
+      historyAccess: attempt.historyAccess,
       operationID: operationID, config: config, connectionID: connectionID,
       knowledgeBindings: attempt.knowledgeAuthorizationBindings,
       knowledgePolicy: attempt.knowledgePolicy, apiKey: apiKey
@@ -65,6 +67,7 @@ extension WorkbenchAIStore {
     let providerConfig = attempt.providerConfig
     let connectionID = attempt.connectionProfileID
     let assistant = authorizedChatAssistant(
+      historyAccess: attempt.historyAccess,
       operationID: operationID,
       config: providerConfig,
       connectionID: connectionID,
@@ -85,22 +88,33 @@ extension WorkbenchAIStore {
     )
     try checkAIChatOperation(operationID)
     var assistantMessage = replyStream.initialMessage
+    let liveReply = beginStreamingReply(
+      operationID: operationID, conversationID: conversationID, message: assistantMessage
+    )
+    defer { finishStreamingReply(liveReply) }
     if retry == nil {
       updateGeneralConversationMessages(conversationID) { $0.append(assistantMessage) }
     }
-    let clock = ContinuousClock()
-    var pendingContent = ""
-    var pendingTokenUsage: AIChatTokenUsage?
-    // Keep the old reply visible until the retry has its first stream update.
-    var nextPublishAt =
-      retry == nil ? clock.now.advanced(by: aiChatStreamPublishInterval) : clock.now
+    // A retry keeps its previous reply until the first update arrives.
+    var buffer = ChatStreamBuffer(interval: aiChatStreamPublishInterval, immediate: retry != nil)
 
     func publishStreamMessage(streaming: Bool) {
       if let retry {
-        generalChatRetryPreview = AIGeneralChatRetryPreview(
-          operationID: operationID, attempt: retry, message: assistantMessage
-        )
+        // Reveal the replacement once. Subsequent chunks belong to this
+        // bubble alone and never enter the saved transcript before commit.
+        liveReply.update(assistantMessage)
+        if streamingReply === liveReply, generalChatRetryPreview?.operationID != operationID {
+          generalChatRetryPreview = AIGeneralChatRetryPreview(attempt: retry, reply: liveReply)
+        }
         return
+      }
+      if streaming {
+        liveReply.update(assistantMessage)
+        if workspace.replaceStreamingTail(
+          assistantMessage, conversationID: conversationID, scope: .general
+        ) {
+          return
+        }
       }
       updateGeneralConversationMessages(conversationID, streaming: streaming) { messages in
         if let index = messages.firstIndex(where: { $0.id == assistantMessage.id }) {
@@ -117,36 +131,20 @@ extension WorkbenchAIStore {
     }
 
     func flushPendingStreamUpdate(force: Bool = false) {
-      guard !pendingContent.isEmpty || pendingTokenUsage != nil else { return }
-      guard force || clock.now >= nextPublishAt else { return }
-      assistantMessage.content += pendingContent
-      pendingContent = ""
-      if let tokenUsage = pendingTokenUsage {
-        assistantMessage.tokenUsage = tokenUsage
-        pendingTokenUsage = nil
-      }
+      guard buffer.flush(into: &assistantMessage, force: force) else { return }
       publishStreamMessage(streaming: true)
-      nextPublishAt = clock.now.advanced(by: aiChatStreamPublishInterval)
+      buffer.didPublish()
     }
 
     do {
       for try await update in replyStream.updates {
         try checkAIChatOperation(operationID)
-        pendingContent += update.contentDelta
-        if let tokenUsage = update.tokenUsage { pendingTokenUsage = tokenUsage }
-        if update.isTruncated { assistantMessage.isTruncated = true }
+        buffer.append(update, to: &assistantMessage)
         flushPendingStreamUpdate(force: update.isFinished)
       }
       try checkAIChatOperation(operationID)
       flushPendingStreamUpdate(force: true)
-      let finalContent = assistantMessage.content.trimmedForPublishing
-      guard !finalContent.isEmpty else {
-        throw assistantMessage.isTruncated
-          ? AIChatCompletionClientError.outputLimitReachedBeforeContent
-          : AIChatCompletionClientError.emptyContent
-      }
-      assistantMessage.content = finalContent
-      assistantMessage.allowsDraftAppend = !assistantMessage.isTruncated
+      try ChatStreamBuffer.finish(&assistantMessage)
       assistantMessage = assistantMessage.blockingTruncatedApplications
       if retry == nil { publishStreamMessage(streaming: false) }
       return assistantMessage
@@ -174,5 +172,49 @@ extension WorkbenchAIStore {
       discardStreamMessage()
       throw error
     }
+  }
+}
+
+/// Buffer content and the most recent usage together. Each caller owns the
+/// publication target, authorization checks and handling of partial replies.
+struct ChatStreamBuffer {
+  private let interval: Duration
+  private var nextPublishAt: ContinuousClock.Instant
+  private var content = ""
+  private var usage: AIChatTokenUsage?
+
+  init(interval: Duration, immediate: Bool = false) {
+    self.interval = interval
+    nextPublishAt = .now.advanced(by: immediate ? .zero : interval)
+  }
+
+  mutating func append(_ update: AIChatStreamUpdate, to message: inout AIPublishingChatMessage) {
+    content += update.contentDelta
+    if let tokenUsage = update.tokenUsage { usage = tokenUsage }
+    if update.isTruncated { message.isTruncated = true }
+  }
+
+  mutating func flush(into message: inout AIPublishingChatMessage, force: Bool) -> Bool {
+    guard !content.isEmpty || usage != nil, force || .now >= nextPublishAt else { return false }
+    message.content += content
+    if let usage { message.tokenUsage = usage }
+    content = ""
+    usage = nil
+    return true
+  }
+
+  mutating func didPublish() {
+    nextPublishAt = .now.advanced(by: interval)
+  }
+
+  static func finish(_ message: inout AIPublishingChatMessage) throws {
+    let text = message.content.trimmedForPublishing
+    guard !text.isEmpty else {
+      throw message.isTruncated
+        ? AIChatCompletionClientError.outputLimitReachedBeforeContent
+        : AIChatCompletionClientError.emptyContent
+    }
+    message.content = text
+    message.allowsDraftAppend = !message.isTruncated
   }
 }

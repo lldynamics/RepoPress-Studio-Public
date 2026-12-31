@@ -180,9 +180,17 @@ struct RSSExternalSyncSettingsSection: View {
     }
   }
 
-  private func persistConfiguration() {
-    configuration.save(defaults: defaults)
-    refreshTokenStatus()
+  @discardableResult
+  private func persistConfiguration() -> Bool {
+    do {
+      try configuration.save(defaults: defaults)
+      refreshTokenStatus()
+      return true
+    } catch {
+      statusMessage = error.localizedDescription
+      statusIsError = true
+      return false
+    }
   }
 
   private func refreshTokenStatus() {
@@ -242,7 +250,7 @@ struct RSSExternalSyncSettingsSection: View {
 
   private func syncNow() {
     guard !isSyncing else { return }
-    persistConfiguration()
+    guard persistConfiguration() else { return }
     let activeConfig = configuration
     let inline = tokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
     isSyncing = true

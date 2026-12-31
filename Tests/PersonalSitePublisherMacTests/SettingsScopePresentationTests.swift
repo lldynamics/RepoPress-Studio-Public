@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import LocalAuthentication
 import PublishingAICore
+import PublishingBackupCore
 import PublishingCoreSupport
 import PublishingDomainContracts
 import PublishingKnowledgeCore
@@ -1086,6 +1087,31 @@ private actor SettingsMockAITransport: AIChatStreamingTransport {
 
 @MainActor
 final class StorageManagementRefreshTests: XCTestCase {
+  func testVerifyBackupChecksPayloadWithoutArmingRestore() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let target = root.appendingPathComponent("untouched")
+    let package = root.appendingPathComponent("synthetic.psworkspacebackup")
+    let profile = SiteProfile.defaultProfile
+    let snapshot = WorkbenchSnapshot(
+      profiles: [profile], activeProfileID: profile.id, drafts: [], releaseRecords: [])
+    _ = try WorkspaceBackupService().createBackup(
+      at: package, snapshot: snapshot, knowledgeRootURL: root,
+      applicationVersion: WorkbenchLaunchCoordinator.currentApplicationVersion,
+      selectedCategories: [.workbench])
+    let message = try await StorageManagementView.verifyBackup(package, target: target)
+    XCTAssertTrue(message.contains(package.lastPathComponent))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+    try Data("corrupt".utf8).write(
+      to: package.appendingPathComponent(WorkspaceBackupService.workbenchRelativePath))
+    do {
+      _ = try await StorageManagementView.verifyBackup(package, target: target)
+      XCTFail("Corrupt payload must fail verification")
+    } catch {
+      XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+    }
+  }
+
   func testReturningToBackupSettingsRefreshesUploadStatus() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let backup = root.appendingPathComponent("backup.psworkspacebackup")
@@ -1095,8 +1121,9 @@ final class StorageManagementRefreshTests: XCTestCase {
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
     let settings = WorkspaceBackupScheduleSettings(lastBackupPath: backup.path)
-    defaults.set(try JSONEncoder().encode(settings), forKey: WorkspaceBackupScheduler.settingsKey)
     let store = SharedInboxIsolationTests.makeStore(at: root)
+    defaults.set(
+      try JSONEncoder().encode(settings), forKey: WorkspaceBackupScheduler.settingsKey(for: store))
     let scheduler = WorkspaceBackupScheduler(
       store: store, defaults: defaults,
       defaultDestinationFolderURL: root.appendingPathComponent("inventory"))
@@ -1112,6 +1139,7 @@ final class StorageManagementRefreshTests: XCTestCase {
         store: store, coordinator: coordinator,
         backupScheduler: scheduler, scope: .backupAndRestore))
     defer { ui.tearDown() }
+    try await ui.wait { ui.element(identifier: "workspace-backup-verify") != nil }
     try await ui.wait { scheduler.cloudUploadStatus == .waitingForUpload }
     observed = .uploadConfirmed
     NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
@@ -1128,7 +1156,7 @@ extension SettingsInteractiveCoverageTests {
     let suite = "SyntheticRSSSettings." + UUID().uuidString
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
-    RSSExternalSyncConfiguration(isEnabled: true, serverURLString: "invalid").save(
+    try RSSExternalSyncConfiguration(isEnabled: true, serverURLString: "invalid").save(
       defaults: defaults)
     let reader = RSSReaderStore(
       fileURL: root.appendingPathComponent("rss.sqlite"), userDefaults: defaults)

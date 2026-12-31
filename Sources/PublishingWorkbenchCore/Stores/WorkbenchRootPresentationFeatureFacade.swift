@@ -9,18 +9,17 @@ import Foundation
 @MainActor
 public final class WorkbenchRootPresentationFeatureFacade: ObservableObject {
   private unowned let store: WorkbenchStore
-  private var cancellables = Set<AnyCancellable>()
-  private var isChangeNotificationScheduled = false
+  private lazy var changes = WorkbenchPresentationChanges(objectWillChange)
   private var didPrepareInitialWindowPresentation = false
 
   init(store: WorkbenchStore) {
     self.store = store
-    observe(store.publishingStore.$selectedDraftID)
-    observe(store.publishingStore.$selectedSection)
-    observe(store.publishingStore.$isInspectorPresented)
-    observe(store.persistenceStore.$recoveryMessage)
-    observe(store.persistenceStore.$isRecoveryWriteProtected)
-    observe(store.aiWorkspaceStore.publisher(for: \.isAIPublishingAssistantPresented))
+    changes.observe(store.publishingStore.$selectedDraftID)
+    changes.observe(store.publishingStore.$selectedSection)
+    changes.observe(store.publishingStore.$isInspectorPresented)
+    changes.observe(store.persistenceStore.$recoveryMessage)
+    changes.observe(store.persistenceStore.$isRecoveryWriteProtected)
+    changes.observe(store.aiWorkspaceStore.publisher(for: \.isAIPublishingAssistantPresented))
   }
 
   public var selectedDraftID: UUID? { store.selectedDraftID }
@@ -43,30 +42,36 @@ public final class WorkbenchRootPresentationFeatureFacade: ObservableObject {
     hideAssistant()
     store.setInspectorPresented(true)
   }
+}
 
-  private func observe<P: Publisher>(_ publisher: P)
-  where P.Failure == Never, P.Output: Equatable {
-    publisher
-      .removeDuplicates()
-      .dropFirst()
-      .sink { [weak self] _ in self?.scheduleChangeNotification() }
-      .store(in: &cancellables)
+/// Publish committed values once per run-loop turn. Layout updates must
+/// also run during tracking. Menu changes wait for the normal mode.
+@MainActor
+final class WorkbenchPresentationChanges {
+  private let publisher: ObservableObjectPublisher
+  private let modes: [RunLoop.Mode]
+  private var subscriptions = Set<AnyCancellable>()
+  private var scheduled = false
+
+  init(_ publisher: ObservableObjectPublisher, menu: Bool = false) {
+    self.publisher = publisher
+    modes = menu ? [.default] : [.default, RunLoop.Mode("NSEventTrackingRunLoopMode")]
   }
 
-  private func scheduleChangeNotification() {
-    guard !isChangeNotificationScheduled else { return }
-    isChangeNotificationScheduled = true
+  func observe<P: Publisher>(_ source: P) where P.Failure == Never, P.Output: Equatable {
+    source.removeDuplicates().dropFirst()
+      .sink { [weak self] _ in self?.schedule() }
+      .store(in: &subscriptions)
+  }
 
-    // Source @Published values emit from willSet. Publish after they commit,
-    // including while AppKit is tracking a resize or accessibility event.
-    RunLoop.main.perform(inModes: [
-      .default,
-      RunLoop.Mode("NSEventTrackingRunLoopMode"),
-    ]) { [weak self] in
+  private func schedule() {
+    guard !scheduled else { return }
+    scheduled = true
+    RunLoop.main.perform(inModes: modes) { [weak self] in
       MainActor.assumeIsolated {
         guard let self else { return }
-        self.isChangeNotificationScheduled = false
-        self.objectWillChange.send()
+        self.scheduled = false
+        self.publisher.send()
       }
     }
   }

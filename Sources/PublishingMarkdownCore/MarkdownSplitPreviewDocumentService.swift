@@ -104,110 +104,10 @@ public enum MarkdownSplitPreviewDocumentService {
     copyCodeLabel: String,
     copiedCodeLabel: String
   ) -> MarkdownSplitPreviewDocument {
-    let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-    let titleHTML =
-      trimmedTitle.isEmpty
-      ? ""
-      : "<h1 class=\"preview-article-title\" data-source-line=\"1\">\(MarkupEscaping.html(trimmedTitle))</h1>\n"
-
-    guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-      let emptyHint = MarkupEscaping.html(CoreL10n.text("开始输入正文后，右侧会实时渲染排版预览。"))
-      return MarkdownSplitPreviewDocument(
-        titleHTML: titleHTML,
-        bodyHTML: "<p class=\"preview-empty-hint\" data-source-line=\"1\">\(emptyHint)</p>",
-        mermaidItems: [],
-        mathItems: [],
-        anchorLines: trimmedTitle.isEmpty ? [] : [1]
-      )
-    }
-
-    var state = RenderState(resolveAttachmentDataURL: resolveAttachmentDataURL)
-    let lines = splitLines(markdown)
-    let shortcodeMap = wholeLineShortcodesByStartLine(in: markdown, lines: lines)
-    var bodyHTML = ""
-    var index = 0
-
-    while index < lines.count {
-      let line = lines[index]
-      let trimmed = line.text.trimmingCharacters(in: .whitespaces)
-      if trimmed.isEmpty {
-        index += 1
-        continue
-      }
-
-      if let shortcode = shortcodeMap[line.number], shortcode.endIndex < lines.count {
-        bodyHTML += renderShortcode(shortcode.occurrence, sourceLine: line.number)
-        state.anchorLines.append(line.number)
-        index = shortcode.endIndex + 1
-        continue
-      }
-
-      if let fence = parseFenceOpening(line.text) {
-        let startLine = line.number
-        var cursor = index + 1
-        var innerLines: [String] = []
-        while cursor < lines.count {
-          if isClosingFence(lines[cursor].text, opening: fence) {
-            break
-          }
-          innerLines.append(lines[cursor].text)
-          cursor += 1
-        }
-        let innerSource = innerLines.joined(separator: "\n")
-        if fence.info.lowercased() == "mermaid" {
-          bodyHTML += state.renderMermaid(source: innerSource, sourceLine: startLine)
-        } else {
-          bodyHTML += renderCodeFence(
-            source: innerSource,
-            language: fence.info,
-            sourceLine: startLine,
-            copyLabel: copyCodeLabel,
-            copiedLabel: copiedCodeLabel
-          )
-        }
-        state.anchorLines.append(startLine)
-        index = min(cursor + 1, lines.count)
-        continue
-      }
-
-      if let mathBlock = parseDisplayMathBlock(lines: lines, startIndex: index) {
-        bodyHTML += state.renderDisplayMath(source: mathBlock.formula, sourceLine: line.number)
-        state.anchorLines.append(line.number)
-        index = mathBlock.nextIndex
-        continue
-      }
-
-      if let tableBlock = parseTableBlock(lines: lines, startIndex: index) {
-        bodyHTML += state.renderTable(tableBlock, sourceLine: line.number)
-        state.anchorLines.append(line.number)
-        index = tableBlock.nextIndex
-        continue
-      }
-
-      if let calloutBlock = parseCalloutBlock(lines: lines, startIndex: index) {
-        bodyHTML += state.renderCallout(calloutBlock, sourceLine: line.number)
-        state.anchorLines.append(line.number)
-        index = calloutBlock.nextIndex
-        continue
-      }
-
-      let chunk = consumeStandardMarkdownChunk(
-        lines: lines,
-        startIndex: index,
-        shortcodeStartLines: Set(shortcodeMap.keys)
-      )
-      bodyHTML += state.renderStandardMarkdown(chunk.markdown, sourceLine: line.number)
-      state.anchorLines.append(line.number)
-      index = chunk.nextIndex
-    }
-
-    return MarkdownSplitPreviewDocument(
-      titleHTML: titleHTML,
-      bodyHTML: bodyHTML,
-      mermaidItems: state.mermaidItems,
-      mathItems: state.mathItems,
-      anchorLines: state.anchorLines
-    )
+    renderSnapshot(
+      title: title, markdown: markdown, resolveAttachmentDataURL: resolveAttachmentDataURL,
+      copyCodeLabel: copyCodeLabel, copiedCodeLabel: copiedCodeLabel
+    ).document
   }
 
   public static func shellHTML(theme: MarkdownSplitPreviewTheme = .init()) -> String {
@@ -327,18 +227,18 @@ public enum MarkdownSplitPreviewDocumentService {
         background: var(--surface);
         border: 1px solid var(--border);
         border-radius: 8px;
-        padding: 12px 14px;
+        padding: 15px 18px; line-height: 1.65;
         overflow-x: auto;
       }
       pre code { background: transparent; padding: 0; font-size: 0.86em; }
       blockquote {
         border-left: 3px solid var(--accent);
-        padding: 2px 0 2px 14px;
+        padding: 4px 0 4px 16px;
         color: var(--muted);
       }
       hr { border: 0; border-top: 1px solid var(--border); margin: 1.4em 0; }
       a { color: var(--accent); text-decoration: underline; }
-      img { max-width: 100%; height: auto; border-radius: 6px; display: block; margin: 8px 0; }
+      img { max-width: 100%; height: auto; border-radius: 8px; display: block; margin: 14px auto; }
       .preview-table-wrap { overflow-x: auto; }
       table {
         width: 100%;
@@ -363,7 +263,7 @@ public enum MarkdownSplitPreviewDocumentService {
         background: var(--surface);
         border: 1px solid var(--border);
         border-radius: 8px;
-        padding: 12px 14px;
+        padding: 15px 18px; line-height: 1.65;
       }
       .preview-mermaid-canvas svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
       .preview-badge-row {
@@ -390,7 +290,7 @@ public enum MarkdownSplitPreviewDocumentService {
       .preview-callout-note, .preview-callout-important { border-left: 4px solid var(--accent); }
       .preview-code-card { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--surface); }
       .preview-code-card pre { margin: 0; border: 0; border-radius: 0; }
-      .preview-code-header { display: flex; align-items: center; justify-content: space-between; padding: 5px 12px; border-bottom: 1px solid var(--border); font-size: 0.78em; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .preview-code-header { display: flex; align-items: center; justify-content: space-between; padding: 8px 14px; border-bottom: 1px solid var(--border); font-size: 0.78em; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
       .preview-code-copy { appearance: none; border: 1px solid var(--border); background: var(--bg); color: var(--muted); border-radius: 5px; padding: 2px 8px; font-size: 0.95em; cursor: pointer; }
       .preview-code-copy:hover { color: var(--fg); border-color: var(--accent); }
       .tok-kw { color: \(theme.isDark ? "#f083cc" : "#a6178f"); font-weight: 500; }
@@ -454,13 +354,13 @@ extension MarkdownSplitPreviewDocumentService {
   }
 
   struct RenderState {
-    let resolveAttachmentDataURL: ((String) -> String?)?
+    let mermaidOffset: Int
+    let mathOffset: Int
     var mermaidItems: [MarkdownSplitPreviewMermaidItem] = []
     var mathItems: [MarkdownSplitPreviewMathItem] = []
-    var anchorLines: [Int] = []
 
     mutating func renderMermaid(source: String, sourceLine: Int) -> String {
-      let id = "repopress-mermaid-\(mermaidItems.count)"
+      let id = "repopress-mermaid-\(mermaidOffset + mermaidItems.count)"
       mermaidItems.append(
         MarkdownSplitPreviewMermaidItem(id: id, source: source, sourceLine: sourceLine)
       )
@@ -475,7 +375,7 @@ extension MarkdownSplitPreviewDocumentService {
     }
 
     mutating func renderDisplayMath(source: String, sourceLine: Int) -> String {
-      let id = "repopress-math-\(mathItems.count)"
+      let id = "repopress-math-\(mathOffset + mathItems.count)"
       mathItems.append(
         MarkdownSplitPreviewMathItem(id: id, source: source, displayMode: true)
       )
@@ -555,9 +455,7 @@ extension MarkdownSplitPreviewDocumentService {
       rendered = LocalKaTeXPreviewService.restoreInlineTokens(
         in: rendered, replacements: mathPrepared.replacements
       )
-      rendered = restoreTaskListMarkers(in: rendered)
-      guard let resolveAttachmentDataURL else { return rendered }
-      return rewriteLocalAttachmentSources(in: rendered, resolve: resolveAttachmentDataURL)
+      return restoreTaskListMarkers(in: rendered)
     }
 
     private mutating func prepareInlineAndBlockMath(
@@ -567,7 +465,7 @@ extension MarkdownSplitPreviewDocumentService {
       guard !prep.replacements.isEmpty else { return (markdown, []) }
       var result: [(token: String, html: String, source: String)] = []
       for replacement in prep.replacements {
-        let id = "repopress-math-\(mathItems.count)"
+        let id = "repopress-math-\(mathOffset + mathItems.count)"
         mathItems.append(
           MarkdownSplitPreviewMathItem(
             id: id, source: replacement.source, displayMode: replacement.isBlock))

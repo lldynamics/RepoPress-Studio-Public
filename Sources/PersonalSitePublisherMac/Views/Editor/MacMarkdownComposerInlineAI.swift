@@ -1,5 +1,5 @@
 import Foundation
-import PublishingMarkdownCore
+import PublishingCoreSupport
 
 extension MacMarkdownComposerView {
   func requestInlineGhostText() {
@@ -15,6 +15,7 @@ extension MacMarkdownComposerView {
     let requestedBody = editorBody
     let requestedRevision = editorBodyRevision
     let cursor = selectedRange.location
+    guard (0...requestedBody.utf16.count).contains(cursor) else { return }
     let requestedDraftID = draft.id
     let requestID = UUID()
     inlineGhostRequestID = requestID
@@ -71,7 +72,12 @@ extension MacMarkdownComposerView {
         }
         return
       }
-      inlineGhostText = normalized
+      guard MarkdownSourceEquality.matches(editorSessionState.liveBodyMarkdown, requestedBody),
+        editorSessionState.liveBodyRevision == requestedRevision
+      else { return }
+      selectionActionState.inlineGhostSuggestion = MarkdownGhostSuggestion(
+        draftID: requestedDraftID, body: requestedBody, cursor: cursor, text: normalized
+      )
     }
   }
 
@@ -82,22 +88,36 @@ extension MacMarkdownComposerView {
     inlineGhostTask?.cancel()
     inlineGhostTask = nil
     inlineGhostRequestID = nil
-    inlineGhostText = ""
+    selectionActionState.inlineGhostSuggestion = nil
   }
 
-  func acceptInlineGhostText() {
-    let textToInsert = inlineGhostText
-    cancelInlineGhostText()
-    guard !textToInsert.isEmpty else { return }
-    let edit = MarkdownSmartEdit(
-      replacedRange: selectedRange,
-      replacement: textToInsert,
-      selectedRange: NSRange(
-        location: selectedRange.location + (textToInsert as NSString).length,
-        length: 0
-      )
-    )
-    editorEditRequest = MarkdownTextEditRequest(expectedText: editorBody, edit: edit)
+  // AppKit can publish selection before the document binding. Compare the
+  // live body until the committed body arrives, so only our own edit survives.
+  func reconcileInlineGhostText(with body: String? = nil) {
+    guard let suggestion = selectionActionState.inlineGhostSuggestion,
+      suggestion.draftID == draft.id, !isFrontMatterSelection, suggestion.matches(selectedRange),
+      MarkdownSourceEquality.matches(suggestion.body, body ?? editorSessionState.liveBodyMarkdown)
+    else {
+      cancelInlineGhostText()
+      return
+    }
+  }
+
+  func acceptInlineGhostText(_ prefix: String) {
+    guard let suggestion = selectionActionState.inlineGhostSuggestion,
+      draft.id == suggestion.draftID, !isFrontMatterSelection, frontMatterIssue == nil,
+      !prefix.isEmpty, suggestion.text.utf8.starts(with: prefix.utf8),
+      MarkdownSourceEquality.matches(suggestion.body, editorSessionState.liveBodyMarkdown),
+      let updated = editorSessionState.commandTarget.insertGhostPrefix(prefix, of: suggestion),
+      MarkdownSourceEquality.matches(updated.body, editorSessionState.liveBodyMarkdown)
+    else {
+      cancelInlineGhostText()
+      return
+    }
+    // The native edit already staged this body and flushed its document and
+    // selection. Keep the next SwiftUI update on the same revision.
+    if !MarkdownSourceEquality.matches(editorBody, updated.body) { editorBody = updated.body }
+    selectionActionState.inlineGhostSuggestion = updated.text.isEmpty ? nil : updated
     EditorAccessibilityAnnouncementCenter.announce("已采纳 AI 续写。")
   }
 

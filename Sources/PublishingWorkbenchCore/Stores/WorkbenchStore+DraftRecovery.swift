@@ -16,7 +16,7 @@ extension WorkbenchStore {
     if let existing = draftRecoveryRecords[draft.id],
       pendingDraftRecoveries.contains(where: { $0.draftID == draft.id })
     {
-      if existing.recoveredBodyMarkdown == bodyMarkdown {
+      if existing.matchesRecoveredBody(bodyMarkdown) {
         // The editor has adopted the pending text. Retire the old panel row
         // without treating the next keystroke as a second recovery conflict.
         pendingDraftRecoveries.removeAll { $0.draftID == draft.id }
@@ -27,7 +27,10 @@ extension WorkbenchStore {
 
     // An undo may return to an in-memory body that is still waiting for its
     // primary save. Keep that body recoverable until a durable checkpoint.
-    guard bodyMarkdown != draft.bodyMarkdown || persistenceStore.hasUnsavedChanges else {
+    guard
+      !DraftMarkdownSnapshot.sameSource(bodyMarkdown, draft.bodyMarkdown)
+        || persistenceStore.hasUnsavedChanges
+    else {
       removeDraftRecovery(draftID: draft.id, persistImmediately: false)
       return
     }
@@ -46,24 +49,26 @@ extension WorkbenchStore {
       return false
     }
 
-    if let currentIndex = drafts.firstIndex(where: { $0.id == currentRecord.draftID }) {
+    if let currentIndex = publishingStore.documents.draftIndex(for: currentRecord.draftID) {
       let currentDraft = drafts[currentIndex]
       let buffer = draftBodyEditorBuffer(for: currentRecord.draftID)
-      if buffer.isDirty, buffer.bodyMarkdown != currentRecord.recoveredBodyMarkdown {
+      if buffer.isDirty, !currentRecord.matchesRecoveredBody(buffer.bodyMarkdown) {
         // A previous attempt to save the deferred copy may have failed.
         // Preserve both versions without replacing or committing the live buffer.
         guard materializePendingRecoveryBeforeEditing(currentRecord) else { return false }
         recordDraftRecovery(for: currentDraft, bodyMarkdown: buffer.bodyMarkdown)
         return flushDraftRecoveryJournal(pruningResolvedRecords: false)
       }
-      if currentDraft.bodyMarkdown == currentRecord.recoveredBodyMarkdown {
+      if currentRecord.matchesRecoveredBody(currentDraft.bodyMarkdown) {
         synchronizeRecoveredDraftBodyEditorBuffer(with: currentDraft)
         guard persistRestoredDraftBeforeRemovingRecovery() else { return false }
         removeDraftRecovery(draftID: currentRecord.draftID, persistImmediately: true)
         return true
       }
 
-      if currentDraft.bodyMarkdown == currentRecord.baselineBodyMarkdown {
+      if DraftMarkdownSnapshot.sameSource(
+        currentDraft.bodyMarkdown, currentRecord.baselineBodyMarkdown)
+      {
         var restored = currentDraft
         restored.bodyMarkdown = currentRecord.recoveredBodyMarkdown
         publishingStore.updateDraft(restored, store: self)
@@ -183,12 +188,11 @@ extension WorkbenchStore {
     let next = draftRecoveryRecords.values
       .filter { record in
         if let buffer = publishingStore.draftBodyEditorBuffers[record.draftID],
-          buffer.isDirty, buffer.bodyMarkdown == record.recoveredBodyMarkdown
+          buffer.isDirty, record.matchesRecoveredBody(buffer.bodyMarkdown)
         {
           return false
         }
-        return drafts.first(where: { $0.id == record.draftID })?.bodyMarkdown
-          != record.recoveredBodyMarkdown
+        return !record.matchesRecoveredBody(draft(for: record.draftID)?.bodyMarkdown)
       }
       .sorted { $0.capturedAt > $1.capturedAt }
     guard next != pendingDraftRecoveries else { return }

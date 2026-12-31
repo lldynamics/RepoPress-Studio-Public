@@ -6,6 +6,51 @@ import XCTest
 
 @MainActor
 final class StoreHotPathPerformanceTests: XCTestCase {
+  func testFolderBatchPublishesOnceAndKeepsFirstDuplicateIDThroughReordering() throws {
+    let store = makeStore()
+    let drafts = (0..<80).map { index in
+      var draft = ArticleDraft.emptyGeneralDraft(editingProfile: store.activeProfile)
+      draft.title = "Draft \(index)"
+      return draft
+    }
+    store.setDrafts(drafts)
+    var changes = 0
+    let observation = store.publishingStore.documents.$drafts.dropFirst().sink { _ in changes += 1 }
+    defer { observation.cancel() }
+    let ids = drafts.map(\.id)
+    XCTAssertEqual(store.moveGeneralDrafts(ids + ids, toFolder: "Review"), drafts.count)
+    XCTAssertEqual(changes, 1)
+    XCTAssertTrue(ids.allSatisfy { store.draft(for: $0)?.generalDraftFolderName == "Review" })
+    XCTAssertEqual(store.moveGeneralDrafts(ids, toFolder: "Review"), 0)
+    XCTAssertEqual(changes, 1)
+
+    let documents = DocumentStore(
+      drafts: [drafts[0], drafts[1], drafts[0]], customMarkdownSnippets: [],
+      draftVersions: [], recycledDrafts: [], draftRepositoryCleanupRequests: [])
+    documents.drafts[2].title = "Last duplicate"
+    XCTAssertEqual(documents.draft(for: ids[0])?.title, drafts[0].title)
+    documents.drafts.swapAt(0, 1)
+    XCTAssertEqual(documents.draftIndex(for: ids[0]), 1)
+    documents.drafts.remove(at: 1)
+    XCTAssertEqual(documents.draft(for: ids[0])?.title, "Last duplicate")
+  }
+
+  func testLinkKeyIgnoresInventoryOrderButTracksEachOccurrenceOfADuplicate() {
+    let store = makeStore()
+    let profile = store.activeProfile
+    let first = ArticleDraft(siteProfileID: profile.id, title: "A", bodyMarkdown: "é")
+    let second = ArticleDraft(siteProfileID: profile.id, title: "B", bodyMarkdown: "b")
+    var duplicate = first
+    duplicate.bodyMarkdown = "e\u{301}"
+    func key(_ drafts: [ArticleDraft]) -> SiteLinkAuditSnapshotKey {
+      store.siteLinkAuditKey(drafts: drafts, profile: profile)
+    }
+    XCTAssertEqual(key([first, second]), key([second, first]))
+    XCTAssertNotEqual(key([first, second]), key([duplicate, second]))
+    XCTAssertEqual(key([first, second, duplicate]), key([second, first, duplicate]))
+    XCTAssertNotEqual(key([first, second, duplicate]), key([duplicate, second, first]))
+  }
+
   func testTaskQueueAuditCacheMissSchedulesBeforePublishingSnapshot() async throws {
     let store = makeStore()
     let draft = ArticleDraft(
@@ -27,6 +72,19 @@ final class StoreHotPathPerformanceTests: XCTestCase {
 
     XCTAssertGreaterThan(store.siteLinkAuditSnapshotStore.replacementCount, replacementCount)
     XCTAssertGreaterThan(store.draftTaskQueueStateVersion, 0)
+  }
+
+  func testImageBatchDraftTransactionCannotCountADuplicateAsAMissingArticle() {
+    let store = makeStore()
+    let draft = ArticleDraft(siteProfileID: store.activeProfileID, title: "Repeated")
+    store.setDrafts([draft, draft])
+    let history = store.draftVersions.map(\.id)
+    let hadPendingChanges = store.persistenceStore.hasUnsavedChanges
+    let previousError = store.persistenceStore.lastSaveError
+    XCTAssertFalse(store.checkpointBatchRecoveryVersions(for: [draft.id, UUID()]))
+    XCTAssertEqual(store.draftVersions.map(\.id), history)
+    XCTAssertEqual(store.persistenceStore.hasUnsavedChanges, hadPendingChanges)
+    XCTAssertEqual(store.persistenceStore.lastSaveError, previousError)
   }
 
   func testImageBatchDraftTransactionPublishesDraftsOnceAndEmptyInputPublishesNothing() {

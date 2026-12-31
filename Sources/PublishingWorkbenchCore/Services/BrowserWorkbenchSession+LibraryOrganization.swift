@@ -16,19 +16,25 @@ extension BrowserWorkbenchSession {
     let sortMode = payload["sort"] as? String ?? "updatedDesc"
     let folders = try await library.folderInventory()
     let pinnedIDs = try await library.pinnedDocumentInventory()
-    if folderScope != "all", folderScope != "unfiled" {
+    let scope: KnowledgeFolderScope
+    switch folderScope {
+    case "all": scope = .all
+    case "unfiled": scope = .unfiled
+    default:
       if folderScope.hasPrefix("role:") {
-        let rawRole = String(folderScope.dropFirst("role:".count))
-        guard KnowledgeCorpusRole(rawValue: rawRole) != nil else { throw Self.invalid }
-      } else if UUID(uuidString: folderScope) == nil {
-        throw Self.invalid
+        guard let role = KnowledgeCorpusRole(rawValue: String(folderScope.dropFirst("role:".count)))
+        else {
+          throw Self.invalid
+        }
+        scope = .corpusRole(role)
+      } else {
+        guard let id = UUID(uuidString: folderScope) else { throw Self.invalid }
+        scope = .folder(id)
       }
     }
-    func included(_ document: KnowledgeDocument) throws -> Bool {
-      guard
-        try browserMatchesScope(
-          document, scope: folderScope, folders: folders, pinnedIDs: pinnedIDs)
-      else { return false }
+    let matchesScope = scope.matcher(folders: folders, pinnedIDs: pinnedIDs)
+    func included(_ document: KnowledgeDocument) -> Bool {
+      guard matchesScope(document) else { return false }
       if !kindFilter.isEmpty, kindFilter != "all", document.kind.rawValue != kindFilter {
         return false
       }
@@ -36,12 +42,16 @@ extension BrowserWorkbenchSession {
       return KnowledgeSmartCollectionService().matches(
         document, rules: collection.rules, matchMode: collection.matchMode)
     }
+    let isUnfiltered =
+      collection == nil && folderScope == "all"
+      && (kindFilter.isEmpty || kindFilter == "all")
     let results: [KnowledgeDocument]
+    var pageOffset = offset
     var relatedMetaByID: [UUID: (snippet: String, signals: [String])] = [:]
     if payload["mode"] as? String == "related", !query.isEmpty {
       var documentIDs: Set<UUID>?
-      if collection != nil || folderScope != "all" || (!kindFilter.isEmpty && kindFilter != "all") {
-        let filtered = try await library.activeDocumentInventory().filter { try included($0) }
+      if !isUnfiltered {
+        let filtered = try await library.activeDocumentInventory().filter(included)
         documentIDs = Set(filtered.map(\.id))
       }
       if documentIDs?.isEmpty == true {
@@ -67,13 +77,18 @@ extension BrowserWorkbenchSession {
           return hit.document
         }
       }
+    } else if query.isEmpty, isUnfiltered, sortMode != "titleAsc" {
+      // Preserve stable date ties in inventory order. A lookahead row supplies
+      // "more" without decoding the rest of the library or counting it twice.
+      results = try await library.activeDocumentInventory(
+        page: (sortMode != "importedDesc", Self.areaPageSize + 1, offset))
+      pageOffset = 0
     } else {
-      let inventory = try await library.activeDocumentInventory().filter { try included($0) }
-      var matched = inventory.filter { document in
-        query.isEmpty
-          || ([document.title, document.summary] + document.tags).contains {
-            $0.localizedCaseInsensitiveContains(query)
-          }
+      var matched = try await library.activeDocumentInventory().filter { document in
+        guard included(document) else { return false }
+        return query.isEmpty || document.title.localizedCaseInsensitiveContains(query)
+          || document.summary.localizedCaseInsensitiveContains(query)
+          || document.tags.contains { $0.localizedCaseInsensitiveContains(query) }
       }
       switch sortMode {
       case "importedDesc":
@@ -85,14 +100,15 @@ extension BrowserWorkbenchSession {
       }
       results = matched
     }
-    let rows = results.dropFirst(offset).prefix(Self.areaPageSize).map {
+    let byID = Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0) })
+    let rows = results.dropFirst(pageOffset).prefix(Self.areaPageSize).map {
       document -> [String: String] in
       let role = KnowledgeCorpusRole.resolve(
         allowsRemoteAIUse: document.allowsRemoteAIUse,
         isPinned: pinnedIDs.contains(document.id)
       )
       let folderPath =
-        document.folderID.flatMap { KnowledgeFolder.displayPath(for: $0, in: folders) } ?? ""
+        document.folderID.flatMap { KnowledgeFolder.displayPath(for: $0, byID: byID) } ?? ""
       var row: [String: String] = [
         "id": document.id.uuidString,
         "title": document.title,
@@ -112,7 +128,7 @@ extension BrowserWorkbenchSession {
       return row
     }
     return [
-      "items": rows, "pageSize": Self.areaPageSize, "more": results.count > offset + rows.count,
+      "items": rows, "pageSize": Self.areaPageSize, "more": results.count > pageOffset + rows.count,
     ]
   }
 
@@ -295,13 +311,16 @@ extension BrowserWorkbenchSession {
     folders: [KnowledgeFolder],
     documents: [KnowledgeDocument]
   ) -> [[String: Any]] {
-    let directCounts = Dictionary(grouping: documents.compactMap(\.folderID), by: { $0 })
-      .mapValues(\.count)
+    let byID = Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0) })
+    var direct: [UUID: Int] = [:]
+    for document in documents {
+      if let id = document.folderID { direct[id, default: 0] += 1 }
+    }
+    let counts = KnowledgeFolder.recursiveCounts(direct: direct, byID: byID)
     return KnowledgeFolder.flattenedTree(from: folders).map { item in
-      let descendantIDs = KnowledgeFolder.descendantFolderIDs(of: item.folder.id, in: folders)
-      let totalCount = descendantIDs.reduce(0) { $0 + (directCounts[$1] ?? 0) }
+      let totalCount = counts[item.folder.id, default: 0]
       let displayPath =
-        KnowledgeFolder.displayPath(for: item.folder.id, in: folders) ?? item.folder.name
+        KnowledgeFolder.displayPath(for: item.folder.id, byID: byID) ?? item.folder.name
       return [
         "id": item.folder.id.uuidString,
         "name": item.folder.name,
@@ -372,29 +391,6 @@ extension BrowserWorkbenchSession {
       fields["sourceURL"] = url.absoluteString
     }
     return fields
-  }
-
-  func browserMatchesScope(
-    _ document: KnowledgeDocument,
-    scope: String,
-    folders: [KnowledgeFolder],
-    pinnedIDs: Set<UUID>
-  ) throws -> Bool {
-    if scope == "all" { return true }
-    if scope == "unfiled" { return document.folderID == nil }
-    if scope.hasPrefix("role:") {
-      let rawRole = String(scope.dropFirst("role:".count))
-      guard let expected = KnowledgeCorpusRole(rawValue: rawRole) else { throw Self.invalid }
-      let actual = KnowledgeCorpusRole.resolve(
-        allowsRemoteAIUse: document.allowsRemoteAIUse,
-        isPinned: pinnedIDs.contains(document.id)
-      )
-      return actual == expected
-    }
-    guard let folderID = UUID(uuidString: scope) else { throw Self.invalid }
-    guard let docFolderID = document.folderID else { return false }
-    let allowedIDs = KnowledgeFolder.descendantFolderIDs(of: folderID, in: folders)
-    return allowedIDs.contains(docFolderID)
   }
 
   func parseOptionalUUID(_ raw: Any?) throws -> UUID? {

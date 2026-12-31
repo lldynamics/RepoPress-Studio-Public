@@ -10,9 +10,6 @@ window.RepoPressWriting = (() => {
   };
 
   const mathMLNS = 'http://www.w3.org/1998/Math/MathML';
-  const allowedTags = new Set('p div span h1 h2 h3 h4 h5 h6 ul ol li blockquote pre code strong b em i del s hr br table thead tbody tr th td details summary sup sub kbd figure figcaption mark aside section'.split(' '));
-  const ignoredTags = new Set('head title script style iframe object embed svg form link meta base template noscript'.split(' '));
-  const allowedHTMLAttrs = new Set(['class', 'role', 'aria-label', 'aria-hidden']);
   const allowedImageMimes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/svg+xml']);
   const mathSkipTags = new Set(['PRE', 'CODE', 'KBD', 'SAMP', 'MATH', 'SCRIPT', 'STYLE', 'TEXTAREA']);
   const allowedMathTags = new Set('math semantics mrow mi mn mo ms mtext mspace mfrac msqrt mroot mstyle merror mpadded mphantom mfenced menclose msub msup msubsup munder mover munderover mmultiscripts mprescripts none mtable mtr mtd mlabeledtr annotation annotation-xml'.split(' '));
@@ -109,14 +106,38 @@ window.RepoPressWriting = (() => {
     return false;
   }
 
+  let mathLoading;
+  function loadMath() {
+    if (mathLoading) return mathLoading;
+    mathLoading = new Promise(resolve => {
+      const script = document.createElement('script');
+      script.src = '/katex.min.js';
+      script.onload = script.onerror = () => {
+        mathLoading = null;
+        script.remove();
+        resolve(typeof katex !== 'undefined' && typeof katex?.renderToString === 'function');
+      };
+      document.head.append(script);
+    });
+    return mathLoading;
+  }
+
   function renderMathInFragment(root) {
-    if (typeof katex === 'undefined' || !katex || typeof katex.renderToString !== 'function' || !root) {
-      return;
+    const text = root?.textContent;
+    if (!text || text.indexOf('$') === text.lastIndexOf('$')) return;
+    // A fragment is drained on insertion. Capture its actual nodes before
+    // awaiting the local script so a later preview cannot be overwritten.
+    const paragraphs = [...(root.querySelectorAll?.('p') || [])].filter(p => p.textContent.includes('$$'));
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const candidates = [];
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (node.textContent?.includes('$') && !hasMathSkipAncestor(node)) candidates.push(node);
     }
-    // Handle multi-line $$...$$ blocks inside a single <p> separated by <br> before inline text nodes.
-    if (typeof root.querySelectorAll === 'function') {
-      for (const p of [...root.querySelectorAll('p')]) {
-        if (!p.textContent || !p.textContent.includes('$$')) continue;
+    if (!candidates.length) return;
+    function render() {
+      for (const p of paragraphs) {
+        if (!p.parentNode || hasMathSkipAncestor(p)) continue;
         const nodes = [...p.childNodes];
         if (!nodes.every(n => n.nodeType === Node.TEXT_NODE || (n.nodeType === Node.ELEMENT_NODE && n.localName === 'br'))) {
           continue;
@@ -126,77 +147,49 @@ window.RepoPressWriting = (() => {
         const replaced = buildMathReplacementFragment(combined);
         if (replaced) p.replaceChildren(replaced);
       }
+      for (const node of candidates) {
+        if (!node.parentNode) continue;
+        const frag = buildMathReplacementFragment(node.textContent);
+        if (frag) node.parentNode.replaceChild(frag, node);
+      }
     }
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    const candidates = [];
-    while (walker.nextNode()) {
-      const node = walker.currentNode;
-      if (!node.textContent || !node.textContent.includes('$')) continue;
-      if (hasMathSkipAncestor(node)) continue;
-      candidates.push(node);
-    }
-    for (const node of candidates) {
-      if (!node.parentNode) continue;
-      const frag = buildMathReplacementFragment(node.textContent);
-      if (frag) node.parentNode.replaceChild(frag, node);
-    }
+    if (typeof katex !== 'undefined' && typeof katex?.renderToString === 'function') render();
+    else return loadMath().then(loaded => { if (loaded) render(); });
   }
 
   function safePreview(html, image, link, includeSourceLines = false, allowDiagrams = true) {
-    // Parse in a template's inert owner document. Only newly created allowlisted
-    // elements and text cross into the live page; source attributes never do.
-    const inert = document.createElement('template').content.ownerDocument;
-    const range = inert.createRange();
-    range.selectNodeContents(inert.createElement('div'));
-    const parsed = range.createContextualFragment(html || '');
-    const output = document.createDocumentFragment();
-    function copy(node, target, depth, inMath) {
-      if (node.nodeType === Node.TEXT_NODE) { target.append(node.textContent); return; }
-      if (node.nodeType !== Node.ELEMENT_NODE || depth > 120) return;
-      const name = node.localName;
-      if (ignoredTags.has(name)) return;
-      if (allowDiagrams && !inMath && name === 'code' && node.classList.contains('language-mermaid') && node.textContent.length <= 16000) {
-        const frame = document.createElement('iframe');
-        frame.setAttribute('sandbox', 'allow-scripts');
-        frame.title = 'Mermaid';
-        frame.loading = 'lazy';
-        frame.className = 'mermaid-diagram';
-        frame.src = '/diagram.html#' + encodeURIComponent(node.textContent);
-        target.append(frame);
-        return;
-      }
-      if (!inMath && name === 'img' && typeof image === 'function') { target.append(image(node)); return; }
-      if (!inMath && name === 'a' && typeof link === 'function') { target.append(link(node)); return; }
-      let next = target;
-      let childInMath = inMath;
-      if (name === 'math' || (inMath && allowedMathTags.has(name))) {
-        next = document.createElementNS(mathMLNS, name);
-        copySafeAttrs(node, next, allowedMathAttrs);
-        target.append(next);
-        childInMath = true;
-      } else if (!inMath && name === 'input' && node.getAttribute('type') === 'checkbox' &&
-                 node.hasAttribute('disabled') && target.closest?.('li')) {
+    const output = window.RepoPressCore.fallbackSafePreview(html, image, link, {
+      replace(node, target) {
+        if (allowDiagrams && node.localName === 'code' && node.classList.contains('language-mermaid') &&
+            node.textContent.length <= 16000) {
+          const frame = document.createElement('iframe');
+          frame.setAttribute('sandbox', 'allow-scripts');
+          frame.title = 'Mermaid';
+          frame.loading = 'lazy';
+          frame.className = 'mermaid-diagram';
+          frame.src = '/diagram.html#' + encodeURIComponent(node.textContent);
+          target.append(frame);
+          return true;
+        }
+        if (node.localName !== 'input' || node.getAttribute('type') !== 'checkbox' ||
+            !node.hasAttribute('disabled') || !target.closest?.('li')) return false;
         const checkbox = document.createElement('input');
         checkbox.type = 'checkbox';
         checkbox.disabled = true;
         checkbox.checked = node.hasAttribute('checked');
         target.append(checkbox);
-        return;
-      } else if (allowedTags.has(name)) {
-        next = document.createElement(name);
-        copySafeAttrs(node, next, allowedHTMLAttrs);
+        return true;
+      },
+      decorate(node, next) {
+        const name = node.localName;
         if (includeSourceLines && /^[1-9]\d{0,6}$/.test(node.dataset.sourceLine || '')) {
           next.dataset.sourceLine = node.dataset.sourceLine;
         }
         if (name === 'li' && /^fn-[A-Za-z0-9_-]{1,64}$/.test(node.id)) next.id = node.id;
         if (name === 'details') next.open = node.hasAttribute('open');
         if (name === 'ol' && /^\d{1,9}$/.test(node.getAttribute('start'))) next.start = Number(node.getAttribute('start'));
-        target.append(next);
-        childInMath = false;
       }
-      for (const child of node.childNodes) copy(child, next, depth + 1, childInMath);
-    }
-    for (const child of parsed.childNodes) copy(child, output, 0, false);
+    });
     renderMathInFragment(output);
     return output;
   }
@@ -303,9 +296,10 @@ window.RepoPressWriting = (() => {
         end: cursor
       };
     }
-    const slashMatch = beforeCursor.match(/(?:^|\s)(\/([^\s/]*))$/);
+    const slashMatch = beforeCursor.match(/(?:^|[\s>])(\/([^\s/]*))$/);
     if (slashMatch) {
       const triggerOffset = beforeCursor.lastIndexOf(slashMatch[1]);
+      if (window.RepoPressEditor && !window.RepoPressEditor.slashStart(text, lineStart + triggerOffset)) return null;
       return {
         trigger: '/',
         query: slashMatch[2],
@@ -407,7 +401,6 @@ window.RepoPressWriting = (() => {
     let scrollSyncTimer = 0;
 
     // Completion popover state
-    let completionRequest = 0;
     let completionTimer = 0;
     let completionCandidates = [];
     let completionActiveIndex = 0;
@@ -681,26 +674,29 @@ window.RepoPressWriting = (() => {
       if (panelList) panelList.replaceChildren();
     }
 
-    function caretLineTop(at) {
-      const measure = document.createElement('textarea');
-      measure.className = 'outline-measure';
-      measure.tabIndex = -1;
-      measure.setAttribute('aria-hidden', 'true');
+    function measureCaret(at) {
+      // A textarea has no DOM range. Mirror the text up to its caret at the same wrapping width.
+      const mirror = document.createElement('div');
       const style = getComputedStyle(body);
-      for (const key of ['fontFamily', 'fontSize', 'fontStyle', 'fontWeight', 'lineHeight', 'letterSpacing',
-        'tabSize', 'wordSpacing', 'whiteSpace', 'overflowWrap', 'wordBreak',
-        'paddingInlineStart', 'paddingInlineEnd', 'paddingBlockStart', 'paddingBlockEnd']) {
-        measure.style[key] = style[key];
-      }
-      measure.style.boxSizing = 'border-box';
-      measure.style.width = body.clientWidth + 'px';
-      measure.value = body.value.slice(0, at);
-      body.after(measure);
-      const lineHeight = parseFloat(style.lineHeight) || 24;
-      const top = measure.scrollHeight - (parseFloat(style.paddingBlockEnd) || 0) - lineHeight;
-      measure.remove();
-      return top;
+      mirror.className = 'outline-measure';
+      mirror.setAttribute('aria-hidden', 'true');
+      for (const key of ['fontFamily', 'fontSize', 'fontStyle', 'fontWeight', 'lineHeight',
+        'letterSpacing', 'tabSize', 'wordSpacing', 'whiteSpace',
+        'overflowWrap', 'wordBreak', 'padding', 'direction']) mirror.style[key] = style[key];
+      mirror.style.boxSizing = 'border-box';
+      mirror.style.width = body.clientWidth + 'px';
+      mirror.textContent = body.value.slice(0, at);
+      const marker = document.createElement('span');
+      marker.textContent = '\u200b';
+      marker.style.verticalAlign = 'top';
+      mirror.append(marker);
+      body.after(mirror);
+      const x = marker.offsetLeft, y = marker.offsetTop;
+      mirror.remove();
+      return {x, y, line:parseFloat(style.lineHeight) || 24};
     }
+
+    function caretLineTop(at) { return measureCaret(at).y; }
 
     function jumpToHeading(start, length) {
       if (!body) return;
@@ -870,7 +866,6 @@ window.RepoPressWriting = (() => {
     }
 
     function closeCompletionPopover() {
-      completionRequest++;
       clearTimeout(completionTimer);
       completionCandidates = [];
       completionActiveIndex = 0;
@@ -896,41 +891,49 @@ window.RepoPressWriting = (() => {
         btn.classList.toggle('is-active', active);
         btn.setAttribute('aria-selected', String(active));
         if (active) {
-          btn.scrollIntoView({ block: 'nearest' });
+          if (btn.offsetTop < popover.scrollTop) popover.scrollTop = btn.offsetTop;
+          if (btn.offsetTop + btn.offsetHeight > popover.scrollTop + popover.clientHeight)
+            popover.scrollTop = btn.offsetTop + btn.offsetHeight - popover.clientHeight;
           if (body && btn.id) body.setAttribute('aria-activedescendant', btn.id);
         }
       });
     }
 
-    function applyCompletionCandidate(candidate) {
-      if (!body || !candidate) return;
-      const text = body.value;
-      const fallbackStart = completionTriggerState?.start ?? body.selectionStart;
-      const fallbackEnd = completionTriggerState?.end ?? body.selectionStart;
-      const rangeLoc = typeof candidate.range?.location === 'number' ? candidate.range.location : fallbackStart;
-      const rangeLen = typeof candidate.range?.length === 'number' ? candidate.range.length : Math.max(0, fallbackEnd - fallbackStart);
-      if (rangeLoc < 0 || rangeLoc + rangeLen > text.length) {
-        closeCompletionPopover();
-        return;
-      }
-      if (typeof candidate.expectedText === 'string' &&
-          text.slice(rangeLoc, rangeLoc + rangeLen) !== candidate.expectedText) {
-        closeCompletionPopover();
-        return;
-      }
-      const replacement = String(candidate.replacement ?? '');
-      const selLoc = typeof candidate.selection?.location === 'number'
-        ? candidate.selection.location
-        : rangeLoc + replacement.length;
-      const selLen = typeof candidate.selection?.length === 'number' ? candidate.selection.length : 0;
+    function canComplete() {
+      return body && !body.readOnly && !body.disabled && body.selectionStart === body.selectionEnd &&
+        (options.canEdit ? options.canEdit() : hasActiveArticle());
+    }
 
+    function completionIsCurrent(state) {
+      return state && state === completionTriggerState && canComplete() &&
+        body.selectionStart === state.end && body.value === state.text && getDocument()?.id === state.id;
+    }
+
+    function applyCompletionCandidate(candidate) {
+      if (!completionCandidates.includes(candidate) || !completionIsCurrent(completionTriggerState)) return;
+      const { start, end, text } = completionTriggerState;
+      const from = candidate.range?.location ?? start;
+      const length = candidate.range?.length ?? end - start;
+      const to = from + length;
+      const replacement = String(candidate.replacement ?? '');
+      const selectFrom = candidate.selection?.location ?? from + replacement.length;
+      const selectTo = selectFrom + (candidate.selection?.length ?? 0);
       closeCompletionPopover();
-      body.focus({ preventScroll: true });
-      body.setRangeText(replacement, rangeLoc, rangeLoc + rangeLen, 'end');
-      body.setSelectionRange(selLoc, selLoc + selLen);
-      body.dispatchEvent(new Event('input', { bubbles: true }));
-      window.workbenchBridge?.markDirty?.();
-      changed(false);
+      if (![from, to, selectFrom, selectTo].every(Number.isInteger) || from < 0 || to < from || to > text.length ||
+          selectFrom < 0 || selectTo < selectFrom || selectTo > text.length - length + replacement.length ||
+          (typeof candidate.expectedText === 'string' && text.slice(from, to) !== candidate.expectedText)) return;
+
+      if (options.applyCompletion) {
+        options.applyCompletion({ from, to, replacement, selectFrom, selectTo });
+      } else {
+        body.focus({ preventScroll: true });
+        body.setRangeText(replacement, from, to, 'end');
+        body.setSelectionRange(selectFrom, selectTo);
+        body.dispatchEvent(new Event('input', { bubbles: true }));
+        window.workbenchBridge?.markDirty?.();
+        changed(false);
+      }
+      if (typeof candidate.invoke === 'function') candidate.invoke();
 
       if (candidate.documentID) {
         const doc = getDocument();
@@ -946,51 +949,41 @@ window.RepoPressWriting = (() => {
       }
     }
 
-    function positionCompletionPopover(popover) {
-      if (!body || !popover || typeof getComputedStyle !== 'function') return;
-      const host = popover.offsetParent || body.parentElement;
-      if (!host) return;
-      try {
-        const lineH = parseFloat(getComputedStyle(body).lineHeight) || 24;
-        const caretBottom = caretLineTop(body.selectionStart) + lineH - body.scrollTop;
-        const caretTop = caretBottom - lineH;
-        const hostHeight = host.clientHeight || 360;
-        const popHeight = Math.min(240, popover.offsetHeight || Math.min(220, lineH * 7));
-        const hostRect = typeof host.getBoundingClientRect === 'function' ? host.getBoundingClientRect() : null;
-        const vv = typeof window !== 'undefined' ? window.visualViewport : null;
-        const keyboardBar = document.body?.classList?.contains('mobile-keyboard-open') ? 54 : 8;
-        const viewportBottom = vv ? (vv.offsetTop + vv.height - keyboardBar) : ((typeof window !== 'undefined' ? window.innerHeight : hostHeight) - keyboardBar);
-        const viewportTop = vv ? vv.offsetTop + 8 : 8;
-        const maxTopInHost = hostRect
-          ? Math.min(hostHeight - popHeight - 8, viewportBottom - hostRect.top - popHeight)
-          : (hostHeight - popHeight - 8);
-        const minTopInHost = hostRect ? Math.max(8, viewportTop - hostRect.top) : 8;
-        let top = caretBottom + 4;
-        if (top > maxTopInHost) {
-          // Flip above caret when soft keyboard or bottom edge blocks below
-          const above = caretTop - popHeight - 6;
-          top = above >= minTopInHost ? above : Math.max(minTopInHost, maxTopInHost);
-        }
-        popover.style.top = Math.round(Math.max(8, top)) + 'px';
-      } catch {}
+    function positionCompletionPopover() {
+      const popover = el('completionPopover'), host = popover?.offsetParent;
+      if (!host || !body.clientWidth || !completionCandidates.length) return;
+      const {x, y, line} = measureCaret(body.selectionStart);
+      const editor = body.getBoundingClientRect(), parent = host.getBoundingClientRect();
+      const vv = window.visualViewport;
+      const keyboard = document.body.classList.contains('mobile-keyboard-open') ? 54 : 8;
+      const top = Math.max(editor.top, parent.top, vv?.offsetTop ?? 0) + 4;
+      const bottom = Math.min(editor.bottom, parent.bottom, (vv ? vv.offsetTop + vv.height : window.innerHeight) - keyboard);
+      const left = Math.max(editor.left, vv?.offsetLeft ?? 0) + 4;
+      const right = Math.min(editor.right, vv ? vv.offsetLeft + vv.width : window.innerWidth) - 4;
+      const caret = editor.top + body.clientTop + y - body.scrollTop;
+      const above = caret - 6 - top, below = bottom - caret - line - 4;
+      const flip = below < Math.min(240, popover.scrollHeight + 2) && above > below;
+      popover.style.maxWidth = Math.max(0, right - left) + 'px';
+      popover.style.maxHeight = Math.max(0, Math.min(240, flip ? above : below, bottom - top)) + 'px';
+      const targetX = editor.left + body.clientLeft + x - body.scrollLeft;
+      const targetY = flip ? caret - 6 - popover.offsetHeight : caret + line + 4;
+      const px = value => Math.round(value) + 'px';
+      popover.style.left = px(Math.max(left, Math.min(targetX, right - popover.offsetWidth)) - parent.left + host.scrollLeft);
+      popover.style.top = px(Math.max(top, Math.min(targetY, bottom - popover.offsetHeight)) - parent.top + host.scrollTop);
     }
 
     function renderCompletionPopover(candidates) {
       const popover = getCompletionPopover();
-      if (!popover) return;
+      if (!popover || !candidates.length) return closeCompletionPopover();
       completionCandidates = candidates;
-      completionActiveIndex = 0;
-      if (!candidates.length) {
-        closeCompletionPopover();
-        return;
-      }
+      popover.classList.toggle('slash-commands', completionTriggerState.trigger === '/');
       const rows = candidates.map((candidate, index) => {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.id = 'completion-opt-' + index;
-        btn.className = 'completion-item' + (index === 0 ? ' is-active' : '');
+        btn.className = 'completion-item';
+        btn.tabIndex = -1;
         btn.setAttribute('role', 'option');
-        btn.setAttribute('aria-selected', String(index === 0));
         const titleEl = document.createElement('span');
         titleEl.className = 'completion-title';
         titleEl.textContent = candidate.title || candidate.replacement || '';
@@ -1009,50 +1002,38 @@ window.RepoPressWriting = (() => {
       popover.replaceChildren(...rows);
       popover.hidden = false;
       popover.classList.remove('hidden');
-      positionCompletionPopover(popover);
-      if (body) {
-        body.setAttribute('aria-expanded', 'true');
-        body.setAttribute('aria-activedescendant', 'completion-opt-0');
-      }
+      positionCompletionPopover();
+      body.setAttribute('aria-expanded', 'true');
+      updateCompletionHighlight();
     }
 
-    async function requestCompletions(triggerState) {
-      if (!body || !triggerState) return;
-      const request = ++completionRequest;
-      const doc = getDocument();
+    async function requestCompletions(state, local) {
+      if (!completionIsCurrent(state)) return;
       try {
         const result = await api('editor/completions', {
-          trigger: triggerState.trigger,
-          query: triggerState.query,
-          bodyMarkdown: body.value,
-          cursor: body.selectionStart,
-          id: doc?.id || undefined,
-          localDraft: Boolean(doc?.localDraft)
+          trigger: state.trigger, query: state.query, bodyMarkdown: state.text, cursor: state.end,
+          id: state.id || undefined, localDraft: Boolean(getDocument()?.localDraft)
         });
-        if (request !== completionRequest) return;
-        const candidates = Array.isArray(result?.candidates) ? result.candidates : [];
-        renderCompletionPopover(candidates);
+        if (!completionIsCurrent(state)) return;
+        const remote = Array.isArray(result?.candidates) ? result.candidates : [];
+        const items = local.length ? window.RepoPressEditor.mergeSlashCandidates(local, remote) : remote;
+        if (!local.length || items.length > local.length) renderCompletionPopover(items);
       } catch {
-        if (request === completionRequest) closeCompletionPopover();
+        if (state === completionTriggerState && !local.length) closeCompletionPopover();
       }
     }
 
     function scheduleCompletions() {
-      if (workbenchSourceOnly) return;
-      if (!body || body.selectionStart !== body.selectionEnd) {
-        closeCompletionPopover();
-        return;
-      }
-      const triggerState = detectCompletionTrigger(body.value, body.selectionStart);
-      if (!triggerState) {
-        closeCompletionPopover();
-        return;
-      }
-      completionTriggerState = triggerState;
-      clearTimeout(completionTimer);
-      completionTimer = setTimeout(() => {
-        void requestCompletions(triggerState);
-      }, 90);
+      if (completionTriggerState) closeCompletionPopover();
+      if (!canComplete()) return;
+      const state = detectCompletionTrigger(body.value, body.selectionStart);
+      if (!state) return;
+      const local = state.trigger === '/' ? options.slashCandidates?.(state) ?? [] : [];
+      const fetchRemote = !workbenchSourceOnly && (options.canFetchCompletions?.() ?? true);
+      if (!local.length && !fetchRemote) return;
+      completionTriggerState = Object.assign(state, { text: body.value, id: getDocument()?.id });
+      if (local.length) renderCompletionPopover(local);
+      if (fetchRemote) completionTimer = setTimeout(() => requestCompletions(state, local), 90);
     }
 
     function applyFormat(kind) {
@@ -1292,10 +1273,17 @@ window.RepoPressWriting = (() => {
         });
         body.addEventListener('keyup', updateTableToolbar);
         body.addEventListener('click', updateTableToolbar);
-        body.addEventListener('selectionchange', updateTableToolbar);
+        const checkCaret = () => {
+          if (completionTriggerState && !completionIsCurrent(completionTriggerState)) closeCompletionPopover();
+          updateTableToolbar();
+        };
+        body.addEventListener('selectionchange', checkCaret);
+        body.addEventListener('blur', closeCompletionPopover);
         body.addEventListener('keydown', event => {
-          const popover = el('completionPopover');
-          if (popover && !popover.hidden && completionCandidates.length) {
+          if (event.defaultPrevented || event.isComposing || bodyComposing || event.keyCode === 229) return;
+          if (completionTriggerState && !completionIsCurrent(completionTriggerState)) closeCompletionPopover();
+          if (completionTriggerState && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey &&
+              (completionCandidates.length || event.key === 'Escape')) {
             if (event.key === 'ArrowDown') {
               event.preventDefault();
               completionActiveIndex = (completionActiveIndex + 1) % completionCandidates.length;
@@ -1309,7 +1297,7 @@ window.RepoPressWriting = (() => {
             } else if (event.key === 'Enter' || event.key === 'Tab') {
               event.preventDefault();
               event.stopImmediatePropagation();
-              applyCompletionCandidate(completionCandidates[completionActiveIndex]);
+              if (!event.repeat) applyCompletionCandidate(completionCandidates[completionActiveIndex]);
               return;
             } else if (event.key === 'Escape') {
               event.preventDefault();
@@ -1318,7 +1306,7 @@ window.RepoPressWriting = (() => {
               return;
             }
           }
-          if (!workbenchSourceOnly && !event.isComposing && !bodyComposing && event.key === 'Tab' &&
+          if (!workbenchSourceOnly && event.key === 'Tab' &&
               !event.ctrlKey && !event.metaKey && !event.altKey &&
               hasActiveArticle() && isCursorInsideGFMTable(body.value, body.selectionStart)) {
             event.preventDefault();
@@ -1326,7 +1314,7 @@ window.RepoPressWriting = (() => {
             void runTableEdit(event.shiftKey ? 'navigateBackward' : 'navigateForward');
             return;
           }
-          if (!event.isComposing && !bodyComposing && hasActiveArticle()) {
+          if (hasActiveArticle()) {
             const val = body.value;
             const s = body.selectionStart;
             const e = body.selectionEnd;
@@ -1418,20 +1406,21 @@ window.RepoPressWriting = (() => {
                 return;
               }
             }
-            // Alt+/: toggle HTML comment on current selection or line
-            if (event.altKey && !event.ctrlKey && !event.metaKey && event.key === '/') {
-              event.preventDefault();
-              const targetStart = s === e ? (s === 0 ? 0 : val.lastIndexOf('\n', s - 1) + 1) : s;
-              const targetEnd = s === e ? (val.indexOf('\n', e) < 0 ? val.length : val.indexOf('\n', e)) : e;
-              const chunk = val.slice(targetStart, targetEnd);
-              const unwrapped = /^\s*<!--\s?([\s\S]*?)\s?-->\s*$/.exec(chunk);
-              const nextChunk = unwrapped ? unwrapped[1] : `<!-- ${chunk} -->`;
-              body.setRangeText(nextChunk, targetStart, targetEnd, 'select');
-              body.dispatchEvent(new Event('input', { bubbles: true }));
-              return;
-            }
           }
         });
+        let completionFrame = 0;
+        function reposition() {
+          if (!completionCandidates.length || completionFrame) return;
+          completionFrame = window.requestAnimationFrame(() => {
+            completionFrame = 0;
+            positionCompletionPopover();
+          });
+        }
+        if (typeof ResizeObserver === 'function') new ResizeObserver(reposition).observe(body);
+        body.addEventListener('scroll', reposition, { passive: true });
+        window.addEventListener('resize', reposition);
+        window.visualViewport?.addEventListener('resize', reposition);
+        window.visualViewport?.addEventListener('scroll', reposition);
         let bodyScrollFrame = 0;
         body.addEventListener('scroll', () => {
           if (scrollSyncLock === 'preview' || bodyScrollFrame) return;
@@ -1483,8 +1472,7 @@ window.RepoPressWriting = (() => {
         document.documentElement.dataset.writingCompletionOutsideBound = '1';
         document.addEventListener('pointerdown', event => {
           const popover = el('completionPopover');
-          if (!popover || popover.hidden) return;
-          if (event.target === body || popover.contains(event.target)) return;
+          if (!completionTriggerState || event.target === body || popover?.contains(event.target)) return;
           closeCompletionPopover();
         });
       }
@@ -1494,6 +1482,8 @@ window.RepoPressWriting = (() => {
         document.addEventListener('selectionchange', () => {
           if (document.activeElement === body) updateTableToolbar();
         });
+        window.addEventListener('workbench:draft-opened', closeCompletionPopover);
+        window.addEventListener('workbench-disconnect', closeCompletionPopover);
         window.addEventListener('workbench:draft-opened', updateTableToolbar);
         document.addEventListener('workbench:draft-changed', updateTableToolbar);
       }

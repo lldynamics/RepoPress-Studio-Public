@@ -3,6 +3,7 @@ import Foundation
 struct AIAuthorizedGeneralChatAttempt {
   let transport: AIPreparedPublishingChatTransport
   let authorization: AIOutboundPayloadTransportAuthorization
+  let historyAccess: AIChatHistoryAccess
   let knowledgeAuthorizationBindings: [KnowledgeAuthorizationBinding]
   let knowledgePolicy: KnowledgeRetrievalPolicy
   let providerConfig: AIProviderConfig
@@ -196,77 +197,6 @@ extension WorkbenchAIStore {
     return true
   }
 
-  func generalAIChatRequest(
-    for conversation: AIConversation
-  ) async throws -> AIChatRequest {
-    let privacyService = AIOutboundPayloadPrivacyService()
-    return await assembledGeneralAIChatRequest(
-      for: conversation,
-      privacyService: privacyService
-    )
-  }
-
-  func assembledGeneralAIChatRequest(
-    for conversation: AIConversation,
-    privacyService: AIOutboundPayloadPrivacyService,
-    knowledgeContextAssembly: AIKnowledgeContextAssembly = .derive,
-    retry: AIGeneralChatRetryAttempt? = nil
-  ) async -> AIChatRequest {
-    var messages = conversation.messages
-    retry?.removeReplacedMessage(from: &messages)
-    let latestUserMessage = messages.last(where: { $0.role == .user })
-    let explicitReferences = latestUserMessage?.contextReferences ?? []
-    let explicitPrompt: String?
-    let knowledgeContext: KnowledgeContextSnapshot?
-    switch knowledgeContextAssembly {
-    case .derive:
-      let explicitSnapshot = await explicitGeneralAIChatContextPromptSnapshot(
-        references: explicitReferences, query: latestUserMessage?.content)
-      explicitPrompt = explicitSnapshot?.prompt
-      let query = latestUserMessage?.content.trimmedForPublishing ?? ""
-      let automaticContext: KnowledgeContextSnapshot?
-      if query.isEmpty || conversation.knowledgePolicy == .off {
-        automaticContext = nil
-      } else {
-        // General retrieval is driven by the user's question only. In
-        // particular, no current draft, editor selection, repository or publish
-        // status is read to enrich this query.
-        automaticContext = await store.knowledgeContext(
-          query: query,
-          policy: conversation.knowledgePolicy
-        )
-      }
-      knowledgeContext = mergedAIKnowledgeContext(
-        automatic: automaticContext,
-        explicitBindings: explicitSnapshot?.authorizationBindings ?? []
-      )
-    case .frozenKnowledge(let frozenContext):
-      let explicitSnapshot = await explicitGeneralAIChatContextPromptSnapshot(
-        references: explicitReferences, query: latestUserMessage?.content)
-      explicitPrompt = explicitSnapshot?.prompt
-      knowledgeContext = mergedAIKnowledgeContext(
-        automatic: frozenContext,
-        explicitBindings: explicitSnapshot?.authorizationBindings ?? []
-      )
-    case .frozen(let frozenContext, let frozenPrompt):
-      explicitPrompt = frozenPrompt
-      knowledgeContext = frozenContext
-    }
-    let envelope = AIContextAssembler.generalEnvelope(
-      knowledgePolicy: conversation.knowledgePolicy,
-      explicitContextReferences: explicitReferences,
-      explicitContextPrompt: explicitPrompt.map { privacyService.sanitize($0).text },
-      knowledgeContext: privacyService.sanitizedKnowledgeContext(knowledgeContext)
-    )
-    return AIChatRequest(
-      messages: privacyService.sanitizedChatMessages(messages),
-      context: envelope,
-      modelGrade: conversation.modelGrade,
-      reasoningLevel: conversation.reasoningLevel,
-      selectedModel: conversation.selectedModel.nilIfEmpty
-    )
-  }
-
   @discardableResult
   public func sendGeneralAIChatMessage(
     _ text: String,
@@ -350,6 +280,16 @@ extension WorkbenchAIStore {
       store.setAIChatMessage("当前通用对话绑定的 AI 连接档案已不存在，请先重新绑定。")
       return nil
     }
+    guard allowsChatHistory(conversation, config: connection.config) else { return nil }
+    guard
+      contextReferences.allSatisfy({
+        permitsChatReference($0, localEndpoint: connection.config.isLocalEndpoint)
+      })
+    else {
+      store.setAIChatMessage(
+        PrivateRemoteAIError.privateDraftRequiresLocalModel.localizedDescription)
+      return nil
+    }
     guard imageAttachments.isEmpty || connection.config.supportsImageInput else {
       store.setAIChatMessage(
         "\(connection.config.normalizedDisplayName) 当前接口不支持图片输入，请切换到支持视觉输入的模型。"
@@ -404,13 +344,15 @@ extension WorkbenchAIStore {
       content: trimmed,
       contextMode: .general,
       imageAttachments: selectedImageAttachments,
-      contextReferences: approvedGeneralAIChatContextReferences(contextReferences)
+      contextReferences: approvedGeneralAIChatContextReferences(
+        contextReferences, localEndpoint: connection.config.isLocalEndpoint)
     )
     guard !Task.isCancelled else {
       finishAIChatOperation(operationID)
       return nil
     }
     updated[index].messages.append(userMessage)
+    updated[index].requiresLocalModel = requiresLocalHistory(updated[index])
     updated[index].contextMode = .general
     updated[index].updatedAt = Date()
     aiConversations = updated

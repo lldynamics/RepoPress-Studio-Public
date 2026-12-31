@@ -92,9 +92,11 @@ extension LocalRepositoryService {
     guard profile.resolvedLocalRepositoryRootURL != nil else {
       throw RepositoryMergeConflictError.repositoryUnavailable
     }
-    _ = try profile.withLocalRepositoryRootAccess { rootURL in
-      try resolveMergeConflict(rootURL: rootURL, request: request)
-    }
+    guard
+      try profile.withLocalRepositoryRootAccess({ rootURL in
+        try resolveMergeConflict(rootURL: rootURL, request: request)
+      }) != nil
+    else { throw RepositoryMergeConflictError.repositoryUnavailable }
   }
 
   func resolveMergeConflict(

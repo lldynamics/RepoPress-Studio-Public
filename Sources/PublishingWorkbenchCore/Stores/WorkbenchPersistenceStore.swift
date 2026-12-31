@@ -153,6 +153,13 @@ final class WorkbenchPersistenceStore: ObservableObject {
 
   let persistence: WorkbenchPersistence
   @Published private(set) var hasUnsavedChanges = false
+  /// A workspace checkpoint can be triggered by settings or a different editor.
+  /// Track draft ownership independently from the workspace dirty flag.
+  @Published private(set) var modifiedDraftIDs = Set<UUID>()
+
+  func noteModifiedDraft(_ id: UUID) {
+    if !modifiedDraftIDs.contains(id) { modifiedDraftIDs.insert(id) }
+  }
   @Published private(set) var lastSaveError: String?
   @Published private(set) var recoveryMessage: String?
   @Published private(set) var isRecoveryWriteProtected = false
@@ -363,6 +370,7 @@ final class WorkbenchPersistenceStore: ObservableObject {
 
   func recordSuccess(backupWarning: String? = nil) {
     hasUnsavedChanges = false
+    if !modifiedDraftIDs.isEmpty { modifiedDraftIDs.removeAll() }
     lastSaveError = backupWarning
     status = backupWarning == nil ? "已保存" : "已保存（备份失败）"
     if backupWarning == nil {

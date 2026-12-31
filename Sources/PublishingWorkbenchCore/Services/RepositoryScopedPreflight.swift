@@ -9,14 +9,15 @@ enum RepositoryScopedPreflight {
   static func validatedResult(
     profile: SiteProfile, snapshot: RepositoryWorktreePublishSnapshot, pathScope: [String]?,
     git: GitCommandRunner, service: RepositoryPublishPreflightService,
-    authorization: RepositoryPublishBuildAuthorization? = nil
+    authorization: RepositoryPublishBuildAuthorization? = nil,
+    overlay: RepositoryDraftPublishOverlay? = nil
   ) throws -> RepositoryPublishPreflightResult {
     let result =
       try pathScope == nil
       ? service.run(profile: profile, authorization: authorization)
       : run(
         profile: profile, snapshot: snapshot, git: git, service: service,
-        authorization: authorization)
+        authorization: authorization, overlay: overlay)
     if let request = result.authorizationRequest {
       throw RepositoryPublishBuildAuthorizationError.required(request)
     }
@@ -29,7 +30,8 @@ enum RepositoryScopedPreflight {
   static func run(
     profile: SiteProfile, snapshot: RepositoryWorktreePublishSnapshot,
     git: GitCommandRunner, service: RepositoryPublishPreflightService,
-    authorization: RepositoryPublishBuildAuthorization? = nil
+    authorization: RepositoryPublishBuildAuthorization? = nil,
+    overlay: RepositoryDraftPublishOverlay? = nil
   ) throws -> RepositoryPublishPreflightResult {
     let manager = FileManager.default
     let root = URL(fileURLWithPath: snapshot.repositoryRoot, isDirectory: true)
@@ -100,8 +102,9 @@ enum RepositoryScopedPreflight {
       guard entry.mode == "100644" || entry.mode == "100755" else {
         throw RepositoryWorktreePublishError.snapshotDrift
       }
+      let fileRoot = overlay.flatMap { $0.path == entry.path ? $0.root : nil } ?? root
       let data = try BoundedFileReader.data(
-        relativePath: entry.path, under: root, maximumByteCount: 256 * 1_024 * 1_024)
+        relativePath: entry.path, under: fileRoot, maximumByteCount: 256 * 1_024 * 1_024)
       guard Int64(data.count) == entry.byteSize else {
         throw RepositoryWorktreePublishError.snapshotDrift
       }

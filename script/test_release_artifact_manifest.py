@@ -68,6 +68,7 @@ class ReleaseArtifactManifestTests(unittest.TestCase):
         *arguments: str,
         check: bool = False,
         environment: dict[str, str] | None = None,
+        checkout: Path | None = None,
     ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [
@@ -75,7 +76,7 @@ class ReleaseArtifactManifestTests(unittest.TestCase):
                 str(SCRIPT),
                 command,
                 "--root",
-                str(self.root),
+                str(checkout or self.root),
                 "--manifest",
                 str(self.manifest),
                 *arguments,
@@ -174,13 +175,42 @@ class ReleaseArtifactManifestTests(unittest.TestCase):
         self.run_manifest("create", check=True)
         return info
 
-    def run_launch_fixture(self, **environment):
+    def run_launch_fixture(self, *, checkout=None, **environment):
         return subprocess.run(
-            ["bash", str(self.root / "script/build_and_run.sh"), "--release",
+            ["bash", str((checkout or self.root) / "script/build_and_run.sh"), "--release",
              "--launch-baseline", "--reuse-release-artifact"],
             env=self.launch_environment | environment, capture_output=True, text=True,
             timeout=20,
         )
+
+    def test_release_launch_reuses_the_same_checkout_through_a_directory_alias(self):
+        self.prepare_launch_fixture()
+        with tempfile.TemporaryDirectory() as parent:
+            alias = Path(parent) / "checkout alias"
+            alias.symlink_to(self.root, target_is_directory=True)
+            self.run_manifest("create", checkout=alias, check=True)
+            payload = json.loads(self.manifest.read_text())
+            self.assertEqual(Path(payload["bundle"]), self.bundle.resolve())
+            self.assertEqual(Path(payload["executable"]), self.executable.resolve())
+            self.run_manifest("validate", checkout=self.root.resolve(), check=True)
+            result = self.run_launch_fixture(checkout=alias)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("reused validated Release artifact", result.stdout)
+        self.assertIn("--verify --deep --strict", self.calls.read_text())
+        self.assertNotIn("swift\n", self.calls.read_text())
+        self.assertFalse(Path(str(self.bundle) + ".build-lock").exists())
+
+    def test_release_launch_rejects_redirected_dist_before_verification_or_build(self):
+        self.prepare_launch_fixture()
+        dist = self.bundle.parent
+        redirected = self.root / "other-output"
+        dist.rename(redirected)
+        dist.symlink_to(redirected, target_is_directory=True)
+        result = self.run_launch_fixture()
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("requires the canonical", result.stderr)
+        self.assertFalse(self.calls.exists())
+        self.assertFalse(Path(str(self.bundle) + ".build-lock").exists())
 
     def test_verified_launch_reuses_bundle_without_build_or_mode_changes(self):
         self.prepare_launch_fixture()

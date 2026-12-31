@@ -174,6 +174,9 @@ public struct ReleaseRecord: Identifiable, Codable, Hashable, Sendable {
   public var branchName: String?
   public var targetBranch: String?
   public var commitSHA: String?
+  /// A later branch tip observed during receipt recovery, never a deployment
+  /// target or a replacement for the original publish commit.
+  public internal(set) var verifiedRemoteDescendantSHA: String?
   public internal(set) var failureDiagnosis: PublishFailureDiagnosis?
   /// A later PR/MR head explicitly accepted by the user. `commitSHA` always
   /// remains the commit produced by the original publish operation.
@@ -326,6 +329,7 @@ public struct ReleaseRecord: Identifiable, Codable, Hashable, Sendable {
     case branchName
     case targetBranch
     case commitSHA
+    case verifiedRemoteDescendantSHA
     case failureDiagnosis
     case acceptedReviewHeadCommitSHA
     case acceptedReviewHeadAt
@@ -364,6 +368,10 @@ public struct ReleaseRecord: Identifiable, Codable, Hashable, Sendable {
     branchName = try container.decodeIfPresent(String.self, forKey: .branchName)
     targetBranch = try container.decodeIfPresent(String.self, forKey: .targetBranch)
     commitSHA = try container.decodeIfPresent(String.self, forKey: .commitSHA)
+    if kind == .remoteDirectCommit {
+      verifiedRemoteDescendantSHA = try container.decodeIfPresent(
+        String.self, forKey: .verifiedRemoteDescendantSHA)
+    }
     // Older releases lack the hint. A future hint must not invalidate a workspace.
     if kind == .remotePublishFailure {
       failureDiagnosis = try container.decodeIfPresent(String.self, forKey: .failureDiagnosis)

@@ -20,6 +20,7 @@ final class SettingsNavigationTargetTests: XCTestCase {
       "appearance.interfaceDensity": .appearanceTheme,
     ]
     for (id, subsection) in aliases {
+      XCTAssertEqual(SettingsRoute.requestedID(id), .subsection(subsection), id)
       let target = try XCTUnwrap(
         SettingsNavigationTarget.requestedID(id, shouldOpenAIKeyConnection: { false }))
       XCTAssertEqual(target.route, .subsection(subsection), id)

@@ -167,6 +167,11 @@ extension WorkbenchPersistence {
     let manifest = WorkbenchRecordManifest(
       storeID: UUID(), directoryName: recordStoreDirectoryURL.lastPathComponent)
     let directory = try checkedRecordDirectory(for: manifest.storeID, create: true)
+    var mayBeReferenced = false
+    defer {
+      // No other writer can have adopted this exclusive generation while we hold the lock.
+      if !mayBeReferenced { removeVerifiedRecordDirectory(directory) }
+    }
     try writeDocumentObjects(
       payload.documents, under: directory.appendingPathComponent("Documents"))
     try checkpoint(.documentsWritten)
@@ -214,6 +219,8 @@ extension WorkbenchPersistence {
     try syncStorageFile(directory)
     try syncStorageFile(recordStoreDirectoryURL)
     try syncStorageFile(fileURL.deletingLastPathComponent())
+    // Either manifest may be durable even if its final synchronization fails.
+    mayBeReferenced = true
     if backupWarning == nil {
       do {
         try writeRecoveryManifestIfNeeded(for: manifest)
@@ -265,7 +272,9 @@ extension WorkbenchPersistence {
     let directory = root.appendingPathComponent(id.uuidString, isDirectory: true)
     try rejectStorageSymlink(directory)
     if create {
-      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+      try rejectStorageSymlink(root)
+      guard Darwin.mkdir(directory.path, 0o700) == 0 else { throw storagePOSIXError() }
     }
     return directory
   }

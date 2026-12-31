@@ -117,11 +117,8 @@ public struct RSSFeedClient: Sendable {
       )
       let data = fetched.data
       let httpResponse = fetched.response
-      let responseHeaders = httpResponse.allHeaderFields
-      let responseETag =
-        responseHeaders["Etag"] as? String
-        ?? responseHeaders["ETag"] as? String
-      let responseLastModified = responseHeaders["Last-Modified"] as? String
+      let responseETag = httpResponse.value(forHTTPHeaderField: "ETag")
+      let responseLastModified = httpResponse.value(forHTTPHeaderField: "Last-Modified")
       let permanentRedirectURL =
         (fetched.permanentRedirectURL?.absoluteString != validatedURL.absoluteString)
         ? fetched.permanentRedirectURL : nil

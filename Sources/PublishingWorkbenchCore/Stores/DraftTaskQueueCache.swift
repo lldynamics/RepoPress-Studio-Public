@@ -8,6 +8,15 @@ final class DraftTaskQueueCache {
   func invalidateAll() { states.removeAll() }
   func invalidate(_ draftID: UUID) { states.removeValue(forKey: draftID) }
 
+  /// The home view shows existing issues only. A cache miss here must not
+  /// start a preflight or a site-wide link audit.
+  func cachedState(for draft: ArticleDraft, profileID: UUID) -> DraftTaskQueueState? {
+    guard let state = states[draft.id], state.signature.profileID == profileID,
+      state.signature.updatedAt == draft.updatedAt, state.signature.isPrivate == draft.isPrivate
+    else { return nil }
+    return state
+  }
+
   func project(_ drafts: [ArticleDraft], store: WorkbenchStore) -> [UUID: DraftTaskQueueState] {
     let imageIssueCounts = Dictionary(
       uniqueKeysWithValues: (store.cachedImageWorkbenchSiteSummary?.draftSummaries ?? []).map {

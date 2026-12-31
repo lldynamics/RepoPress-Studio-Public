@@ -195,32 +195,13 @@ extension RemoteRepositoryPublishService {
       }
 
       if createsReview && changedPaths.isEmpty {
-        if didCreateReviewBranch && createsReview {
+        if didCreateReviewBranch {
           try await githubDeleteBranch(repository: repository, branch: branchName, token: token)
         } else {
-          reviewURL = try await githubExistingPullRequestURL(
-            repository: repository,
-            sourceBranch: branchName,
-            targetBranch: targetBranch,
-            token: token
+          reviewURL = try await githubReviewURL(
+            repository: repository, branch: branchName, target: targetBranch, token: token,
+            draft: reviewDraft, didCreateBranch: false
           )
-          if reviewURL == nil {
-            let pull: GitHubPullRequestResponse = try await send(
-              githubRequest(
-                repository: repository,
-                method: "POST",
-                path: "/repos/\(encodedPathComponent(repository.owner))/\(encodedPathComponent(repository.name))/pulls",
-                token: token,
-                body: GitHubCreatePullRequestBody(
-                  title: reviewDraft.title,
-                  body: reviewDraft.body,
-                  head: branchName,
-                  base: targetBranch
-                )
-              )
-            )
-            reviewURL = pull.htmlURL
-          }
         }
         return RemoteRepositoryPublishResult(
           provider: .github,
@@ -244,41 +225,11 @@ extension RemoteRepositoryPublishService {
       }
 
       if createsReview {
-        onProgress?(
-          .init(
-            stage: .creatingReview,
-            progress: 0.92,
-            message: CoreL10n.text("创建/获取 PR"),
-            detail: branchName,
-            completedByteCount: totalSourceByteCount,
-            totalByteCount: totalSourceByteCount
-          )
+        reviewURL = try await githubReviewURL(
+          repository: repository, branch: branchName, target: targetBranch, token: token,
+          draft: reviewDraft, didCreateBranch: didCreateReviewBranch,
+          byteCount: totalSourceByteCount, onProgress: onProgress
         )
-        if !didCreateReviewBranch,
-           let existingReviewURL = try await githubExistingPullRequestURL(
-             repository: repository,
-             sourceBranch: branchName,
-             targetBranch: targetBranch,
-             token: token
-           ) {
-          reviewURL = existingReviewURL
-        } else {
-          let pull: GitHubPullRequestResponse = try await send(
-            githubRequest(
-              repository: repository,
-              method: "POST",
-              path: "/repos/\(encodedPathComponent(repository.owner))/\(encodedPathComponent(repository.name))/pulls",
-              token: token,
-              body: GitHubCreatePullRequestBody(
-                title: reviewDraft.title,
-                body: reviewDraft.body,
-                head: branchName,
-                base: targetBranch
-              )
-            )
-          )
-          reviewURL = pull.htmlURL
-        }
       }
     } catch let error as RemoteRepositoryPublishError {
       if didCreateReviewBranch && changedPaths.isEmpty && !didAttemptContentMutation {
@@ -539,29 +490,10 @@ extension RemoteRepositoryPublishService {
           try await githubDeleteBranch(repository: repository, branch: branchName, token: token)
           existingReviewURL = nil
         } else if createsReview {
-          existingReviewURL = try await githubExistingPullRequestURL(
-            repository: repository,
-            sourceBranch: branchName,
-            targetBranch: targetBranch,
-            token: token
+          existingReviewURL = try await githubReviewURL(
+            repository: repository, branch: branchName, target: targetBranch, token: token,
+            draft: reviewDraft, didCreateBranch: false
           )
-          if existingReviewURL == nil {
-            let pull: GitHubPullRequestResponse = try await send(
-              githubRequest(
-                repository: repository,
-                method: "POST",
-                path: "/repos/\(encodedPathComponent(repository.owner))/\(encodedPathComponent(repository.name))/pulls",
-                token: token,
-                body: GitHubCreatePullRequestBody(
-                  title: reviewDraft.title,
-                  body: reviewDraft.body,
-                  head: branchName,
-                  base: targetBranch
-                )
-              )
-            )
-            existingReviewURL = pull.htmlURL
-          }
         } else {
           existingReviewURL = nil
         }
@@ -630,41 +562,11 @@ extension RemoteRepositoryPublishService {
       commitSHA = commit.sha
 
       if createsReview {
-        onProgress?(
-          .init(
-            stage: .creatingReview,
-            progress: 0.92,
-            message: CoreL10n.text("创建/获取 PR"),
-            detail: branchName,
-            completedByteCount: totalSourceByteCount,
-            totalByteCount: totalSourceByteCount
-          )
+        reviewURL = try await githubReviewURL(
+          repository: repository, branch: branchName, target: targetBranch, token: token,
+          draft: reviewDraft, didCreateBranch: didCreateReviewBranch,
+          byteCount: totalSourceByteCount, onProgress: onProgress
         )
-        if !didCreateReviewBranch,
-           let existingReviewURL = try await githubExistingPullRequestURL(
-             repository: repository,
-             sourceBranch: branchName,
-             targetBranch: targetBranch,
-             token: token
-           ) {
-          reviewURL = existingReviewURL
-        } else {
-          let pull: GitHubPullRequestResponse = try await send(
-            githubRequest(
-              repository: repository,
-              method: "POST",
-              path: "/repos/\(encodedPathComponent(repository.owner))/\(encodedPathComponent(repository.name))/pulls",
-              token: token,
-              body: GitHubCreatePullRequestBody(
-                title: reviewDraft.title,
-                body: reviewDraft.body,
-                head: branchName,
-                base: targetBranch
-              )
-            )
-          )
-          reviewURL = pull.htmlURL
-        }
       }
     } catch {
       if didCreateReviewBranch && !didUpdateReference && !didAttemptReferenceUpdate {
@@ -715,5 +617,34 @@ extension RemoteRepositoryPublishService {
       reviewURL: reviewURL,
       reviewTitle: createsReview ? reviewDraft.title : nil
     )
+  }
+
+  private func githubReviewURL(
+    repository: RemoteRepository, branch: String, target: String, token: String,
+    draft: RemoteReviewDraft, didCreateBranch: Bool, byteCount: Int64? = nil,
+    onProgress: (@Sendable (RemoteRepositoryPublishProgress) -> Void)? = nil
+  ) async throws -> String? {
+    onProgress?(
+      .init(
+        stage: .creatingReview, progress: 0.92, message: CoreL10n.text("创建/获取 PR"),
+        detail: branch, completedByteCount: byteCount, totalByteCount: byteCount
+      ))
+    if !didCreateBranch,
+      let existing = try await githubExistingPullRequestURL(
+        repository: repository, sourceBranch: branch, targetBranch: target, token: token)
+    {
+      return existing
+    }
+    let pull: GitHubPullRequestResponse = try await send(
+      githubRequest(
+        repository: repository, method: "POST",
+        path:
+          "/repos/\(encodedPathComponent(repository.owner))/\(encodedPathComponent(repository.name))/pulls",
+        token: token,
+        body: GitHubCreatePullRequestBody(
+          title: draft.title, body: draft.body, head: branch, base: target)
+      )
+    )
+    return pull.htmlURL
   }
 }

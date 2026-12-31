@@ -8,6 +8,37 @@ import XCTest
 
 @MainActor
 final class RSSReaderEnhancementViewsUITests: XCTestCase {
+  func testFeedIconsLoadOnlyValidatedLocalBytesAndInvalidateReplacedFiles() async throws {
+    let cache = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let directory = cache.appendingPathComponent("favicons")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: cache) }
+    let feedID = UUID()
+    let svg = directory.appendingPathComponent("\(feedID.uuidString).svg")
+    let remote = RSSFeedIconView.Source(cachedFileURL: URL(string: "https://example.invalid/icon"))
+    let remoteImage = await remote.load()
+    XCTAssertNil(remoteImage)
+    let source = RSSFeedIconView.Source(cachedFileURL: nil, feedID: feedID, cacheDirectory: cache)
+    let missing = await source.load()
+    XCTAssertNil(missing)
+    let valid = """
+      <svg xmlns="http://www.w3.org/2000/svg" width="512" height="256">
+        <rect width="512" height="256" fill="blue"/>
+      </svg>
+      """
+    try Data(valid.utf8).write(to: svg, options: .atomic)
+    let icon = await source.load()
+    XCTAssertEqual(icon?.value.width, 64)
+    XCTAssertEqual(icon?.value.height, 32)
+    let cached = RSSFeedIconView.Source(cachedFileURL: svg)
+    let repeated = await cached.load()
+    XCTAssertTrue(icon?.value === repeated?.value)
+    try Data("<svg><script>bad()</script></svg>".utf8).write(to: svg, options: .atomic)
+    let rejected = await cached.load()
+    XCTAssertNil(rejected)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: svg.path))
+  }
+
   func testFeedSettingsSheetTriStateOverridesDraftAndValidation() async throws {
     XCTAssertEqual(RSSFeedTriStateOverride(optionalBool: nil), .followGlobal)
     XCTAssertEqual(RSSFeedTriStateOverride(optionalBool: true), .enabled)
@@ -318,6 +349,8 @@ final class RSSReaderEnhancementViewsUITests: XCTestCase {
     let pngData = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
     let pngURL = rootURL.appendingPathComponent("cached.png")
     try pngData.write(to: pngURL)
+    let cachedIcon = await RSSFeedIconView.Source(cachedFileURL: pngURL).load()
+    XCTAssertNotNil(cachedIcon)
 
     // Write valid silent WAV file for RSSAudioEnclosurePlayerBar
     let wavURL = rootURL.appendingPathComponent("episode.wav")
@@ -536,14 +569,12 @@ final class RSSReaderEnhancementViewsUITests: XCTestCase {
         onApplySuggestedTags: { _ in }
       )
       RSSFeedIconView(
-        cachedFileURL: pngURL,
-        remoteURL: nil,
+        source: .init(cachedFileURL: pngURL),
         fallbackSystemImage: "checkmark.circle.fill",
         fallbackTint: .green
       )
       RSSFeedIconView(
-        cachedFileURL: nil,
-        remoteURL: URL(string: "https://example.com/favicon.png"),
+        source: .init(cachedFileURL: URL(string: "https://example.com/favicon.png")),
         fallbackSystemImage: "circle.dashed",
         fallbackTint: .gray
       )

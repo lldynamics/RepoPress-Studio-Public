@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import PublishingMarkdownCore
 import PublishingWorkbenchCore
 
 extension MacMarkdownComposerView {
@@ -176,6 +177,18 @@ extension MacMarkdownComposerView {
       range,
       message: String(format: String(localized: "已跳转到第 %lld 行。"), Int64(line))
     )
+  }
+
+  func copyCurrentCodeBlock() -> Bool {
+    guard requireBodyEditingContext(), let match = activeMarkdownFenceMatch,
+      let code = MarkdownCodeCopy.source(
+        in: editorBody, selectedRange: selectedRange, expected: match)
+    else { return false }
+    richTextCopyPasteboard.clearContents()
+    let copied = richTextCopyPasteboard.setString(code, forType: .string)
+    selectionActionMessage = copied ? String(localized: "已复制") : String(localized: "复制失败，请重试。")
+    EditorAccessibilityAnnouncementCenter.announce(selectionActionMessage)
+    return copied
   }
 
   func jumpToCounterpartFence() {
@@ -493,5 +506,17 @@ struct MarkdownKnowledgeCompletionCitation {
     } else {
       markdown = text
     }
+  }
+}
+
+enum MarkdownCodeCopy {
+  // Recheck only on click. The cursor context may predate a pending text edit.
+  static func source(in body: String, selectedRange: NSRange, expected: MarkdownFenceMatch)
+    -> String?
+  {
+    guard expected.closingMarkerRange != nil, expected.bodyRange.length > 0,
+      MarkdownCursorContextService().fenceMatch(in: body, selectedRange: selectedRange) == expected
+    else { return nil }
+    return (body as NSString).substring(with: expected.bodyRange)
   }
 }

@@ -15,7 +15,7 @@ struct SiteImagePresetControls: View {
   }
 
   var body: some View {
-    Menu("本站图片导入") {
+    Menu {
       Picker("静态 JPEG 与 PNG 长边", selection: $edge) {
         Text("原尺寸").tag(0)
         ForEach([1280, 1920, 2560], id: \.self) { size in
@@ -29,6 +29,10 @@ struct SiteImagePresetControls: View {
         }
       }
       Toggle("生成唯一文件名", isOn: $unique)
+    } label: {
+      Label("本站图片导入", systemImage: "photo.badge.plus")
     }
+    .help("本站图片导入")
+    .accessibilityLabel("本站图片导入")
   }
 }

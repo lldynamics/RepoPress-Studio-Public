@@ -1,11 +1,11 @@
 import AppKit
 import Foundation
 import PublishingMarkdownCore
-import PublishingWorkbenchCore
 import SwiftUI
 import XCTest
 
 @testable import PersonalSitePublisherMac
+@testable import PublishingWorkbenchCore
 
 final class MarkdownFindReplaceScopeTests: XCTestCase {
   private let service = MarkdownFindReplaceService()
@@ -379,5 +379,160 @@ final class MarkdownOutlineLongContentLayoutTests: XCTestCase {
 
   private func descendants(_ view: NSView) -> [NSView] {
     view.subviews.flatMap { [$0] + descendants($0) }
+  }
+}
+
+extension MarkdownBatchReplaceScopeTests {
+  private func recoveryFixture(_ count: Int) throws -> (
+    WorkbenchStore, URL, MarkdownBatchReplaceScope, [MarkdownBatchBodyTransaction.Change]
+  ) {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    addTeardownBlock { try FileManager.default.removeItem(at: root) }
+    let url = root.appendingPathComponent("state/workbench.json")
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), safeMode: true,
+      knowledgeStartsAutomaticServices: false,
+      rssReaderFileURL: root.appendingPathComponent("rss.sqlite"),
+      workspaceBackupDirectoryURL: root.appendingPathComponent("backups"),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
+    let drafts = (0..<count).map { index in
+      ArticleDraft(
+        siteProfileID: store.activeProfileID, title: "Document \(index)",
+        slug: "article-\(index)", bodyMarkdown: "original \(index)")
+    }
+    store.setDrafts(drafts)
+    let scope = MarkdownBatchReplaceScope(
+      drafts: drafts, siteProfileID: store.activeProfileID,
+      masksPrivateContent: store.privacySettings.masksPrivateContent)
+    return (
+      store, url, scope,
+      drafts.map { .init(id: $0.id, title: $0.title, before: $0.bodyMarkdown, after: "changed") }
+    )
+  }
+
+  func testBatchRejectsTooManyTargetsWithoutWritingOrEvictingAnyVersion() throws {
+    let (store, _, scope, changes) = try recoveryFixture(
+      DraftLifecycleService.maximumTotalVersions + 1)
+    XCTAssertTrue(store.createManualVersion(for: changes[0].id))
+    let previous = store.draftVersions
+    let outcome = MarkdownBatchBodyTransaction.perform(changes, in: store, scope: scope)
+    XCTAssertFalse(outcome.completed)
+    XCTAssertTrue(outcome.states.allSatisfy { $0 == .pending })
+    XCTAssertTrue(store.draftVersions == previous)
+    XCTAssertTrue(store.drafts.map(\.bodyMarkdown) == changes.map(\.before))
+  }
+
+  func testBatchRequiresAStoredCheckpointAndLeavesHistoryIntactOnSaveFailure() throws {
+    let (store, url, scope, changes) = try recoveryFixture(2)
+    let parent = url.deletingLastPathComponent()
+    if FileManager.default.fileExists(atPath: parent.path) {
+      try FileManager.default.moveItem(at: parent, to: parent.appendingPathExtension("original"))
+    }
+    try Data("blocked".utf8).write(to: parent)
+    let previous = store.draftVersions
+    let outcome = MarkdownBatchBodyTransaction.perform(changes, in: store, scope: scope)
+    XCTAssertFalse(outcome.completed)
+    XCTAssertTrue(outcome.states.allSatisfy { $0 == .pending })
+    XCTAssertEqual(store.draftVersions, previous)
+    XCTAssertEqual(store.drafts.map(\.bodyMarkdown), changes.map(\.before))
+    XCTAssertEqual(try String(contentsOf: parent, encoding: .utf8), "blocked")
+  }
+
+  func testBatchCheckpointsLiveBufferAndReusesDuplicateBeforeApplyAndUndo() throws {
+    let (store, url, scope, changes) = try recoveryFixture(2)
+    let first = changes[0]
+    let second = changes[1]
+    XCTAssertTrue(store.createManualVersion(for: second.id))
+    let duplicate = try XCTUnwrap(store.versions(for: second.id).first)
+    let revision = store.draftBodyEditorBuffer(for: first.id).revision
+    XCTAssertEqual(
+      store.replaceDraftBody("live", for: first.id, expectedRevision: revision)?.wasAccepted, true)
+    let selected: [MarkdownBatchBodyTransaction.Change] = [
+      .init(id: first.id, title: first.title, before: "live", after: "edited"), second,
+    ]
+    let stale = MarkdownBatchBodyTransaction.perform(changes, in: store, scope: scope)
+    XCTAssertFalse(stale.completed)
+    XCTAssertEqual(store.draftVersions.map(\.id), [duplicate.id])
+    XCTAssertTrue(MarkdownBatchBodyTransaction.perform(selected, in: store, scope: scope).completed)
+    let saved = try XCTUnwrap(WorkbenchPersistence(fileURL: url).load())
+    XCTAssertEqual(saved.draftVersions.filter { $0.draftID == second.id }.map(\.id), [duplicate.id])
+    XCTAssertTrue(
+      saved.draftVersions.contains {
+        $0.draftID == first.id && $0.draft.bodyMarkdown == "live"
+          && $0.reason == .beforeBatchProcessing
+      })
+    XCTAssertEqual(store.drafts.map(\.bodyMarkdown), selected.map(\.after))
+    let undo = selected.map {
+      MarkdownBatchBodyTransaction.Change(
+        id: $0.id, title: $0.title, before: $0.after, after: $0.before)
+    }
+    XCTAssertTrue(MarkdownBatchBodyTransaction.perform(undo, in: store, scope: scope).completed)
+    XCTAssertEqual(store.drafts.map(\.bodyMarkdown), selected.map(\.before))
+    let beforeUndo = try XCTUnwrap(WorkbenchPersistence(fileURL: url).load())
+    for change in selected {
+      XCTAssertTrue(
+        beforeUndo.draftVersions.contains {
+          $0.draftID == change.id && $0.draft.bodyMarkdown == change.after
+        })
+    }
+  }
+
+  func testMaskedAndGeneralDraftsAreExcludedBeforeBuildingDocuments() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: root.appendingPathComponent("workbench.json")),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
+    let site = store.activeProfileID
+    let visible = ArticleDraft(siteProfileID: site, title: "Visible", bodyMarkdown: "copy")
+    let hidden = ArticleDraft(
+      siteProfileID: site, title: "Secret", visibility: .private, bodyMarkdown: "private copy")
+    let general = ArticleDraft(siteProfileID: site, scope: .general, title: "Local")
+    store.setDrafts([visible, hidden, general])
+    store.updatePrivacySettings(.init(masksPrivateContent: false))
+    let previous = MarkdownBatchReplaceScope(
+      drafts: store.drafts, siteProfileID: site, masksPrivateContent: false)
+    XCTAssertEqual(Set(previous.documents(in: store).map(\.id)), [visible.id, hidden.id])
+
+    store.updatePrivacySettings(.init(masksPrivateContent: true))
+    let masked = MarkdownBatchReplaceScope(
+      drafts: store.drafts, siteProfileID: site, masksPrivateContent: true)
+    XCTAssertNotEqual(masked, previous)
+    XCTAssertTrue(previous.documents(in: store).isEmpty)
+    XCTAssertEqual(masked.documents(in: store).map(\.id), [visible.id])
+    // Replaying either the old apply or an undo after masking fails atomically.
+    for scope in [previous, masked] {
+      let outcome = MarkdownBatchBodyTransaction.perform(
+        [visible, hidden].map {
+          .init(id: $0.id, title: $0.title, before: $0.bodyMarkdown, after: "replacement")
+        }, in: store, scope: scope)
+      XCTAssertFalse(outcome.completed)
+      XCTAssertEqual(store.draftBodyEditorBuffer(for: visible.id).bodyMarkdown, "copy")
+      XCTAssertEqual(store.draftBodyEditorBuffer(for: hidden.id).bodyMarkdown, "private copy")
+    }
+    var changed = visible
+    changed.visibility = .private
+    store.updateDraft(changed)
+    XCTAssertFalse(masked.allows(visible.id, in: store))
+  }
+
+  func testScopeDetectsMovesAndVisibilityChangesAcrossAllSites() {
+    let site = UUID()
+    var draft = ArticleDraft(siteProfileID: site, title: "First")
+    let current = MarkdownBatchReplaceScope(
+      drafts: [draft], siteProfileID: site, masksPrivateContent: false)
+    let all = MarkdownBatchReplaceScope(
+      drafts: [draft], siteProfileID: nil, masksPrivateContent: false)
+    draft.assignToSite(UUID())
+    XCTAssertFalse(current.contains(draft))
+    XCTAssertFalse(all.contains(draft))
+    let moved = MarkdownBatchReplaceScope(
+      drafts: [draft], siteProfileID: nil, masksPrivateContent: false)
+    XCTAssertTrue(moved.contains(draft))
+    draft.visibility = .private
+    XCTAssertFalse(moved.contains(draft))
   }
 }

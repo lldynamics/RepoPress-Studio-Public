@@ -266,18 +266,22 @@ public enum RSSArticleMediaCacheService {
       url.pathExtension.lowercased() == "svg"
         || contentType?.lowercased().hasPrefix("image/svg+xml") == true
     else { return true }
+    return validatedCachedSVG(at: url) != nil
+  }
+
+  /// Reuse the validated bytes for rendering. Never reopen a cache path
+  /// between the size and markup checks and the image decoder.
+  package static func validatedCachedSVG(at url: URL) -> Data? {
+    guard url.isFileURL else { return nil }
     do {
       let handle = try FileHandle(forReadingFrom: url)
-      let data: Data
-      do {
-        data = try handle.read(upToCount: maximumImageByteCount + 1) ?? Data()
-        try handle.close()
-      } catch {
-        // FileHandle closes on deallocation if the read or explicit close fails.
-        return false
-      }
-      return RSSStaticSVGPolicy.accepts(data)
-    } catch { return false }
+      let data = try handle.read(upToCount: maximumImageByteCount + 1) ?? Data()
+      try handle.close()
+      return RSSStaticSVGPolicy.accepts(data) ? data : nil
+    } catch {
+      // FileHandle also closes on deallocation after a failed read.
+      return nil
+    }
   }
 
   public static func faviconCandidates(

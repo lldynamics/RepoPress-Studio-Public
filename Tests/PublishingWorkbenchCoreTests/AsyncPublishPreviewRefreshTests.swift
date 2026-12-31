@@ -369,72 +369,19 @@ final class AsyncPublishPreviewRefreshTests: XCTestCase {
     XCTAssertNil(store.cachedPublishPreview(for: draftA.id))
   }
 
-  private func assertEquivalent(_ actual: LocalPublishPreview, _ expected: LocalPublishPreview) {
-    assertEquivalent(actual.package, expected.package)
-    XCTAssertEqual(actual.fileDiffs, expected.fileDiffs)
-    XCTAssertEqual(issueSignatures(actual.issues), issueSignatures(expected.issues))
-  }
-
   private func assertEquivalent(
     _ actual: DraftPublishPreviewSnapshot,
     _ expected: DraftPublishPreviewSnapshot
   ) {
     XCTAssertEqual(actual.context, expected.context)
-    assertEquivalent(actual.publishPackage, expected.publishPackage)
-    assertEquivalent(actual.localPublishPreview, expected.localPublishPreview)
-    assertEquivalent(actual.localPublishReadiness, expected.localPublishReadiness)
-    assertEquivalent(actual.remotePublishPreview, expected.remotePublishPreview)
+    PublishPreviewAssertions.assertEquivalent(actual.publishPackage, expected.publishPackage)
+    PublishPreviewAssertions.assertEquivalent(
+      actual.localPublishPreview, expected.localPublishPreview)
+    PublishPreviewAssertions.assertEquivalent(
+      actual.localPublishReadiness, expected.localPublishReadiness)
+    PublishPreviewAssertions.assertEquivalent(
+      actual.remotePublishPreview, expected.remotePublishPreview)
     XCTAssertEqual(actual.remoteReviewDraft, expected.remoteReviewDraft)
-  }
-
-  private func assertEquivalent(_ actual: PublishPackage, _ expected: PublishPackage) {
-    XCTAssertEqual(actual.draftID, expected.draftID)
-    XCTAssertEqual(actual.title, expected.title)
-    XCTAssertEqual(actual.draftSummary, expected.draftSummary)
-    XCTAssertEqual(actual.draftCoverAltText, expected.draftCoverAltText)
-    XCTAssertEqual(actual.markdownPath, expected.markdownPath)
-    XCTAssertEqual(actual.files, expected.files)
-    XCTAssertEqual(actual.commitMessage, expected.commitMessage)
-    XCTAssertEqual(actual.reviewBranchName, expected.reviewBranchName)
-    XCTAssertEqual(actual.reviewTitle, expected.reviewTitle)
-    XCTAssertEqual(actual.reviewChecklist, expected.reviewChecklist)
-  }
-
-  private func assertEquivalent(_ actual: LocalPublishReadiness, _ expected: LocalPublishReadiness)
-  {
-    XCTAssertEqual(actual.writeReadiness, expected.writeReadiness)
-    XCTAssertEqual(actual.commitReadiness, expected.commitReadiness)
-    XCTAssertEqual(actual.changedFileCount, expected.changedFileCount)
-    XCTAssertEqual(actual.fileCount, expected.fileCount)
-    XCTAssertEqual(
-      issueSignatures(actual.writeBlockingIssues), issueSignatures(expected.writeBlockingIssues))
-    XCTAssertEqual(
-      issueSignatures(actual.commitBlockingIssues), issueSignatures(expected.commitBlockingIssues))
-    XCTAssertEqual(issueSignatures(actual.warningIssues), issueSignatures(expected.warningIssues))
-  }
-
-  private func assertEquivalent(
-    _ actual: RemoteRepositoryPublishPreview,
-    _ expected: RemoteRepositoryPublishPreview
-  ) {
-    XCTAssertEqual(actual.provider, expected.provider)
-    XCTAssertEqual(actual.repositoryName, expected.repositoryName)
-    XCTAssertEqual(actual.mode, expected.mode)
-    XCTAssertEqual(actual.branchName, expected.branchName)
-    XCTAssertEqual(actual.targetBranch, expected.targetBranch)
-    XCTAssertEqual(actual.changedPaths, expected.changedPaths)
-    XCTAssertEqual(actual.remoteConflictPaths, expected.remoteConflictPaths)
-    XCTAssertEqual(actual.remoteRiskState, expected.remoteRiskState)
-    XCTAssertEqual(actual.hasToken, expected.hasToken)
-    XCTAssertEqual(actual.accessCheck, expected.accessCheck)
-    XCTAssertEqual(issueSignatures(actual.blockingIssues), issueSignatures(expected.blockingIssues))
-    XCTAssertEqual(issueSignatures(actual.warningIssues), issueSignatures(expected.warningIssues))
-  }
-
-  private func issueSignatures(_ issues: [PreflightIssue]) -> [String] {
-    issues.map { issue in
-      "\(issue.severity)|\(issue.title)|\(issue.message)|\(issue.field ?? "")"
-    }
   }
 }
 

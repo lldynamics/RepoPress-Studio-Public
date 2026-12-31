@@ -1,3 +1,4 @@
+import { escapeLike, readingSearch } from './text-search.mjs';
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,7 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { extractReadableHTML } from './document-extractors.mjs';
 import { WorkbenchError } from './errors.mjs';
 import {
-  applyRulesToEntry, fetchCachedRSSImage, syncExternalRSS, validateRuleInput
+  applyFeedRules, fetchCachedRSSImage, readingArticleURL, readingMarkdownReference, syncExternalRSS, validateRuleInput
 } from './reading-extensions.mjs';
 import { assertSafeRemoteURL, safeRemoteFetch } from './ssrf-fetch.mjs';
 
@@ -147,7 +148,7 @@ export function parseFeedXML(xmlText, feedURL) {
       summary: (summary && summary !== markup ? htmlToPlain(summary) : body).slice(0, 280),
       body,
       markup,
-      original: /^https?:\/\//iu.test(original) ? original : '',
+      original: readingArticleURL(original),
       sourceKind: content ? 'feed' : 'summary',
       audio,
       publishedAt
@@ -193,7 +194,7 @@ export function parseJSONFeed(rawText, feedURL) {
       summary,
       body,
       markup: markup || body,
-      original,
+      original: readingArticleURL(original),
       sourceKind: (item.content_html || item.content_text) ? 'feed' : 'summary',
       audio,
       publishedAt
@@ -208,49 +209,6 @@ export function parseFeedDocument(rawText, feedURL, contentType = '') {
     try { return parseJSONFeed(trimmed, feedURL); } catch {}
   }
   return parseFeedXML(rawText, feedURL);
-}
-
-function sanitizeFTSQuery(raw) {
-  const input = String(raw || '').trim();
-  if (!input) return '';
-  // Support boolean RSS search: "exact phrase", OR, and -exclude terms safely.
-  const tokenRe = /(-?)"([^"]+)"|(\S+)/gu;
-  const parts = [];
-  let pendingOr = false;
-  for (const m of input.matchAll(tokenRe)) {
-    if (m[2] !== undefined) {
-      const clean = m[2].replace(/["*^():]/gu, ' ').replace(/\s+/gu, ' ').trim();
-      if (!clean) continue;
-      const expr = `"${clean}"`;
-      if (m[1] === '-') {
-        if (parts.length) parts.push('NOT', expr);
-      } else {
-        if (parts.length) parts.push(pendingOr ? 'OR' : 'AND');
-        parts.push(expr);
-      }
-      pendingOr = false;
-      continue;
-    }
-    const word = m[3];
-    if (word === 'OR' || word === '||') { pendingOr = true; continue; }
-    if (word === 'AND' || word === '&&') { pendingOr = false; continue; }
-    const neg = word.startsWith('-') && word.length > 1;
-    const clean = (neg ? word.slice(1) : word).replace(/["*^():]/gu, '').trim();
-    if (!clean) continue;
-    const expr = `"${clean}"`;
-    if (neg) {
-      if (parts.length) parts.push('NOT', expr);
-    } else {
-      if (parts.length) parts.push(pendingOr ? 'OR' : 'AND');
-      parts.push(expr);
-    }
-    pendingOr = false;
-  }
-  return parts.join(' ');
-}
-
-function escapeLike(value) {
-  return String(value ?? '').replace(/[\\%_]/gu, '\\$&');
 }
 
 function requireReadingEntry(db, id, { columns = '*', version } = {}) {
@@ -535,6 +493,8 @@ export class ReadingStore {
         const rawText = new TextDecoder('utf-8', { fatal: false }).decode(fetched.bytes);
         const parsed = parseFeedDocument(rawText, feed.url, fetched.contentType);
         const resolvedFeedTitle = (parsed.feedTitle && parsed.feedTitle !== feed.url ? parsed.feedTitle : feed.title).slice(0, 200);
+        const entries = parsed.entries.slice(0, 200);
+        const decisions = await applyFeedRules(activeRules, entries, feed.id, resolvedFeedTitle);
         const batchCounts = readingTransaction(db, () => {
           if (signal?.aborted || !db.prepare('SELECT 1 FROM reading_feeds WHERE id = ? AND url = ?').get(feed.id, feed.url)) {
             return { batchAdded: 0, batchUpdated: 0 };
@@ -543,14 +503,12 @@ export class ReadingStore {
           let batchUpdated = 0;
           updateFeedMetaStmt.run(resolvedFeedTitle, nowISO, fetched.etag || '', fetched.lastModified || '', feed.id);
 
-          for (const item of parsed.entries.slice(0, 200)) {
+          for (const [index, item] of entries.entries()) {
             const existing = selectExistingStmt.get(feed.id, item.guid);
             const version = sha256(JSON.stringify([item.title, item.body, item.markup])).slice(0, 32);
             if (!existing) {
               const id = randomUUID();
-              const ruleResult = activeRules.length
-                ? applyRulesToEntry(activeRules, { feed_id: feed.id, title: item.title, body: item.body, author: item.author, tags: item.tags, read: 0, starred: 0 }, resolvedFeedTitle)
-                : { read: 0, starred: 0, tags: item.tags };
+              const ruleResult = decisions[index];
               const row = {
                 id,
                 feed_id: feed.id,
@@ -790,17 +748,12 @@ export class ReadingStore {
     let source = 'reading_entries';
     let order = 'published_at DESC, id';
     if (q) {
-      const ftsQuery = sanitizeFTSQuery(q);
-      const indexed = ftsQuery && db.prepare('SELECT 1 FROM reading_fts WHERE reading_fts MATCH ? LIMIT 1').get(ftsQuery);
-      if (indexed) {
-        source += ' JOIN (SELECT id AS match_id, rank AS relevance FROM reading_fts WHERE reading_fts MATCH ?) ON match_id = reading_entries.id';
-        whereParams.unshift(ftsQuery);
-        order = 'relevance, published_at DESC, id';
-      } else {
-        const like = `%${escapeLike(q)}%`;
-        whereClauses.push("(title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\' OR author LIKE ? ESCAPE '\\')");
-        whereParams.push(like, like, like);
-      }
+      const search = readingSearch(q);
+      source = search.source;
+      order = search.order;
+      if (search.fts) whereParams.unshift(search.fts);
+      whereClauses.push(search.condition);
+      whereParams.push(...search.params);
     }
 
     const conditions = () => whereClauses.length ? ' WHERE ' + whereClauses.join(' AND ') : '';
@@ -844,7 +797,7 @@ export class ReadingStore {
       title: row.title,
       author: row.author,
       body: row.body || '',
-      original: row.original_url || ''
+      original: readingArticleURL(row.original_url)
     };
   }
 
@@ -872,7 +825,7 @@ export class ReadingStore {
       author: row.author,
       feedTitle: feed?.title || '',
       date: row.published_at,
-      original: row.original_url,
+      original: readingArticleURL(row.original_url),
       sourceKind: row.source_kind,
       canRevertFullText: Boolean(row.source_kind === 'cached' && (row.original_body || row.original_markup)),
       body: slice,
@@ -1023,7 +976,7 @@ export class ReadingStore {
     }
     const sections = ['# 阅读高亮汇总', ''];
     for (const group of byEntry.values()) {
-      sections.push(group.url ? `## [${group.title}](${group.url})` : `## ${group.title}`);
+      sections.push(`## ${readingMarkdownReference(group.title, group.url)}`);
       if (group.feed) sections.push(`*来源：${group.feed}*`);
       sections.push('');
       for (const m of group.marks) {
@@ -1058,9 +1011,8 @@ export class ReadingStore {
     if (targetVersion && doc.version !== targetVersion) throw new WorkbenchError(409, 'Target article changed.');
     const excerpt = String(quote || '').trim();
     if (!excerpt) throw new WorkbenchError(400, 'Select a passage to cite.');
-    const citeLine = row.original_url
-      ? `\n\n> ${excerpt.replace(/\n/gu, '\n> ')}\n>\n> — [${row.title}](${row.original_url})\n`
-      : `\n\n> ${excerpt.replace(/\n/gu, '\n> ')}\n>\n> — ${row.title}\n`;
+    const reference = readingMarkdownReference(row.title, row.original_url);
+    const citeLine = `\n\n> ${excerpt.replace(/\n/gu, '\n> ')}\n>\n> — ${reference}\n`;
     markdownStore.save({ id: doc.id, version: doc.version, body: doc.body + citeLine });
     return { ok: true, backlink: true };
   }
@@ -1208,7 +1160,7 @@ export class ReadingStore {
     if (!rows.length) throw new WorkbenchError(404, 'No RSS articles found in the selected range.');
     const lines = [`# 订阅精选简报（近 ${cappedDays} 天）`, ''];
     for (const r of rows) {
-      const link = r.original_url ? `[${r.title}](${r.original_url})` : r.title;
+      const link = readingMarkdownReference(r.title, r.original_url);
       lines.push(`- **${link}**（${r.feed_title || '订阅'}）：${(r.summary || '').slice(0, 180)}`);
     }
     let markdown = lines.join('\n') + '\n';
@@ -1283,16 +1235,16 @@ export class ReadingStore {
     const days = Math.max(7, Math.min(Number(retainDays) || 60, 3650));
     const cutoff = new Date(Date.now() - days * 86400000).toISOString();
     const db = this.ensureDB();
-    const victims = db.prepare(`
-      SELECT e.id FROM reading_entries e
-      WHERE e.read = 1 AND e.starred = 0 AND e.published_at < ?
-        AND NOT EXISTS (SELECT 1 FROM reading_highlights h WHERE h.entry_id = e.id)
-    `).all(cutoff);
-    if (!victims.length) return { pruned: 0 };
-    const delEntry = db.prepare('DELETE FROM reading_entries WHERE id = ?');
-    const delFTS = db.prepare('DELETE FROM reading_fts WHERE id = ?');
     return readingTransaction(db, () => {
-      for (const v of victims) { delEntry.run(v.id); delFTS.run(v.id); }
+      // A queued unstar is 0. Only NULL means the server has acknowledged it.
+      const victims = db.prepare(`
+        DELETE FROM reading_entries WHERE read = 1 AND starred = 0 AND published_at < ?
+          AND pending_external_read IS NULL AND pending_external_starred IS NULL
+          AND NOT EXISTS (SELECT 1 FROM reading_highlights h WHERE h.entry_id = reading_entries.id)
+        RETURNING id
+      `).all(cutoff);
+      const delFTS = db.prepare('DELETE FROM reading_fts WHERE id = ?');
+      for (const { id } of victims) delFTS.run(id);
       return { pruned: victims.length };
     });
   }

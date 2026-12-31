@@ -18,9 +18,11 @@ extension WritingDraftColumn {
   }
 
   var writingHeader: some View {
-    WorkspaceContextListHeader(title: "文章") {
+    WorkspaceContextListHeader(title: "文章", allowsStackedSubtitle: true) {
       HStack(spacing: 6) {
         contentScopePicker
+          .fixedSize(horizontal: true, vertical: false)
+          .layoutPriority(1)
         // Only show "shown / total" when a filter or search hides some articles.
         Text(
           filteredDraftCount == visibleDraftCount
@@ -53,6 +55,20 @@ extension WritingDraftColumn {
 
       // Creation is a compact icon so the only filled primary action on screen
       // stays "准备发布"; ⌘N creates an article from anywhere.
+      Button {
+        if let workspaceWindowSession {
+          workspaceWindowSession.writingTabsState.isShowingWritingHome = true
+        } else {
+          onSelectDraft(nil)
+        }
+      } label: {
+        WorkspaceSidebarHeaderIcon("house")
+      }
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+      .help(String(localized: "写作首页"))
+      .accessibilityLabel("写作首页")
+      .accessibilityIdentifier("writing-open-home")
+
       Button {
         isWritingCalendarPresented = true
       } label: {
@@ -135,14 +151,59 @@ extension WritingDraftColumn {
 
       HStack(spacing: WorkbenchSpacing.tight) {
         searchField
+        savedFiltersButton
         draftListFilterMenu
         draftListSortMenu
+      }
+
+      if isSearchFieldFocused || focusedSearchToken != nil {
+        searchTokens
       }
 
       quickFilterBar
 
       activeFilterBanner
     }
+  }
+
+  private var searchTokens: some View {
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: WorkbenchSpacing.tight) {
+        ForEach(WritingDraftSearchToken.allCases, id: \.self, content: searchToken)
+      }
+      VStack(spacing: WorkbenchSpacing.tight) {
+        HStack(spacing: WorkbenchSpacing.tight) {
+          searchToken(.category)
+          searchToken(.tag)
+        }
+        HStack(spacing: WorkbenchSpacing.tight) {
+          searchToken(.exclude)
+          searchToken(.body)
+        }
+      }
+    }
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel("搜索语法")
+  }
+
+  private func searchToken(_ token: WritingDraftSearchToken) -> some View {
+    Button {
+      searchText = token.appending(to: searchText)
+      isSearchFieldFocused = true
+    } label: {
+      Text(token.label)
+        .font(.workbenchSupporting)
+        .fixedSize(horizontal: true, vertical: false)
+        .frame(maxWidth: .infinity)
+        .padding(WorkbenchSpacing.tight)
+        .background(WorkbenchBackgroundStyle.control, in: Capsule())
+    }
+    .focused($focusedSearchToken, equals: token)
+    .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.bubble))
+    .help(token == .body ? "body:\"…\"" : token.prefix)
+    .accessibilityLabel(token == .exclude ? String(localized: "排除标签") : token.label)
+    .accessibilityValue(token.prefix)
+    .accessibilityIdentifier("writing-search-\(token.rawValue)")
   }
 
   private var searchField: some View {

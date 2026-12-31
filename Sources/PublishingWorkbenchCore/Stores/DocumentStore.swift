@@ -9,7 +9,16 @@ import Foundation
 @MainActor
 public final class DocumentStore: ObservableObject {
   @Published public internal(set) var drafts: [ArticleDraft] {
-    didSet { rebuildDraftIndex() }
+    didSet {
+      // Body, metadata and count updates keep the same positions, including
+      // the first position of any duplicate ID in a recovered workspace.
+      let current = drafts
+      if oldValue.count != current.count
+        || current.indices.contains(where: { oldValue[$0].id != current[$0].id })
+      {
+        rebuildDraftIndex()
+      }
+    }
   }
   @Published public internal(set) var customMarkdownSnippets: [MarkdownSnippet]
   @Published public internal(set) var draftVersions: [DraftVersionSnapshot]

@@ -6,7 +6,7 @@ import XCTest
 
 @MainActor
 final class RepositoryWorktreePublishStoreTests: XCTestCase {
-  private struct Fixture {
+  struct Fixture {
     let baseURL: URL
     let worktreeURL: URL
     let profile: SiteProfile
@@ -14,6 +14,25 @@ final class RepositoryWorktreePublishStoreTests: XCTestCase {
     let articleURL: URL
     let store: WorkbenchStore
     let persistenceURL: URL
+  }
+
+  func testPublicationReservationRejectsOverlapAndOnlyItsOwnerCanReleaseIt() throws {
+    let fixture = try makeFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.baseURL) }
+    let store = fixture.store
+    let publisher = store.publishingStore
+    let first = try XCTUnwrap(
+      publisher.beginRemoteRepositoryMutation(profile: fixture.profile, store: store))
+    XCTAssertTrue(store.isRemoteRepositoryPublishing)
+    XCTAssertNil(publisher.beginRemoteRepositoryMutation(profile: fixture.profile, store: store))
+    XCTAssertNil(publisher.beginLocalRepositoryMutation(profile: fixture.profile))
+    publisher.finishRemoteRepositoryMutation(first, store: store)
+    let second = try XCTUnwrap(
+      publisher.beginRemoteRepositoryMutation(profile: fixture.profile, store: store))
+    publisher.finishRemoteRepositoryMutation(first, store: store)
+    XCTAssertTrue(store.isRemoteRepositoryPublishing)
+    publisher.finishRemoteRepositoryMutation(second, store: store)
+    XCTAssertFalse(store.isRemoteRepositoryPublishing)
   }
 
   func testPrepareFlushesActiveDirtyEditorBufferBeforeFreezingGitReview() async throws {
@@ -731,7 +750,7 @@ final class RepositoryWorktreePublishStoreTests: XCTestCase {
       ).contains("theme.css"))
   }
 
-  private func makeFixture(draftFlag: Bool = true) throws -> Fixture {
+  func makeFixture(draftFlag: Bool = true) throws -> Fixture {
     let baseURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("repopress-worktree-store-\(UUID().uuidString)", isDirectory: true)
     let worktreeURL = baseURL.appendingPathComponent("worktree", isDirectory: true)
@@ -809,7 +828,7 @@ final class RepositoryWorktreePublishStoreTests: XCTestCase {
   }
 
   @discardableResult
-  private func git(_ arguments: [String], at rootURL: URL) throws -> String {
+  func git(_ arguments: [String], at rootURL: URL) throws -> String {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
     process.arguments = ["-C", rootURL.path] + arguments

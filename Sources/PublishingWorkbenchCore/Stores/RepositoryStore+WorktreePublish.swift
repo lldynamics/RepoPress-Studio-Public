@@ -16,7 +16,7 @@ extension RepositoryStore {
     store: WorkbenchStore,
     commitMessage: String = "Publish all site changes",
     pathScope: [String]? = nil,
-    articleDraftID: UUID? = nil,
+    articleDraftID: UUID? = nil, publishAsReady: Bool = false,
     buildConsent: RepositoryPublishBuildConsentHandler? = nil
   ) async -> RepositoryWorktreePublishConfirmation? {
     guard !isRemoteRepositoryPublishing,
@@ -66,7 +66,7 @@ extension RepositoryStore {
       ) { authorization in
         try service.prepare(
           profile: profile, commitMessage: commitMessage, articleDraft: articleDraft,
-          pathScope: pathScope, buildAuthorization: authorization)
+          pathScope: pathScope, publishAsReady: publishAsReady, buildAuthorization: authorization)
       }
       guard store.activeProfileID == profile.id else {
         store.setGitActionMessage(
@@ -119,6 +119,11 @@ extension RepositoryStore {
       return nil
     }
     let profile = store.activeProfile
+    guard
+      let operation = store.publishingStore.beginRemoteRepositoryMutation(
+        profile: profile, store: store)
+    else { return nil }
+    defer { store.publishingStore.finishRemoteRepositoryMutation(operation, store: store) }
     await cancelAndAwaitRepositoryBackgroundWorkForSafeSync(store: store)
     guard !Task.isCancelled, store.activeProfile == profile else { return nil }
 
@@ -134,8 +139,8 @@ extension RepositoryStore {
       )
       return nil
     }
+    let original = confirmation.draftPromotion.flatMap { store.draft(for: $0.draftID) }
     let service = RepositoryWorktreePublishService()
-    isRemoteRepositoryPublishing = true
     let recoveryStore = store.worktreePushRecoveryStore
     let trackingRequest =
       confirmation.isScoped ? ArticlePublishTrackingRequest(profile: profile) : nil
@@ -146,20 +151,47 @@ extension RepositoryStore {
       ),
       status: .inProgress
     )
-    defer { isRemoteRepositoryPublishing = false }
 
     do {
-      let result = try await RepositoryPublishBuildConsent.perform(
-        profile: profile, store: store, handler: buildConsent, checksResultContext: false
+      let validated = try await RepositoryPublishBuildConsent.perform(
+        profile: profile, store: store, handler: buildConsent
       ) { authorization in
-        try service.publish(
-          profile: profile, confirmation: confirmation, buildAuthorization: authorization
-        ) { commitSHA in
-          try recoveryStore.save(
-            RepositoryWorktreePushRecoveryRecord(
-              profile: profile, confirmation: confirmation, commitSHA: commitSHA,
-              trackingRequest: trackingRequest, receiptID: receiptID))
+        try service.validateForCommit(
+          profile: profile, confirmation: confirmation, originalDraft: original,
+          buildAuthorization: authorization)
+      }
+      let promoted = try confirmation.draftPromotion.map { promotion in
+        guard let ready = store.applyConfirmedDraftPromotion(promotion) else {
+          throw RepositoryWorktreePublishError.snapshotDrift
         }
+        return ready
+      }
+      let result: RepositoryWorktreePublishResult
+      do {
+        result = try await RepositoryPublishBuildConsent.runDetached {
+          try service.commitAndPush(validated) { commitSHA in
+            try recoveryStore.save(
+              RepositoryWorktreePushRecoveryRecord(
+                profile: profile, confirmation: confirmation, commitSHA: commitSHA,
+                trackingRequest: trackingRequest, receiptID: receiptID))
+          }
+        }
+      } catch {
+        // Once the ref moved, recovery owns the reviewed commit. A rejected
+        // push must leave the local index, file and receipt together.
+        if case RepositoryWorktreePublishError.commitSucceededButPushFailed = error {
+          throw error
+        }
+        if let promoted, let promotion = confirmation.draftPromotion {
+          let sameHead = await Task.detached {
+            service.canUndoPromotion(for: confirmation.snapshot)
+          }.value
+          guard sameHead, store.undoDraftPromotion(promotion, ifUnchanged: promoted) else {
+            throw RepositoryWorktreePublishError.invalidRepository(
+              CoreL10n.format("未能安全恢复草稿状态，请核对文章和仓库。%@", error.localizedDescription))
+          }
+        }
+        throw error
       }
       store.recordConfirmedWorktreePush(
         result, profile: profile, article: confirmation.articleVerificationTarget,

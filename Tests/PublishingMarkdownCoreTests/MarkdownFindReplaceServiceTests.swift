@@ -4,6 +4,30 @@ import os
 @testable import PublishingMarkdownCore
 
 final class MarkdownFindReplaceServiceTests: XCTestCase {
+  func testWholeWordMatchesSharedNASCorpus() throws {
+    struct Example: Decodable {
+      let text, query, replacement, expected: String
+      let caseSensitive, regex: Bool?
+      let count: Int
+    }
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent().appendingPathComponent("Fixtures/markdown-whole-word.json")
+    let examples = try JSONDecoder().decode([Example].self, from: Data(contentsOf: url))
+    XCTAssertFalse(examples.isEmpty)
+    let service = MarkdownFindReplaceService()
+    for example in examples {
+      let options = MarkdownFindOptions(
+        caseSensitive: example.caseSensitive ?? true, wholeWord: true,
+        usesRegularExpression: example.regex ?? false)
+      let matches = try service.matches(in: example.text, query: example.query, options: options)
+      XCTAssertEqual(matches.count, example.count, example.text)
+      let change = try service.replaceAll(
+        in: example.text, query: example.query, replacement: example.replacement, options: options)
+      XCTAssertEqual(change.replacementCount, example.count, example.text)
+      XCTAssertEqual(change.text, example.expected, example.text)
+    }
+  }
+
   func testZeroWidthReplacementSkipsSelectionBoundaryAndIgnoresAnEmptyEdit() throws {
     let service = MarkdownFindReplaceService()
     let options = MarkdownFindOptions(usesRegularExpression: true)

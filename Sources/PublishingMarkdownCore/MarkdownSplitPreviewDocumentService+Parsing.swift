@@ -32,21 +32,42 @@ extension MarkdownSplitPreviewDocumentService {
     return result
   }
 
-  static func rewriteLocalAttachmentSources(
-    in html: String, resolve: (String) -> String?
-  ) -> String {
-    guard html.contains("<img") else { return html }
-    var output = ""
-    var offset = html.startIndex
-    for match in html.matches(of: #/<img\b[^>]*?\ssrc="([^"]+)"/#) {
-      let value = String(match.1)
-      let reference = value.contains("&") ? MarkdownImageSource.unescapeHTML(value) : value
-      guard let path = localAttachmentPath(reference), let dataURL = resolve(path) else { continue }
-      output += html[offset..<match.1.startIndex]
-      output += MarkupEscaping.htmlDoubleQuotedAttribute(dataURL)
-      offset = match.1.endIndex
+  /// Retain source ranges, not a second rendered copy of each embedded image.
+  /// Revisit the resolver in order even on a hit to enforce per-render limits.
+  struct LocalImageTemplate: Sendable {
+    private let html: String
+    private let slots: [(path: String, range: Range<String.Index>)]
+    private var dataURLs: [String?] = []
+
+    init?(_ html: String) {
+      guard html.contains("<img") else { return nil }
+      var slots: [(path: String, range: Range<String.Index>)] = []
+      for match in html.matches(of: #/<img\b[^>]*?\ssrc="([^"]+)"/#) {
+        let value = String(match.1)
+        let reference = value.contains("&") ? MarkdownImageSource.unescapeHTML(value) : value
+        guard let path = MarkdownSplitPreviewDocumentService.localAttachmentPath(reference)
+        else { continue }
+        slots.append((path, match.1.startIndex..<match.1.endIndex))
+      }
+      guard !slots.isEmpty else { return nil }
+      self.html = html
+      self.slots = slots
     }
-    return offset == html.startIndex ? html : output + html[offset...]
+
+    mutating func updatedMarkup(resolve: ((String) -> String?)?) -> String? {
+      let resolved = slots.map { resolve?($0.path) }
+      guard resolved != dataURLs else { return nil }
+      dataURLs = resolved
+      var output = ""
+      var offset = html.startIndex
+      for (slot, value) in zip(slots, resolved) {
+        guard let value else { continue }
+        output += html[offset..<slot.range.lowerBound]
+        output += MarkupEscaping.htmlDoubleQuotedAttribute(value)
+        offset = slot.range.upperBound
+      }
+      return offset == html.startIndex ? html : output + html[offset...]
+    }
   }
 
   static func splitLines(_ markdown: String) -> [IndexedLine] {

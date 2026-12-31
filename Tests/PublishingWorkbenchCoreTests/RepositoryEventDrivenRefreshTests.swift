@@ -6,6 +6,74 @@ import os
 
 @testable import PublishingWorkbenchCore
 
+/// FSEventStreamStart can succeed before the daemon delivers its first batch.
+/// Probe only an ignored path so the operation under test still happens once.
+func waitForFileEventDelivery(
+  in directory: URL, lastEventID: () async -> UInt64?
+) async throws {
+  let probe = directory.appendingPathComponent("watcher-ready")
+  let baseline = FSEventsGetCurrentEventId()
+  let deadline = ContinuousClock.now + .seconds(10)
+  repeat {
+    try Data("ready".utf8).write(to: probe)
+    try await Task.sleep(for: .milliseconds(100))
+    if let latest = await lastEventID(),
+      latest != FSEventStreamEventId(kFSEventStreamEventIdSinceNow), latest > baseline
+    {
+      return
+    }
+  } while ContinuousClock.now < deadline
+  XCTFail("The FSEvents stream did not receive the readiness probe")
+}
+
+final class RepositoryTestEventStream: Sendable {
+  private let active = OSAllocatedUnfairLock(uncheckedState: FSEventStreamRef?.none)
+  let started = XCTestExpectation(description: "repository event stream started")
+  let released = XCTestExpectation(description: "repository event stream released")
+
+  var driver: RepositoryContentChangeMonitor.FSEventStreamDriver {
+    let live = RepositoryContentChangeMonitor.FSEventStreamDriver.live
+    var observed = live
+    observed.start = { [self] stream in
+      guard live.start(stream) else { return false }
+      active.withLockUnchecked { $0 = stream }
+      started.fulfill()
+      return true
+    }
+    observed.stop = { [self] stream in
+      // Clear the borrowed reference before the live driver tears it down.
+      active.withLockUnchecked { $0 = nil }
+      live.stop(stream)
+    }
+    observed.release = { [self] stream in
+      live.release(stream)
+      released.fulfill()
+    }
+    return observed
+  }
+
+  func waitForDelivery(in root: URL) async throws {
+    let directory = root.appendingPathComponent(".build", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    try await waitForFileEventDelivery(in: directory) {
+      flushPendingEvents()
+    }
+  }
+
+  // Only call from the test task. A synchronous flush waits for the real
+  // callback queue, so neither that queue nor the driver lock may be held.
+  func flushPendingEvents() -> FSEventStreamEventId? {
+    let borrowed = active.withLockUnchecked { stream in
+      if let stream { FSEventStreamRetain(stream) }
+      return stream
+    }
+    guard let borrowed else { return nil }
+    defer { FSEventStreamRelease(borrowed) }
+    FSEventStreamFlushSync(borrowed)
+    return FSEventStreamGetLatestEventId(borrowed)
+  }
+}
+
 final class RepositoryEventDrivenRefreshTests: XCTestCase {
   func testEventClassificationAvoidsFullScanForParentMetadataChanges() {
     XCTAssertEqual(
@@ -180,8 +248,9 @@ final class RepositoryEventDrivenRefreshTests: XCTestCase {
 
     let state = LockedRepositoryEventState()
     let changeExpectation = expectation(description: "one debounced markdown change")
+    let stream = RepositoryTestEventStream()
     let monitor = RepositoryContentChangeMonitor(
-      debounceInterval: RepositoryContentChangeMonitor.defaultDebounceInterval
+      streamDriver: stream.driver
     ) { paths in
       if state.record(paths) {
         changeExpectation.fulfill()
@@ -192,15 +261,16 @@ final class RepositoryEventDrivenRefreshTests: XCTestCase {
       watchedPath: rootURL.path,
       allowedRelativePrefixes: ["content"]
     )
-    // FSEvents may deliver the directory's creation event after the stream
-    // starts. Let that baseline topology notification drain before measuring
-    // the file-level batch below.
-    try await Task.sleep(for: .seconds(1))
-
+    await fulfillment(of: [stream.started], timeout: 5)
+    try await stream.waitForDelivery(in: rootURL)
     try Data("# first".utf8).write(to: contentURL.appendingPathComponent("first.md"))
     try Data("# second".utf8).write(to: contentURL.appendingPathComponent("second.md"))
     try Data("asset".utf8).write(to: contentURL.appendingPathComponent("image.png"))
 
+    // The readiness probe precedes the edits. Deliver the entire burst in
+    // one flush before measuring the monitor's own debounce and notification.
+    XCTAssertNotNil(
+      stream.flushPendingEvents(), "The monitor stopped before the edits were delivered")
     await fulfillment(of: [changeExpectation], timeout: 3)
     try await Task.sleep(for: .milliseconds(600))
     monitor.stop()
@@ -226,11 +296,14 @@ final class RepositoryEventDrivenRefreshTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: rootURL) }
 
     let state = LockedRepositoryEventState()
-    let monitor = RepositoryContentChangeMonitor(debounceInterval: 0.4) { paths in
+    let stream = RepositoryTestEventStream()
+    let monitor = RepositoryContentChangeMonitor(
+      debounceInterval: 0.4, streamDriver: stream.driver
+    ) { paths in
       state.record(paths)
     }
     monitor.reconfigure(repositoryRootPath: rootURL.path, watchedPath: contentURL.path)
-    try await Task.sleep(for: .milliseconds(300))
+    await fulfillment(of: [stream.started], timeout: 5)
     try Data("# post".utf8).write(to: contentURL.appendingPathComponent("post.md"))
     monitor.stop()
     try await Task.sleep(for: .milliseconds(800))
@@ -246,19 +319,22 @@ final class RepositoryEventDrivenRefreshTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: rootURL) }
 
     let state = LockedRepositoryEventState()
+    let stream = RepositoryTestEventStream()
     weak var weakMonitor: RepositoryContentChangeMonitor?
     do {
-      let monitor = RepositoryContentChangeMonitor(debounceInterval: 0.4) { paths in
+      let monitor = RepositoryContentChangeMonitor(
+        debounceInterval: 0.4,
+        streamDriver: stream.driver
+      ) { paths in
         state.record(paths)
       }
       weakMonitor = monitor
       monitor.reconfigure(repositoryRootPath: rootURL.path, watchedPath: contentURL.path)
-      try await Task.sleep(for: .milliseconds(300))
+      await fulfillment(of: [stream.started], timeout: 5)
       XCTAssertNotNil(weakMonitor)
     }
 
-    // Drain any already-enqueued serial queue block without retaining monitor.
-    try await Task.sleep(for: .milliseconds(200))
+    await fulfillment(of: [stream.released], timeout: 5)
     XCTAssertNil(weakMonitor)
 
     try Data("# after-deinit".utf8).write(to: contentURL.appendingPathComponent("after.md"))

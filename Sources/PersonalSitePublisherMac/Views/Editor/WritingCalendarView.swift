@@ -7,7 +7,9 @@ struct WritingCalendarView: View {
   @Environment(\.workbenchAccentColor) private var workbenchAccentColor
   var weeklyAdded: Int = 0
   var writingStreak: Int = 0
-  @AppStorage("writing.weekGoal") private var weekGoal: Int = 0
+  var weekGoal = 0
+  var saveGoal: (Int) -> Bool = { _ in false }
+  @State private var goalSaveFailed = false
   let scopeTitle: String
   let loadMonth: @MainActor (Date, Date, Date, TimeZone) async -> WritingCalendarMonth
   let onOpenDraft: (UUID) -> Void
@@ -55,7 +57,14 @@ struct WritingCalendarView: View {
             HStack {
               Text("本周已记录新增 \(weeklyAdded) 字/词 · 连续保存 \(writingStreak) 天")
               Spacer()
-              Stepper("周目标 \(weekGoal)", value: $weekGoal, in: 0...1_000_000, step: 500)
+              Stepper(
+                "周目标 \(weekGoal)",
+                value: Binding(get: { weekGoal }, set: { goalSaveFailed = !saveGoal($0) }),
+                in: 0...1_000_000, step: 500)
+            }
+            if goalSaveFailed {
+              Text("未能保存写作偏好，请检查工作区状态。")
+                .font(.workbenchSupporting).foregroundStyle(WorkbenchTheme.warning)
             }
             if weekGoal > 0 {
               ProgressView(value: Double(min(weeklyAdded, weekGoal)), total: Double(weekGoal))

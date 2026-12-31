@@ -5,18 +5,42 @@ import PublishingCoreSupport
 public final class KnowledgeNoteSnapshotPreferences: @unchecked Sendable {
   public static let standard = KnowledgeNoteSnapshotPreferences(userDefaults: .standard)
   private let userDefaults: UserDefaults
+  private let prefix: String
+
+  /// Never inherit a device-wide opt-in. A copy at another path or a replacement
+  /// manifest at the old path must be authorized independently.
+  func scoped(to root: URL, workspaceID: UUID?) -> KnowledgeNoteSnapshotPreferences {
+    let identity = (workspaceID?.uuidString ?? "local") + "|" + root.standardizedFileURL.path
+    let digest = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+    return KnowledgeNoteSnapshotPreferences(
+      userDefaults: userDefaults, prefix: "noteCloudV2." + digest + ".")
+  }
+
+  public func key(_ name: String) -> String { prefix + name }
+
+  public var needsCloudPreferenceReview: Bool {
+    guard !prefix.isEmpty else { return false }
+    return ["knowledgeNoteICloudSyncEnabled", "knowledgeNoteICloudAutoBackupEnabled"]
+      .contains { userDefaults.bool(forKey: $0) && userDefaults.object(forKey: key($0)) == nil }
+  }
 
   public init(suiteName: String) {
+    prefix = ""
     self.userDefaults = UserDefaults(suiteName: suiteName) ?? .standard
   }
 
-  private init(userDefaults: UserDefaults) { self.userDefaults = userDefaults }
+  private init(userDefaults: UserDefaults, prefix: String = "") {
+    self.userDefaults = userDefaults
+    self.prefix = prefix
+  }
 
-  public func bool(forKey key: String) -> Bool { userDefaults.bool(forKey: key) }
-  public func double(forKey key: String) -> Double { userDefaults.double(forKey: key) }
-  public func string(forKey key: String) -> String? { userDefaults.string(forKey: key) }
-  public func set(_ value: Any?, forKey key: String) { userDefaults.set(value, forKey: key) }
-  public func removeObject(forKey key: String) { userDefaults.removeObject(forKey: key) }
+  public func bool(forKey key: String) -> Bool { userDefaults.bool(forKey: self.key(key)) }
+  public func double(forKey key: String) -> Double { userDefaults.double(forKey: self.key(key)) }
+  public func string(forKey key: String) -> String? { userDefaults.string(forKey: self.key(key)) }
+  public func set(_ value: Any?, forKey key: String) {
+    userDefaults.set(value, forKey: self.key(key))
+  }
+  public func removeObject(forKey key: String) { userDefaults.removeObject(forKey: self.key(key)) }
 }
 
 public struct KnowledgeNoteSnapshotInfo: Identifiable, Sendable {
@@ -48,14 +72,14 @@ public actor KnowledgeNoteAutomaticSnapshotBackup {
   public static let minimumInterval: TimeInterval = 24 * 60 * 60
   public static let retryInterval: TimeInterval = 15 * 60
 
-  private let preferences: KnowledgeNoteSnapshotPreferences
+  private let preferences: KnowledgeNoteSnapshotPreferences?
   private let now: @Sendable () -> Date
   private let directoryProvider: @Sendable () throws -> URL
   private let snapshotReader: @Sendable (URL) -> KnowledgeNoteSnapshotReadResult
   private let uploadStatusReader: @Sendable (URL) -> KnowledgeNoteSnapshotUploadStatus
 
   public init(
-    preferences: KnowledgeNoteSnapshotPreferences = .standard,
+    preferences: KnowledgeNoteSnapshotPreferences? = nil,
     now: @escaping @Sendable () -> Date = Date.init,
     directoryProvider: @escaping @Sendable () throws -> URL = {
       try KnowledgeNoteSnapshotBackupService.iCloudNotesBackupDirectory()
@@ -80,6 +104,7 @@ public actor KnowledgeNoteAutomaticSnapshotBackup {
     fileManager: FileManager = .default
   ) async throws -> URL? {
     guard service.allowsCloudTransfers else { return nil }
+    let preferences = preferences ?? service.notePreferences
     guard preferences.bool(forKey: "knowledgeNoteICloudAutoBackupEnabled") else { return nil }
     let date = now()
     let previousAttempt = preferences.double(forKey: "knowledgeNoteICloudSnapshotLastAttemptAt")

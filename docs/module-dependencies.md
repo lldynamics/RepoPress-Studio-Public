@@ -12,6 +12,9 @@
 | Workbench 兼容导入数量上限 | [quality_baselines.json](../script/quality_baselines.json)的 `swiftModuleBoundaryMaximums`；不得为了通过检查而抬高 |
 | 检查调用、输入和证据 | [release_checks.json](../script/release_checks.json)中的 `swift-module-boundaries` 与 `swift-module-boundaries-tests` |
 
+SwiftTreeSitter 封装库按完整 Git 提交固定。底层 tree-sitter 的版本号不能用作封装库的标签。
+调整依赖后，在空的构建目录里按清单解析，并核对锁文件、实际检出提交和第三方许可清单一致。
+
 直接查询检查器所执行的规则，无需 Swift、构建或联网：
 
 ```bash

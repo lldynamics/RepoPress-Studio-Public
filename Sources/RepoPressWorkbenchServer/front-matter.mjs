@@ -604,13 +604,12 @@ export function buildArticleFrontMatter({ title, format = 'yaml', draft = true, 
 
 export function buildSEO(meta, body, route, siteUrl = '') {
   const title = (meta?.title || '').trim();
-  const fallbackDesc = String(body || '')
+  const description = (meta?.summary || '').trim() || String(body || '')
     .replace(/```[\s\S]*?```/gu, ' ')
     .replace(/[#>*`[\]()!_-]+/gu, ' ')
     .replace(/\s+/gu, ' ')
     .trim()
     .slice(0, 160);
-  const description = (meta?.summary || '').trim() || fallbackDesc;
   const base = siteUrl ? siteUrl.replace(/\/+$/u, '') : '';
   const canonicalURL = base && route ? `${base}${route}` : (route || '');
   const titleLen = [...title].length;

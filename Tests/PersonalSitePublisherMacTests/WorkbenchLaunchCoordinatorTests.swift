@@ -286,6 +286,22 @@ final class WorkbenchLaunchCoordinatorTests: XCTestCase {
     XCTAssertEqual(coordinator.phase, .needsDataRoot)
     XCTAssertNil(try harness.pathStore.storedRecord())
     XCTAssertFalse(FileManager.default.fileExists(atPath: parentURL.path))
+    XCTAssertTrue(coordinator.offersWritingStart)
+    let fixture = EditorAccessibilityFixture(
+      WorkbenchDataRootSetupView(coordinator: coordinator), width: 780, height: 740)
+    defer { fixture.tearDown() }
+    try await fixture.wait {
+      fixture.element(identifier: "first-run-write-local-draft") != nil
+        && fixture.element(identifier: "first-run-open-publishing-rehearsal") != nil
+    }
+    XCTAssertNil(try harness.pathStore.storedRecord())
+    XCTAssertFalse(FileManager.default.fileExists(atPath: parentURL.path))
+
+    coordinator.pendingWritingStart = .localDraft
+    coordinator.showDataRootSetup(message: "Recovery", severity: .error)
+    XCTAssertNil(coordinator.pendingWritingStart)
+    XCTAssertFalse(coordinator.offersWritingStart)
+    try await fixture.wait { fixture.element(identifier: "first-run-write-local-draft") == nil }
   }
 
   func testBackupPreviewSelectiveRecoveryAndSetupRestartUsingIsolatedWorkspaces() async throws {
@@ -1303,8 +1319,19 @@ final class WorkbenchLaunchCoordinatorTests: XCTestCase {
       sessionRecovery: harness.sessionRecovery
     )
 
-    let app = PersonalSitePublisherMacApp(launchCoordinator: coordinator)
-    _ = app.body
+    let initialPhase = coordinator.phase
+    let delegate = PersonalSitePublisherMacAppDelegate()
+    delegate.launchCoordinator = coordinator
+    let updates = AppUpdateController(
+      configuration: AppUpdateConfiguration(infoDictionary: [:]), startsUpdater: false)
+    let scenes = WorkbenchApplicationScenes(
+      appDelegate: delegate, launchCoordinator: coordinator, appUpdateController: updates)
+    _ = scenes.body
+    XCTAssertTrue(scenes.launchCoordinator === coordinator)
+    XCTAssertTrue(scenes.appUpdateController === updates)
+    XCTAssertEqual(coordinator.phase, initialPhase)
+    XCTAssertNil(delegate.workbenchStore)
+
     let peekScene = RSSMenuBarPeekScene(
       coordinator: coordinator,
       accentPalette: .system,

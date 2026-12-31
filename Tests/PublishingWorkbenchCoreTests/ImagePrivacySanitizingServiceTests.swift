@@ -54,6 +54,19 @@ final class ImagePrivacySanitizingServiceTests: XCTestCase {
     XCTAssertEqual(result.sanitizedInspection.pixelWidth, 7)
   }
 
+  func testPNGTextIsDetectedAndRemovedWithoutChangingPixels() throws {
+    let directory = try makeTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let source = directory.appendingPathComponent("private.png")
+    let destination = directory.appendingPathComponent("clean.png")
+    try writeFixture(to: source, type: .png, includesPrivateMetadata: true)
+    XCTAssertTrue(try service.inspect(at: source).sensitiveMetadata.contains(.formatMetadata))
+    let result = try service.sanitize(at: source, to: destination)
+    XCTAssertFalse(result.sanitizedInspection.requiresSanitization)
+    XCTAssertEqual(result.sanitizedInspection.pixelWidth, 7)
+    XCTAssertNil(try Data(contentsOf: destination).range(of: Data("Synthetic Author".utf8)))
+  }
+
   func testRejectsInPlaceAndExistingDestinations() throws {
     let directory = try makeTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -108,7 +121,9 @@ final class ImagePrivacySanitizingServiceTests: XCTestCase {
         nil
       ))
     var properties: [CFString: Any] = [kCGImagePropertyOrientation: 6]
-    if includesPrivateMetadata {
+    if includesPrivateMetadata && type == .png {
+      properties[kCGImagePropertyPNGDictionary] = [kCGImagePropertyPNGAuthor: "Synthetic Author"]
+    } else if includesPrivateMetadata {
       properties[kCGImagePropertyGPSDictionary] = [
         kCGImagePropertyGPSLatitude: 31.2304,
         kCGImagePropertyGPSLatitudeRef: "N",

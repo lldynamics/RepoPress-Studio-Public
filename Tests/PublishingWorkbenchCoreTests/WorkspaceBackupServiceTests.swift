@@ -1146,6 +1146,118 @@ final class WorkspaceBackupServiceTests: XCTestCase {
     )
   }
 
+  @MainActor
+  func testRSSOnlyRestoreUpgradesInterruptedVersionNineHistoryWithoutRestartingIt() async throws {
+    let root = try TestWorkbenchFactory.temporaryDirectoryURL(prefix: "RSSLegacyRestore")
+    let suite = "RSSLegacyRestore.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer {
+      defaults.removePersistentDomain(forName: suite)
+      try? FileManager.default.removeItem(at: root)
+    }
+    let source = root.appendingPathComponent("Source/reader.sqlite")
+    let database = try populatedRSSDatabase(at: source, feedTitle: "History", articleID: "saved")
+    let directory = try XCTUnwrap(URL(string: "https://example.com/"))
+    var feed = try XCTUnwrap(database.feeds().first)
+    feed.siteURL = directory
+    try database.upsertFeed(feed)
+    var job = RSSHistoryBackfillProgress(
+      feedID: feed.id, feedURL: feed.url, directoryURL: directory)
+    job.candidates = ["saved", "remaining"].map {
+      RSSHistoryBackfillCandidate(url: directory.appendingPathComponent($0), title: $0)
+    }
+    job.pendingPages = []
+    job.status = .fetching
+    job.nextIndex = 1
+    job.addedCount = 1
+    job.fullTextSuccessCount = 1
+    try database.saveHistoryBackfillProgress(job)
+    // The previous schema lacks highlight offsets and the original job has no failure ledger.
+    try database.withLock {
+      try database.executeUnlocked(
+        """
+        ALTER TABLE rss_article_highlights DROP COLUMN source_offset;
+        ALTER TABLE rss_article_highlights DROP COLUMN source_version;
+        DROP TABLE rss_history_failures;
+        UPDATE rss_history_jobs SET checkpoint_json = json_remove(
+          checkpoint_json, '$.failureLedgerInitialized', '$.completedDiscoveryCount');
+        PRAGMA user_version = 9;
+        """)
+    }
+    let service = WorkspaceBackupService()
+    let profile = SiteProfile.defaultProfile
+    let archive = root.appendingPathComponent("RSS.psworkspacebackup")
+    let live = root.appendingPathComponent("Live")
+    let persistence = live.appendingPathComponent("workbench.json")
+    let restored = live.appendingPathComponent("RSSReader/reader.sqlite")
+    let backup = try service.createBackup(
+      at: archive,
+      snapshot: WorkbenchSnapshot(
+        profiles: [profile], activeProfileID: profile.id, drafts: [], releaseRecords: []),
+      knowledgeRootURL: root.appendingPathComponent("KnowledgeLibrary"),
+      rssDatabaseURL: source, applicationVersion: "test", selectedCategories: [.rssReader])
+    XCTAssertEqual(backup.rssArticleCount, 1)
+    XCTAssertEqual(
+      try service.inspectSelectiveRestore(at: archive).availableCategories, [.rssReader])
+    let staged = try service.stageSelectiveRestore(
+      from: archive, categories: [.rssReader],
+      to: root.appendingPathComponent("staged.psworkspacebackup"))
+    _ = try service.stageRestore(from: staged.stagedPackageURL, persistenceFileURL: persistence)
+    let outcome = try service.applyPendingRestore(
+      persistenceFileURL: persistence,
+      knowledgeRootURL: live.appendingPathComponent("KnowledgeLibrary"),
+      rssDatabaseURL: restored,
+      attachmentRootURL: live.appendingPathComponent("ManagedAttachments"),
+      currentApplicationVersion: "test")
+    XCTAssertNotNil(outcome)
+    let reader = RSSReaderStore(fileURL: restored, userDefaults: defaults)
+    let installed = try XCTUnwrap(reader.database)
+    XCTAssertEqual(
+      try installed.scalarInt("PRAGMA user_version;"), RSSReaderDatabase.currentSchemaVersion)
+    XCTAssertEqual(try installed.articles().map(\.id), ["saved"])
+    XCTAssertEqual(try installed.scalarInt("SELECT COUNT(*) FROM rss_article_highlights;"), 1)
+    XCTAssertNil(reader.historyBackfillProgress)
+    XCTAssertFalse(reader.isHistoryBackfillRunning)
+    try reader.loadHistoryBackfillProgress(feedID: feed.id)
+    XCTAssertEqual(reader.historyBackfillProgress?.id, job.id)
+    XCTAssertEqual(reader.historyBackfillProgress?.status, .paused)
+    XCTAssertEqual(reader.historyBackfillProgress?.nextIndex, 1)
+    XCTAssertEqual(reader.historyBackfillProgress?.candidates, job.candidates)
+    XCTAssertEqual(try installed.historyBackfillProgress(feedID: feed.id)?.status, .fetching)
+    XCTAssertEqual(
+      try installed.scalarInt(
+        "SELECT COUNT(*) FROM sqlite_master WHERE name='rss_history_failures';"), 0)
+
+    let transport = RSSHistoryBackfillService(
+      limits: .init(requestDelay: 0),
+      downloadOperation: { url in
+        if url.path == "/robots.txt" { throw RSSReaderError.httpStatus(404) }
+        guard url.path == "/remaining" else {
+          XCTFail("The completed item and the directory must not be fetched again")
+          throw RSSReaderError.httpStatus(404)
+        }
+        let text = String(
+          repeating:
+            "<p>New article with a readable paragraph about local backups and restoring user notes.</p>",
+          count: 20)
+        return RSSArticlePageDownload(
+          data: Data("<html><body><article>\(text)</article></body></html>".utf8),
+          sourceURL: url, resolvedURL: url, mimeType: "text/html")
+      }, waitOperation: { _ in })
+    await reader.runHistoryBackfill(feedID: feed.id, directoryURL: directory, service: transport)
+    let reopened = RSSReaderStore(fileURL: restored, userDefaults: defaults)
+    try reopened.loadHistoryBackfillProgress(feedID: feed.id)
+    let completed = try XCTUnwrap(reopened.historyBackfillProgress)
+    XCTAssertEqual(completed.id, job.id)
+    XCTAssertEqual(completed.status, .completed, completed.message)
+    XCTAssertEqual(completed.nextIndex, 2)
+    XCTAssertEqual(completed.addedCount, 2)
+    XCTAssertEqual(completed.fullTextSuccessCount, 2)
+    XCTAssertEqual(try reopened.database?.articles().count, 2)
+    XCTAssertEqual(try database.scalarInt("PRAGMA user_version;"), 9)
+    XCTAssertEqual(try database.historyBackfillProgress(feedID: feed.id)?.nextIndex, 1)
+  }
+
   func testV2BackupIncludesInspectsAndRestoresRSSSnapshot() throws {
     let rootURL = try TestWorkbenchFactory.temporaryDirectoryURL(
       prefix: "WorkspaceBackupRSSV2"
@@ -2385,7 +2497,7 @@ final class WorkspaceExchangeCodecTests: XCTestCase {
   }
 
   func testCustomWordGoalSurvivesExchangeEncodingAndImport() throws {
-    let decoded = try WorkspaceExchangeCodec.decode(fixture())
+    let decoded = try WorkspaceExchangeCodec.decode(WorkspaceExchangeImportFixture.data())
     XCTAssertNil(decoded.payload.drafts.first?.targetWordCount)
     var payload = decoded.payload
     payload.drafts[0].targetWordCount = 2300
@@ -2412,7 +2524,7 @@ final class WorkspaceExchangeCodecTests: XCTestCase {
   }
 
   func testImportPreparationAssignsNewIDsAndStagesAttachmentBytes() throws {
-    let package = try WorkspaceExchangeCodec.decode(fixture())
+    let package = try WorkspaceExchangeCodec.decode(WorkspaceExchangeImportFixture.data())
     let temporaryRoot = FileManager.default.temporaryDirectory
       .appendingPathComponent("WorkspaceExchangeCodecTests-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: temporaryRoot) }
@@ -2465,7 +2577,7 @@ final class WorkspaceExchangeCodecTests: XCTestCase {
 
   @MainActor
   func testWorkbenchStoreImportPersistsNewDraftAndAttachment() async throws {
-    let data = try fixture()
+    let data = try WorkspaceExchangeImportFixture.data()
     let package = try WorkspaceExchangeCodec.decode(data)
     let sourceProfileID = try XCTUnwrap(package.payload.profiles.first?.id)
     let sourceDraft = try XCTUnwrap(package.payload.drafts.first)

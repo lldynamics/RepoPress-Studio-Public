@@ -464,7 +464,44 @@
       ...result.lines.map(line => line.kind === 'skipped' ? '… ' + line.text + ui(" 行 …") : marks[line.kind] + line.text)].join('\n');
   }
 
+  // An explicit, confirmed logout owns the origin's offline data. Expiration
+  // and transient network errors must leave unsent changes recoverable.
+  async function clearPairedContent({ stash, session, reader, host = globalThis }) {
+    const results = await Promise.allSettled([
+      (async () => {
+        const db = await stash.openDB();
+        if (!db && host.indexedDB) throw new Error('Draft storage unavailable');
+        if (db) await new Promise((resolve, reject) => {
+          const tx = db.transaction('drafts', 'readwrite');
+          tx.oncomplete = resolve;
+          tx.onabort = tx.onerror = reject;
+          tx.objectStore('drafts').clear();
+        });
+      })(),
+      (async () => { await host.caches?.delete('repopress-pending-share-v1'); })(),
+      (async () => { await reader?.clearAll(); })(),
+      (async () => {
+        const storage = host.localStorage;
+        let failed = false;
+        for (const key of Object.keys(storage)) {
+          if (/^repopress\.(?:standalone\.)?rememberedBrowser$/u.test(key) ||
+              key === 'repopress.offlineCaptureQueue' || key === 'repopress.offline.readingActions' ||
+              ['repopress.idbStash.', 'repopress.offlineCaptureQueue.', 'repopress.studio.offline.']
+                .some(prefix => key.startsWith(prefix))) {
+            try { storage.removeItem(key); } catch { failed = true; }
+          }
+        }
+        if (failed) throw new Error('Browser storage unavailable');
+      })(),
+      (async () => {
+        if (!session.clearPaired()) throw new Error('Session storage unavailable');
+      })()
+    ]);
+    return results.every(result => result.status === 'fulfilled');
+  }
+
   const exported = {
+    clearPairedContent,
     restorePreview,
     COPY_FIELDS,
     planArticleMerge,

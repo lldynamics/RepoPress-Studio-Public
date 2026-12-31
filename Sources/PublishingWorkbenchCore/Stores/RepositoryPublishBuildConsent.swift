@@ -4,6 +4,18 @@ import Foundation
 /// is detached. A declined or stale request cannot restart an operation.
 @MainActor
 enum RepositoryPublishBuildConsent {
+  static func runDetached<Value: Sendable>(
+    _ operation: @escaping @Sendable () throws -> Value
+  ) async throws -> Value {
+    try Task.checkCancellation()
+    let task = Task.detached(priority: .userInitiated, operation: operation)
+    return try await withTaskCancellationHandler {
+      try await task.value
+    } onCancel: {
+      task.cancel()
+    }
+  }
+
   static func perform<Value: Sendable>(
     profile: SiteProfile, store: WorkbenchStore,
     handler: RepositoryPublishBuildConsentHandler?,
@@ -15,12 +27,7 @@ enum RepositoryPublishBuildConsent {
       guard store.activeProfile == profile else {
         throw RepositoryPublishBuildAuthorizationError.cancelled
       }
-      let task = Task.detached(priority: .userInitiated) { try operation(authorization) }
-      let value = try await withTaskCancellationHandler {
-        try await task.value
-      } onCancel: {
-        task.cancel()
-      }
+      let value = try await runDetached { try operation(authorization) }
       if checksResultContext {
         try Task.checkCancellation()
         guard store.activeProfile == profile else {

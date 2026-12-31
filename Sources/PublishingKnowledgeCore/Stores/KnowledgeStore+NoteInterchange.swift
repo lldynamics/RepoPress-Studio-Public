@@ -16,9 +16,13 @@ public struct KnowledgeNotePackagePreview: Identifiable, Sendable {
 extension KnowledgeStore {
   /// An independent reader can load the complete active inventory before the main
   /// window has opened. The database omits recycled documents and archived notes.
-  package func activeDocumentInventory() async throws -> [KnowledgeDocument] {
+  package func activeDocumentInventory(
+    documentID: UUID? = nil, page: (updatedFirst: Bool, limit: Int, offset: Int)? = nil
+  ) async throws -> [KnowledgeDocument] {
     let service = service
-    return try await performKnowledgeLibraryIO { try service.database().documents() }
+    return try await performKnowledgeLibraryIO {
+      try service.database().documents(documentID: documentID, page: page)
+    }
   }
 
   package func activeEditableNote(id: UUID) async throws -> KnowledgeNote? {

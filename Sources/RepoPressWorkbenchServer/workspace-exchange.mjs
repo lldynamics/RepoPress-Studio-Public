@@ -1,3 +1,4 @@
+import { validatedExchangeJSON } from './workspace-exchange-json.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { extname, basename } from 'node:path';
 import { WorkbenchError } from './errors.mjs';
@@ -66,15 +67,6 @@ export function canonicalJSONStringify(value) {
   return '{' + keys.map(k => `${JSON.stringify(k)}:${canonicalJSONStringify(value[k])}`).join(',') + '}';
 }
 
-function rejectNulls(value) {
-  if (value === null) throw new WorkbenchError(400, 'Workspace exchange package contains invalid null values.');
-  if (Array.isArray(value)) {
-    for (const item of value) rejectNulls(item);
-  } else if (typeof value === 'object') {
-    for (const child of Object.values(value)) rejectNulls(child);
-  }
-}
-
 function assertAllowedKeys(obj, required, optional = []) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
     throw new WorkbenchError(400, 'Invalid workspace exchange JSON object.');
@@ -119,36 +111,11 @@ function slugifyText(text) {
   return s.slice(0, 80) || 'imported-draft';
 }
 
-function extractRawPayloadJSONSlice(rawText) {
-  const idx = rawText.indexOf('"payload"');
-  if (idx < 0) return null;
-  const colon = rawText.indexOf(':', idx + 9);
-  if (colon < 0) return null;
-  let pos = colon + 1;
-  while (pos < rawText.length && /\s/u.test(rawText[pos])) pos += 1;
-  if (rawText[pos] !== '{') return null;
-  let depth = 0;
-  let inStr = false;
-  let escaped = false;
-  for (let i = pos; i < rawText.length; i += 1) {
-    const ch = rawText[i];
-    if (inStr) {
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') inStr = false;
-      continue;
-    }
-    if (ch === '"') { inStr = true; continue; }
-    if (ch === '{') depth += 1;
-    else if (ch === '}') {
-      depth -= 1;
-      if (depth === 0) return rawText.slice(pos, i + 1);
-    }
-  }
-  return null;
+export function decodeWorkspaceExchange(rawInput) {
+  return verifiedExchange(rawInput).pkg;
 }
 
-export function decodeWorkspaceExchange(rawInput) {
+function verifiedExchange(rawInput) {
   let rawBytes;
   if (Buffer.isBuffer(rawInput)) {
     rawBytes = rawInput;
@@ -172,15 +139,7 @@ export function decodeWorkspaceExchange(rawInput) {
     throw new WorkbenchError(413, 'Workspace exchange file is empty or exceeds the 16 MiB browser transfer limit.');
   }
 
-  const rawText = rawBytes.toString('utf8');
-  let pkg;
-  try {
-    pkg = JSON.parse(rawText);
-  } catch {
-    throw new WorkbenchError(400, 'The file is not valid JSON.');
-  }
-
-  rejectNulls(pkg);
+  const { pkg, rawSlice } = validatedExchangeJSON(rawBytes);
   assertAllowedKeys(pkg, ['manifest', 'payload']);
   const { manifest, payload } = pkg;
   assertAllowedKeys(manifest, ['format', 'version', 'createdAt', 'payloadSHA256', 'itemCounts']);
@@ -210,7 +169,6 @@ export function decodeWorkspaceExchange(rawInput) {
   const canonicalPayload = canonicalJSONStringify(payload);
   let hashOK = sha256Hex(Buffer.from(canonicalPayload, 'utf8')) === manifest.payloadSHA256;
   if (!hashOK && manifest.version === 3) {
-    const rawSlice = extractRawPayloadJSONSlice(rawText);
     if (rawSlice && sha256Hex(Buffer.from(rawSlice, 'utf8')) === manifest.payloadSHA256) {
       hashOK = true;
     }
@@ -361,7 +319,7 @@ export function decodeWorkspaceExchange(rawInput) {
     throw new WorkbenchError(400, 'Workspace exchange manifest itemCounts do not match payload.');
   }
 
-  return pkg;
+  return { pkg, previewSHA256: sha256Hex(rawBytes) };
 }
 
 function compareDraftAgainstLocal(incoming, existing) {
@@ -380,7 +338,7 @@ function compareDraftAgainstLocal(incoming, existing) {
 }
 
 export function previewWorkspaceExchange({ data, markdownStore }) {
-  const pkg = decodeWorkspaceExchange(data);
+  const { pkg, previewSHA256 } = verifiedExchange(data);
   const profileByID = new Map(pkg.payload.profiles.map(p => [p.id, p]));
 
   const existingSite = [];
@@ -452,6 +410,7 @@ export function previewWorkspaceExchange({ data, markdownStore }) {
   });
 
   return {
+    previewSHA256,
     manifest: pkg.manifest,
     profiles: pkg.payload.profiles,
     items,
@@ -468,6 +427,7 @@ export function previewWorkspaceExchange({ data, markdownStore }) {
 
 export async function importWorkspaceExchange({
   data,
+  previewSHA256,
   selectedDraftIDs = [],
   destination = 'localDraft',
   slugOverrides = {},
@@ -480,7 +440,10 @@ export async function importWorkspaceExchange({
     throw new WorkbenchError(400, 'Confirm importing the selected drafts from this workspace exchange package.');
   }
   const dest = destination === 'siteDraft' ? 'siteDraft' : 'localDraft';
-  const pkg = decodeWorkspaceExchange(data);
+  const { pkg, previewSHA256: actualDigest } = verifiedExchange(data);
+  if (previewSHA256 !== actualDigest) {
+    throw new WorkbenchError(409, 'The exchange file changed. Preview the package again before importing.');
+  }
 
   const selectedSet = Array.isArray(selectedDraftIDs) && selectedDraftIDs.length
     ? new Set(selectedDraftIDs.map(id => String(id || '').trim()).filter(Boolean))
@@ -511,7 +474,7 @@ export async function importWorkspaceExchange({
       if (!database) {
         throw new WorkbenchError(403, 'Importing as local drafts requires a persistent database.');
       }
-      const created = markdownStore.create(title, randomUUID(), { localDraft: true });
+      const created = markdownStore.create(title, randomUUID(), { localDraft: true, isPrivate: draft.visibility === 'private' });
       const saved = markdownStore.save({
         id: created.id,
         version: created.version,

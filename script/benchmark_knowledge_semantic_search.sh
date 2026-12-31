@@ -6,7 +6,7 @@ OUTPUT_PATH="${KNOWLEDGE_SEMANTIC_SEARCH_BENCHMARK_OUTPUT:-$ROOT_DIR/.build/benc
 ITERATIONS="${KNOWLEDGE_SEMANTIC_SEARCH_BENCHMARK_ITERATIONS:-5}"
 SIZES="${KNOWLEDGE_SEMANTIC_SEARCH_BENCHMARK_SIZES:-1000,10000,50000}"
 BUILD_CONFIGURATION="${KNOWLEDGE_SEMANTIC_SEARCH_BENCHMARK_CONFIGURATION:-debug}"
-SCRATCH_PATH="${KNOWLEDGE_SEMANTIC_SEARCH_BENCHMARK_SCRATCH:-/private/tmp/repopress-knowledge-semantic-benchmark-$$}"
+SCRATCH_PATH="${KNOWLEDGE_SEMANTIC_SEARCH_BENCHMARK_SCRATCH:-}"
 
 usage() {
   printf '%s\n' \
@@ -89,6 +89,10 @@ case "$OUTPUT_PATH" in
   /*) ;;
   *) OUTPUT_PATH="$ROOT_DIR/$OUTPUT_PATH" ;;
 esac
+if [[ -z "$SCRATCH_PATH" ]]; then
+  mkdir -p "$ROOT_DIR/.build/tmp"
+  SCRATCH_PATH="$(mktemp -d "$ROOT_DIR/.build/tmp/knowledge-semantic.XXXXXXXX")"
+fi
 case "$SCRATCH_PATH" in
   /*) ;;
   *) SCRATCH_PATH="$ROOT_DIR/$SCRATCH_PATH" ;;
@@ -134,7 +138,6 @@ env \
   swift test \
     --configuration "$BUILD_CONFIGURATION" \
     --scratch-path "$SWIFT_SCRATCH" \
-    --disable-sandbox \
     --filter KnowledgeSemanticSearchBenchmarkTests/testSemanticSearchBaseline
 
 python3 - "$OUTPUT_PATH" "$ITERATIONS" "$SIZES" <<'PY'

@@ -13,8 +13,6 @@ private final class KeychainTokenMutationCoordinator: @unchecked Sendable {
 
   private let lock = NSRecursiveLock()
 
-  private init() {}
-
   func synchronized<T>(_ operation: () throws -> T) rethrows -> T {
     lock.lock()
     defer { lock.unlock() }
@@ -53,6 +51,7 @@ public final class KeychainTokenStore: @unchecked Sendable {
   private let service: String
   private let accountPrefix: String
   private let allowsAuthenticationInteraction: Bool
+  private let mutations: KeychainTokenMutationCoordinator
   private let inMemoryBackend: InMemoryTokenBackend?
   private let deletionStatusOverrideForTesting: (@Sendable (String) -> OSStatus?)?
 
@@ -92,6 +91,7 @@ public final class KeychainTokenStore: @unchecked Sendable {
     self.service = service
     self.accountPrefix = accountPrefix
     self.allowsAuthenticationInteraction = allowsAuthenticationInteraction
+    self.mutations = inMemory ? KeychainTokenMutationCoordinator() : .shared
     self.inMemoryBackend = inMemory ? InMemoryTokenBackend() : nil
     self.deletionStatusOverrideForTesting = deletionStatusOverrideForTesting
   }
@@ -215,7 +215,7 @@ public final class KeychainTokenStore: @unchecked Sendable {
     _ token: String,
     for profile: SiteProfile
   ) throws -> KeychainTokenMutationReport {
-    return try KeychainTokenMutationCoordinator.shared.synchronized {
+    return try mutations.synchronized {
       try saveToken(
         token,
         for: profile,
@@ -243,7 +243,7 @@ public final class KeychainTokenStore: @unchecked Sendable {
   public func deleteRepositoryToken(
     for profile: SiteProfile
   ) throws -> KeychainTokenMutationReport {
-    return try KeychainTokenMutationCoordinator.shared.synchronized {
+    return try mutations.synchronized {
       try deleteToken(
         for: profile,
         scope: .repository(profile.repositoryProvider),
@@ -306,7 +306,7 @@ public final class KeychainTokenStore: @unchecked Sendable {
     if let connectionID = profile.aiConnectionProfileID {
       return try saveAIToken(token, forConnectionProfileID: connectionID)
     }
-    return try KeychainTokenMutationCoordinator.shared.synchronized {
+    return try mutations.synchronized {
       try saveToken(token, forAccount: aiCredentialAccount(for: profile))
       // See saveRepositoryToken(_:for:). The scoped item is authoritative;
       // stale unscoped cleanup must not invalidate the completed save.
@@ -326,7 +326,7 @@ public final class KeychainTokenStore: @unchecked Sendable {
   public func deleteLegacyAIToken(
     for profile: SiteProfile
   ) throws -> KeychainTokenMutationReport {
-    return try KeychainTokenMutationCoordinator.shared.synchronized {
+    return try mutations.synchronized {
       try deleteToken(forAccount: aiCredentialAccount(for: profile))
       return KeychainTokenMutationReport()
     }
@@ -337,7 +337,7 @@ public final class KeychainTokenStore: @unchecked Sendable {
     _ token: String,
     forConnectionProfileID id: UUID
   ) throws -> KeychainTokenMutationReport {
-    try KeychainTokenMutationCoordinator.shared.synchronized {
+    try mutations.synchronized {
       try saveToken(
         token,
         forAccountIdentifier: aiConnectionProfileAccountIdentifier(id)
@@ -371,11 +371,11 @@ public final class KeychainTokenStore: @unchecked Sendable {
   public func deleteAIToken(
     for profile: SiteProfile
   ) throws -> KeychainTokenMutationReport {
-    if let connectionID = profile.aiConnectionProfileID {
-      return try deleteAIToken(forConnectionProfileID: connectionID)
-    }
-    return try KeychainTokenMutationCoordinator.shared.synchronized {
+    try mutations.synchronized {
       try deleteToken(forAccount: aiCredentialAccount(for: profile))
+      if let id = profile.aiConnectionProfileID {
+        return try deleteAIToken(forConnectionProfileID: id)
+      }
       let cleanupIssues = [
         legacyCleanupIssue("legacy unscoped AI credential") {
           try deleteToken(for: profile)
@@ -389,7 +389,7 @@ public final class KeychainTokenStore: @unchecked Sendable {
   public func deleteAIToken(
     forConnectionProfileID id: UUID
   ) throws -> KeychainTokenMutationReport {
-    try KeychainTokenMutationCoordinator.shared.synchronized {
+    try mutations.synchronized {
       try deleteToken(forAccountIdentifier: aiConnectionProfileAccountIdentifier(id))
       return KeychainTokenMutationReport()
     }
@@ -419,7 +419,7 @@ public final class KeychainTokenStore: @unchecked Sendable {
     to scope: KeychainTokenScope,
     deleteLegacyToken: Bool = true
   ) throws -> Bool {
-    try KeychainTokenMutationCoordinator.shared.synchronized {
+    try mutations.synchronized {
       if try token(for: profile, scope: scope) != nil {
         if deleteLegacyToken, try token(for: profile) != nil {
           try deleteToken(for: profile)
@@ -512,7 +512,7 @@ public final class KeychainTokenStore: @unchecked Sendable {
   }
 
   private func saveToken(_ token: String, forAccount account: String) throws {
-    try KeychainTokenMutationCoordinator.shared.synchronized {
+    try mutations.synchronized {
       if let inMemoryBackend {
         inMemoryBackend.saveToken(token, for: account)
         return
@@ -555,7 +555,7 @@ public final class KeychainTokenStore: @unchecked Sendable {
   }
 
   private func deleteToken(forAccount account: String) throws {
-    try KeychainTokenMutationCoordinator.shared.synchronized {
+    try mutations.synchronized {
       if let status = deletionStatusOverrideForTesting?(account) {
         throw KeychainTokenStoreError.unhandledStatus(status)
       }

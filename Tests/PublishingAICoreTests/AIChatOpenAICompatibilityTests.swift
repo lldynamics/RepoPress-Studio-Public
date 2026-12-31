@@ -4,6 +4,124 @@ import XCTest
 @testable import PublishingAICore
 
 final class AIChatOpenAICompatibilityTests: XCTestCase {
+  func testLunaWireContractForLegacySelectionsAndBudgetLimits() throws {
+    let client = mockClient()
+    let current = config(model: "gpt-4.1-mini-2025-04-14")
+    XCTAssertEqual(client.requestTokenBudget(for: current).contextWindow, 1_050_000)
+    XCTAssertEqual(current.capabilitySupport(for: .structuredOutput), .supported)
+    XCTAssertEqual(current.capabilitySupport(for: .toolCalling), .supported)
+    XCTAssertEqual(current.capabilitySupport(for: .visionInput), .supported)
+    XCTAssertEqual(current.capabilitySupport(for: .reasoningControl), .supported)
+    for mode in [AIChatTransportMode.streaming, .nonStreaming] {
+      for effort: String? in [nil, "none", "low", "medium", "high", "invalid"] {
+        let request = AIChatCompletionRequest(
+          model: "gpt-4.1", messages: [.init(role: "user", content: "Return JSON")],
+          temperature: 0.3, maximumOutputTokens: 150_000, reasoningEffort: effort,
+          responseFormat: .jsonObject)
+        let payload = try object(
+          client.prepareRequest(
+            request, config: current, purpose: .interactiveChat, mode: mode
+          ).encodedBody)
+        let expected = effort == "invalid" ? "none" : (effort ?? "none")
+        XCTAssertEqual(payload["model"] as? String, "gpt-6-luna")
+        XCTAssertEqual(payload["max_completion_tokens"] as? Int, 128_000)
+        XCTAssertNil(payload["max_tokens"])
+        XCTAssertEqual(payload["reasoning_effort"] as? String, expected)
+        XCTAssertEqual(payload["temperature"] as? Double, expected == "none" ? 0.3 : nil)
+        XCTAssertEqual(
+          (payload["response_format"] as? [String: Any])?["type"] as? String, "json_object")
+        XCTAssertEqual(payload["stream"] as? Bool, mode == .streaming ? true : nil)
+      }
+    }
+    let reduced = try client.normalizedRequest(
+      AIChatCompletionRequest(
+        model: "gpt-6-luna", messages: [.init(role: "user", content: "Short")]),
+      config: current, purpose: .utilityTask,
+      modelLimits: .init(contextWindow: 512, maxOutputTokens: 32))
+    XCTAssertEqual(reduced.maximumOutputTokens, 32)
+  }
+
+  func testLunaForcesNoneForFunctionsAndRespectsIntentionalTextOnlyReasoning() throws {
+    var current = config(model: "gpt-6-luna")
+    current.advancedSettings = .init(temperature: 0.4, reasoningPreference: .high)
+    var request = AIChatCompletionRequest(
+      model: current.model, messages: [.init(role: "user", content: "Fixture")])
+    func payload() throws -> [String: Any] {
+      try object(
+        mockClient().prepareRequest(
+          request, config: current, purpose: .interactiveChat, mode: .nonStreaming
+        ).encodedBody)
+    }
+    let text = try payload()
+    XCTAssertEqual(text["reasoning_effort"] as? String, "high")
+    XCTAssertNil(text["temperature"])
+    request.tools = [
+      .init(function: .init(name: "fixture", parameters: .object(["type": .string("object")])))
+    ]
+    request.toolChoice = .required
+    request.reasoningEffort = "medium"
+    let tools = try payload()
+    XCTAssertEqual(tools["reasoning_effort"] as? String, "none")
+    XCTAssertEqual(tools["tool_choice"] as? String, "required")
+    XCTAssertEqual((tools["tools"] as? [Any])?.count, 1)
+    XCTAssertNil(tools["max_tokens"])
+    XCTAssertEqual(tools["max_completion_tokens"] as? Int, 2_048)
+    XCTAssertNil(tools["thinking"])
+  }
+
+  func testManuallySelectedLunaOnOfficialEndpointUsesTheLunaProtocol() throws {
+    var current = config(model: "gpt-6-luna", baseURL: "https://api.openai.com:443/v1/")
+    current.preset = .custom
+    let request = AIChatCompletionRequest(
+      model: current.model, messages: [.init(role: "user", content: "Fixture")])
+    let payload = try object(
+      mockClient().prepareRequest(
+        request, config: current, purpose: .utilityTask, mode: .nonStreaming
+      ).encodedBody)
+    XCTAssertEqual(payload["model"] as? String, "gpt-6-luna")
+    XCTAssertEqual(payload["reasoning_effort"] as? String, "none")
+    XCTAssertEqual(payload["max_completion_tokens"] as? Int, 2048)
+    XCTAssertNil(payload["max_tokens"])
+  }
+
+  func testLunaDiscoveryAndSameNamedGatewayRemainSeparate() throws {
+    let data = Data(
+      #"{"data":[{"id":"gpt-4.1-mini"},{"id":"gpt-4.1-2025-04-14"},{"id":"gpt-6-luna"},{"id":"other"}]}"#
+        .utf8)
+    let discovery = AIModelDiscoveryService(
+      transport: CompatibilityMockTransport(status: 200, body: "{}"))
+    let official = config(model: "gpt-6-luna")
+    let models = discovery.parseModels(from: data, config: official)
+    XCTAssertEqual(Set(models.map(\.id)), ["gpt-6-luna", "other"])
+    let luna = try XCTUnwrap(models.first { $0.id == official.model })
+    XCTAssertTrue(luna.isReasoning && luna.isVision)
+    XCTAssertEqual(luna.contextWindow, 1_050_000)
+    XCTAssertEqual(luna.maxOutputTokens, 128_000)
+    XCTAssertEqual(luna.inputPricePerMillionUSD, 0.1)
+    XCTAssertEqual(luna.outputPricePerMillionUSD, 0.5)
+    for id in ["gpt-4.1", "gpt-4.1-mini", "gpt-6-luna"] {
+      let gateway = config(model: id, baseURL: "https://gateway.example/v1")
+      let candidates = discovery.parseModels(from: data, config: gateway)
+      XCTAssertEqual(candidates.count, 4)
+      XCTAssertNil(candidates.first { $0.id == "gpt-6-luna" }?.inputPricePerMillionUSD)
+      let client = mockClient()
+      XCTAssertEqual(
+        client.requestTokenBudget(for: gateway).contextWindow, id == "gpt-6-luna" ? 8192 : 128_000)
+      let request = AIChatCompletionRequest(
+        model: id, messages: [.init(role: "user", content: "Fixture")], temperature: 0.5,
+        maximumOutputTokens: 61)
+      let payload = try object(
+        client.prepareRequest(
+          request, config: gateway, purpose: .utilityTask, mode: .nonStreaming
+        ).encodedBody)
+      XCTAssertEqual(payload["model"] as? String, id)
+      XCTAssertEqual(payload["max_tokens"] as? Int, 61)
+      XCTAssertNil(payload["max_completion_tokens"])
+      XCTAssertNil(payload["reasoning_effort"])
+      XCTAssertEqual(payload["temperature"] as? Double, 0.5)
+    }
+  }
+
   func testBoundedUtilityCopyDisablesRecoveryWithoutChangingOriginalClient() {
     let original = mockClient()
     let bounded = original.disablingAutomaticRecovery()
@@ -39,7 +157,9 @@ final class AIChatOpenAICompatibilityTests: XCTestCase {
   }
 
   func testUnknownAndGPTNamesRetainLegacyParametersIncludingExplicitNone() throws {
-    for model in ["o3-future", "o3-2099-01-01", "o30", "gpt-5.2", "gpt-6.1-sol", "gpt-4.1-mini"] {
+    for model in [
+      "o3-future", "o3-2099-01-01", "o30", "gpt-5.2", "gpt-6.1-sol", "gpt-4.1-mini-future",
+    ] {
       let request = AIChatCompletionRequest(
         model: model, messages: [AIChatMessage(role: "user", content: "ping")],
         temperature: 0.3, maximumOutputTokens: 8, reasoningEffort: "none")

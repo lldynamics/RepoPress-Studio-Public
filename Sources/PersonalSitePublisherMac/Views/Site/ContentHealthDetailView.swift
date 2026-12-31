@@ -657,16 +657,12 @@ struct ContentHealthDetailView: View {
         recordMaintenance: { _ = store.recordMaintenanceOperation(for: $0) },
         sendMaintenanceToAI: { item in Task { await store.sendMaintenanceActionToAI(item) } },
         slugResolution: { draftID in
-          let hasDuplicatePath =
-            articlePresentation.map { presentation in
-              guard let row = presentation.rowByDraftID[draftID] else { return false }
-              return presentation.duplicateMarkdownPaths.contains(row.normalizedMarkdownPath)
-            } ?? false
+          let isDuplicate = articlePresentation?.duplicatePathDraftIDs.contains(draftID) == true
           let impact = snapshot.slugChangeImpacts[draftID]
-          guard hasDuplicatePath || impact != nil else { return nil }
+          guard isDuplicate || impact != nil else { return nil }
           return AnyView(
             VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
-              if hasDuplicatePath {
+              if isDuplicate {
                 AccessibleStatusMessage(
                   message: "多篇文章映射到同一路径，请先修正路径冲突再发布。", severity: .warning)
               }

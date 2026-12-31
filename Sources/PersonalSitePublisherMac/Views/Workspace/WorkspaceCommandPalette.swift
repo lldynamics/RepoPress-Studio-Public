@@ -4,8 +4,9 @@ import PublishingWorkbenchCore
 import SwiftUI
 
 struct WorkspaceCommandPalette: View {
-  @Environment(\.workbenchAccentColor) private var workbenchAccentColor
+  @AppStorage private var searchHistoryData: Data
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.workspaceWindowSession) private var windowSession
   @Environment(\.openSettings) private var openSettings
   @Environment(\.settingsWorkspaceCommandAction) private var settingsWorkspaceCommandAction
   @WorkspaceModuleVisibilityStorage private var moduleVisibility
@@ -68,6 +69,9 @@ struct WorkspaceCommandPalette: View {
     _commandPresentation = ObservedObject(wrappedValue: store.commandPresentation)
     draftListState = store.draftList
     _publishing = ObservedObject(wrappedValue: store.publishing)
+    _searchHistoryData = AppStorage(
+      wrappedValue: Data(),
+      WorkspacePaletteSearchHistory.storageKey(workspacePath: store.browserWorkspacePath))
     _query = State(initialValue: initialArticleSearch?.query ?? "")
     _scope = State(initialValue: initialArticleSearch == nil ? .all : .articles)
     _articleScope = State(initialValue: initialArticleSearch?.scope ?? .allDrafts)
@@ -76,49 +80,20 @@ struct WorkspaceCommandPalette: View {
   var body: some View {
     let snapshot = makeSnapshot()
     VStack(spacing: 0) {
-      HStack(spacing: WorkbenchSpacing.card) {
-        Image(systemName: "magnifyingglass")
-          .foregroundStyle(isSearchFocused ? workbenchAccentColor : WorkbenchTheme.secondaryText)
-        TextField(
-          String(localized: "搜索内容、AI 功能、工作区或命令…"),
-          text: $query
-        )
-        .textFieldStyle(.plain)
-        .font(.workbenchTitle3)
-        .focused($isSearchFocused)
-        .accessibilityLabel(String(localized: "搜索内容、AI 功能、工作区或命令…"))
-        .accessibilityIdentifier("workspace-command-palette-query")
-        .onSubmit { performSelectedResult(in: orderedResults) }
-        if !query.isEmpty {
-          Button {
-            query = ""
-            isSearchFocused = true
-          } label: {
-            Image(systemName: "xmark.circle.fill")
-              .foregroundStyle(.workbenchSecondary)
-              .padding(2)
-              .contentShape(Rectangle())
-          }
-          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
-          .help(String(localized: "清除搜索"))
-          .accessibilityLabel(String(localized: "清除搜索"))
-          .accessibilityIdentifier("workspace-command-palette-clear-query")
-        }
-        Text("⇧⌘K").workbenchShortcutKeycap()
-        Button {
-          dismiss()
-        } label: {
-          Label("关闭", systemImage: "xmark")
-            .labelStyle(.iconOnly)
-            .frame(width: 28, height: 28)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(WorkbenchFocusRingButtonStyle())
-        .help(String(localized: "关闭"))
-        .accessibilityLabel("关闭")
-        .accessibilityIdentifier("workspace-command-palette-close")
+      WorkspaceCommandPaletteQueryBar(query: $query, isSearchFocused: $isSearchFocused) {
+        performSelectedResult(in: orderedResults)
       }
-      .padding(WorkbenchSpacing.content)
+      if normalizedQuery.isEmpty {
+        WorkspacePaletteRecentSearches(
+          data: $searchHistoryData, siteID: publishing.activeProfileID,
+          moduleVisibility: moduleVisibility, refocus: { isSearchFocused = true }
+        ) { entry in
+          scope = entry.scope
+          articleScope = entry.articleScope
+          query = entry.query
+          isSearchFocused = true
+        }
+      }
 
       Picker("搜索范围", selection: $scope) {
         ForEach(WorkspaceUnifiedSearchScope.availableScopes(for: moduleVisibility)) { scope in
@@ -151,14 +126,17 @@ struct WorkspaceCommandPalette: View {
             if !snapshot.commands.isEmpty {
               paletteSection(String(localized: "命令")) {
                 ForEach(snapshot.commands) { command in
-                  row(
-                    id: commandResultID(command),
-                    title: command.title,
-                    detail: command.detail,
-                    systemImage: command.systemImage,
-                    shortcut: command.shortcut,
-                    action: command.action
-                  )
+                  HStack(spacing: WorkbenchSpacing.tight) {
+                    row(
+                      id: commandResultID(command),
+                      title: command.title,
+                      detail: command.detail,
+                      systemImage: command.systemImage,
+                      shortcut: command.shortcut,
+                      action: command.action
+                    )
+                    PaletteFavoriteButton(store: store, command: command)
+                  }
                 }
               }
             }
@@ -338,7 +316,7 @@ struct WorkspaceCommandPalette: View {
     .sheet(isPresented: $isBatchReplacePresented) {
       MarkdownBatchFindReplacePanel(
         store: store,
-        siteProfileID: articleScope == .currentSite ? publishing.activeProfileID : nil
+        siteProfileID: articleScope == .allSites ? nil : publishing.activeProfileID
       )
     }
     .onKeyPress(.downArrow) {
@@ -420,7 +398,7 @@ struct WorkspaceCommandPalette: View {
       effectiveScope.includesSettings
       ? WorkspaceUnifiedSearchPresentation.matchingSettings(
         query: normalized,
-        recentItemIDs: recentSettingsItemIDList,
+        recentItemIDs: WorkspacePaletteRecentIDs.list(recentSettingsItemIDs),
         moduleVisibility: moduleVisibility
       )
       : []
@@ -537,7 +515,7 @@ struct WorkspaceCommandPalette: View {
         detail: String(localized: "预览并安全替换多篇文章的正文"),
         systemImage: "arrow.triangle.2.circlepath"
       ) {
-        articleScope = .allSites
+        articleScope = .currentSite
         isBatchReplacePresented = true
       },
       registeredAutomationCommand(.createDraft, shortcut: "⌘N") {
@@ -695,8 +673,7 @@ struct WorkspaceCommandPalette: View {
         id: "ai:open-chat",
         title: String(localized: "打开 AI 助手"),
         detail: String(localized: "在右侧继续当前文章的对话"),
-        systemImage: "sparkles",
-        shortcut: "⌥⌘A"
+        systemImage: "sparkles", shortcut: "⌥⌘A"
       ) {
         onOpenAI(contextDraftID, nil)
         dismiss()
@@ -704,32 +681,29 @@ struct WorkspaceCommandPalette: View {
       at: min(3, items.count)
     )
 
-    return items
-  }
-
-  private func registeredAutomationCommand(
-    _ command: WorkbenchAutomationCommandID,
-    shortcut: String? = nil,
-    action: @escaping () -> Void
-  ) -> PaletteCommand {
-    guard let descriptor = WorkbenchAutomationRegistry.descriptor(for: command) else {
-      return PaletteCommand(
-        id: "automation:\(command.rawValue)",
-        title: command.rawValue,
-        detail: "",
-        systemImage: "questionmark.circle",
-        shortcut: shortcut,
-        action: action
-      )
+    if let windowSession {
+      items.append(
+        PaletteCommand(
+          id: "workspace:home", title: String(localized: "写作首页"),
+          detail: String(localized: "查看最近编辑、待发布、待核对和长期未更新的文章"),
+          systemImage: "house"
+        ) {
+          onSelectSection(.writing)
+          windowSession.writingTabsState.isShowingWritingHome = true
+          dismiss()
+        })
     }
-    return PaletteCommand(
-      id: "automation:\(command.rawValue)",
-      title: descriptor.title,
-      detail: descriptor.detail,
-      systemImage: descriptor.systemImage,
-      shortcut: shortcut,
-      action: action
-    )
+    items.append(
+      PaletteCommand(
+        id: "workspace:create-local", title: String(localized: "新建仅本地草稿"),
+        detail: String(localized: "先在本机写作，稍后再选择站点"), systemImage: "square.and.pencil"
+      ) {
+        store.createGeneralDraft()
+        if let draftID = store.selectedDraftID { onFocusDraft(draftID) }
+        dismiss()
+      })
+    return PaletteCommand.ranked(
+      items, by: store.writingPreferences[store.activeProfileID].commands)
   }
 
   private func paletteSection<Content: View>(
@@ -931,7 +905,7 @@ struct WorkspaceCommandPalette: View {
       shortcut: shortcut,
       detailLineLimit: detailLineLimit,
       identifierOverride: identifierOverride,
-      action: action
+      action: { activate(id: id, action: action) }
     )
   }
 
@@ -965,7 +939,28 @@ struct WorkspaceCommandPalette: View {
     else {
       return
     }
-    result.action()
+    activate(id: result.id, action: result.action)
+  }
+
+  private func activate(id: String, action: () -> Void) {
+    rememberSearch(opening: id)
+    action()
+  }
+
+  private func rememberSearch(opening id: String) {
+    guard !normalizedQuery.isEmpty, id != "action:view-all-articles" else { return }
+    let context = contextDraftID ?? commandPresentation.selectedDraftID
+    if let context, !store.allowsLocalSearchHistory(for: context) { return }
+    if id.hasPrefix("article:") {
+      let hits = articleSearch.snapshot.displayedHits
+      guard let hit = hits.first(where: { articleHitResultID($0) == id }),
+        hit.draftID == context || store.allowsLocalSearchHistory(for: hit.draftID)
+      else { return }
+    }
+    var history = WorkspacePaletteSearchHistory(
+      data: searchHistoryData, siteID: publishing.activeProfileID)
+    history.record(normalizedQuery, scope: effectiveScope, articleScope: effectiveArticleScope)
+    if let data = history.encoded { searchHistoryData = data }
   }
 
   private func localizedSectionTitle(_ section: WorkspaceSection) -> String {
@@ -1024,14 +1019,8 @@ struct WorkspaceCommandPalette: View {
     dismiss()
   }
 
-  private var recentSettingsItemIDList: [String] {
-    recentSettingsItemIDs.split(separator: ",").map(String.init)
-  }
-
   private func openSettingsItem(_ item: SettingsSearchItem) {
-    var recents = recentSettingsItemIDList.filter { $0 != item.id }
-    recents.insert(item.id, at: 0)
-    recentSettingsItemIDs = recents.prefix(12).joined(separator: ",")
+    recentSettingsItemIDs = WorkspacePaletteRecentIDs.recording(item.id, in: recentSettingsItemIDs)
     SettingsNavigation.present(
       destination: item.destination ?? .tab(item.tab),
       workspaceAction: settingsWorkspaceCommandAction
@@ -1041,25 +1030,17 @@ struct WorkspaceCommandPalette: View {
     dismiss()
   }
 
-  private var recentAIPromptIDList: [String] {
-    recentAIPromptIDs
-      .split(separator: ",")
-      .map(String.init)
-  }
-
   private func stablyRankedAIPrompts(
     _ prompts: [AIPublishingQuickPrompt]
   ) -> [AIPublishingQuickPrompt] {
     WorkspaceCommandPalettePromptRanking.stablyRanked(
       prompts,
-      recentIDList: recentAIPromptIDList
+      recentIDList: WorkspacePaletteRecentIDs.list(recentAIPromptIDs)
     )
   }
 
   private func openAIPrompt(_ prompt: AIPublishingQuickPrompt) {
-    var recents = recentAIPromptIDList.filter { $0 != prompt.rawValue }
-    recents.insert(prompt.rawValue, at: 0)
-    recentAIPromptIDs = recents.prefix(12).joined(separator: ",")
+    recentAIPromptIDs = WorkspacePaletteRecentIDs.recording(prompt.rawValue, in: recentAIPromptIDs)
     onOpenAI(contextDraftID, prompt)
     dismiss()
   }

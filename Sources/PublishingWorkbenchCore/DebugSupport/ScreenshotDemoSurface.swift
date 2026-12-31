@@ -25,7 +25,8 @@
         store.selectSection(.writing)
         store.setPublishActionMessage(String(localized: "截图模式：写作工作区已载入演示文章。"), status: .information)
       case .aiChat:
-        _ = store.openAIChatWorkspace(for: preferredDraft(in: store)?.id)
+        let draft = preferredDraft(in: store)
+        _ = store.openAIChatWorkspace(for: draft?.id)
         store.seedTransientAIChatPreview([
           AIPublishingChatMessage(
             role: .user,
@@ -34,7 +35,9 @@
           ),
           AIPublishingChatMessage(
             role: .assistant,
-            content: "标题清晰，摘要覆盖写作、SEO、线上发布和部署校验。建议保留 Open Graph 图片，并在发布前确认远端冲突预览为空。",
+            content: draft?.slug == "morning-at-the-lake"
+              ? "标题和摘要都写到了清晨的湖景。建议把木船留在分享图里，再核对图注和手机上的裁切效果。发布前请检查远端冲突。"
+              : "标题清晰，摘要覆盖写作、SEO、线上发布和部署校验。建议保留 Open Graph 图片，并在发布前确认远端冲突预览为空。",
             model: "custom-review-model",
             contextMode: .site
           ),

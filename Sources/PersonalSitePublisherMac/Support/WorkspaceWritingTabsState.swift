@@ -66,6 +66,9 @@ final class WorkspaceWritingTabsState: ObservableObject {
   @Published private(set) var activePane: WritingEditorPane = .primary
   @Published var splitFraction: Double = WritingDualEditorLayoutPolicy.defaultFraction
   @Published var isDualScrollSyncEnabled = false
+  // Home is a temporary surface in this window, not a tab close or a change
+  // to the persisted primary/comparison pair.
+  @Published var isShowingWritingHome = false
 
   init(initialDraftID: UUID? = nil) {
     if let initialDraftID {
@@ -99,6 +102,7 @@ final class WorkspaceWritingTabsState: ObservableObject {
   /// otherwise replaces the active unpinned preview tab so casual browsing
   /// never floods the tab strip.
   func selectDraft(_ draftID: UUID?) {
+    if isShowingWritingHome { isShowingWritingHome = false }
     guard let draftID else {
       secondaryDraftID = nil
       primaryDraftID = nil
@@ -144,6 +148,7 @@ final class WorkspaceWritingTabsState: ObservableObject {
 
   /// Opens a persistent tab (not overwritten by preview clicks) and optionally pins it.
   func openTab(_ draftID: UUID, pinned: Bool = false, activate: Bool = true) {
+    if activate && isShowingWritingHome { isShowingWritingHome = false }
     if let index = tabs.firstIndex(where: { $0.draftID == draftID }) {
       tabs[index].isPreview = false
       if pinned {
@@ -172,6 +177,7 @@ final class WorkspaceWritingTabsState: ObservableObject {
   }
 
   func activateTab(_ draftID: UUID) {
+    if isShowingWritingHome { isShowingWritingHome = false }
     guard containsTab(draftID) else {
       selectDraft(draftID)
       return
@@ -212,6 +218,7 @@ final class WorkspaceWritingTabsState: ObservableObject {
   /// Opens `draftID` in the right-hand comparison pane while keeping the current
   /// primary draft anchored on the left.
   func openInSecondaryPane(_ draftID: UUID, pinPrimary: Bool = false) {
+    if isShowingWritingHome { isShowingWritingHome = false }
     guard let primary = primaryDraftID else {
       openTab(draftID, pinned: pinPrimary, activate: true)
       return
@@ -320,8 +327,21 @@ final class WorkspaceWritingTabsState: ObservableObject {
     normalizeInvariants()
   }
 
+  /// Reconciliation only needs membership for the window's own identities.
+  /// The caller can use the document index even for a very large workspace.
+  func validReferencedIDs(including selections: [UUID?], exists: (UUID) -> Bool) -> Set<UUID> {
+    var referenced = Set(tabs.map(\.draftID))
+    for id in selections + [primaryDraftID, secondaryDraftID] {
+      if let id { referenced.insert(id) }
+    }
+    return referenced.filter(exists)
+  }
+
   func reconcile(validDraftIDs: Set<UUID>, fallbackDraftID: UUID?) {
-    tabs.removeAll(where: { !validDraftIDs.contains($0.draftID) })
+    // Mutating a @Published array notifies every pane even when nothing was removed.
+    if tabs.contains(where: { !validDraftIDs.contains($0.draftID) }) {
+      tabs.removeAll(where: { !validDraftIDs.contains($0.draftID) })
+    }
     if let secondary = secondaryDraftID, !validDraftIDs.contains(secondary) {
       secondaryDraftID = nil
       activePane = .primary
@@ -441,7 +461,7 @@ final class WorkspaceWritingTabsState: ObservableObject {
       activePane = .primary
       isDualScrollSyncEnabled = false
     }
-    if secondaryDraftID == nil {
+    if secondaryDraftID == nil, activePane != .primary {
       activePane = .primary
     }
     if let primary = primaryDraftID, !containsTab(primary) {

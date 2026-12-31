@@ -138,6 +138,28 @@ final class RSSSyntheticDNSBoundaryTests: XCTestCase {
     }
   }
 
+  func testPermanentDowngradeIsRejectedBeforeResolvingOrPersistingDestination() async throws {
+    let publicAddress = try address("1.1.1.1")
+    let probe = TransportProbe(responses: [
+      response(status: 301, headers: ["location": "http://downgrade.example/feed"])
+    ])
+    do {
+      _ = try await RSSNetworkHTTPClient.dataWithMetadata(
+        for: request(try url("https://public.example/feed")),
+        maximumByteCount: 1_024, allowsPrivateNetworkAccess: false,
+        resolver: { host in
+          XCTAssertEqual(host, "public.example")
+          return [publicAddress]
+        },
+        transport: { request, addresses, _ in
+          try await probe.send(request: request, addresses: addresses)
+        })
+      XCTFail("A downgrade must not become a permanent feed URL")
+    } catch RSSReaderError.network {}
+    let recorded = await probe.snapshot()
+    XCTAssertEqual(recorded.requests.count, 1)
+  }
+
   func testPublicRedirectUsesValidatedAddressesAndDropsConditionalHeaders() async throws {
     let first = try address("1.1.1.1")
     let second = try address("8.8.8.8")

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import PublishingDomainContracts
 import XCTest
@@ -646,6 +647,56 @@ final class RepositoryAutoSyncTests: XCTestCase {
     XCTAssertEqual(reloaded.lastFetchAt, Date(timeIntervalSince1970: 1_800_000_123))
     XCTAssertEqual(reloaded.fetchSucceeded, true)
     XCTAssertEqual(reloaded.fetchMessage, "已 fetch origin，upstream origin/main 已刷新。")
+  }
+
+  func testBatchImportPublishesOnceAndSameRemoteRevisionsLeaveBuffersAndVersionsAlone() throws {
+    let persistenceURL = try temporaryPersistenceURL()
+    defer { try? FileManager.default.removeItem(at: persistenceURL.deletingLastPathComponent()) }
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
+    store.updateActiveProfile {
+      $0.localRepositoryRootPath = persistenceURL.deletingLastPathComponent().path
+    }
+    store.setDrafts([])
+    let paths = (0..<12).map { "content/posts/2027/item-\($0).md" }
+    let files = paths.map { RepositoryChangedFile(status: "A", path: $0, kind: .added) }
+    func run(_ revision: Int) -> RemoteArticleAutoImportSummary {
+      let snapshots = paths.enumerated().map { index, path in
+        RepositoryFileSnapshot(
+          refName: "origin/main", repositoryPath: path,
+          content:
+            "---\ntitle: Item \(index)\ndate: 2027-01-15T08:00:00Z\n---\n\nBody \(revision).\n",
+          repositorySHA: "sha-\(index)-\(revision)")
+      }
+      return store.autoImportRemoteArticleDrafts(
+        remoteFiles: files + files, snapshots: snapshots, locallyChangedPaths: [],
+        profileID: store.activeProfileID)
+    }
+    let documents = store.publishingStore.documents
+    var publications: [Int] = []
+    var versionChanges = 0
+    let draftsObserver = documents.$drafts.dropFirst().sink { publications.append($0.count) }
+    let versionsObserver = documents.$draftVersions.dropFirst().sink { _ in versionChanges += 1 }
+    defer {
+      draftsObserver.cancel()
+      versionsObserver.cancel()
+    }
+    XCTAssertEqual(run(1).insertedCount, paths.count)
+    XCTAssertEqual(publications, [paths.count])
+    let ids = store.drafts.map(\.id)
+    XCTAssertEqual(run(2).updatedCount, paths.count)
+    XCTAssertEqual(publications, [paths.count, paths.count])
+    XCTAssertEqual(versionChanges, 1)
+    XCTAssertEqual(Set(documents.draftVersions.map(\.draftID)), Set(ids))
+    XCTAssertEqual(store.drafts.map(\.id), ids)
+    let buffers = ids.map { store.draftBodyEditorBuffer(for: $0) }
+    XCTAssertTrue(buffers.allSatisfy { $0.bodyMarkdown == "Body 2." && !$0.isDirty })
+    XCTAssertEqual(run(2).unchangedCount, paths.count)
+    XCTAssertEqual(publications.count, 2)
+    XCTAssertEqual(versionChanges, 1)
+    XCTAssertEqual(ids.map { store.draftBodyEditorBuffer(for: $0) }, buffers)
   }
 
   func testAutomaticRemoteArticleImportNeverDeletesLocalDraft() throws {

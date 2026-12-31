@@ -163,6 +163,7 @@ struct SettingsAITabFactory {
       )
       AIUsageSummarySection(
         conversations: context.store.aiConversations,
+        connections: context.store.aiConnectionProfiles,
         ledgerFileURL: context.store.aiUsageLedgerFileURL
       )
     }
@@ -206,15 +207,17 @@ private struct AIConnectionManagerView: View {
 
 struct AIUsageSummarySection: View {
   let conversations: [AIConversation]
+  var connections: [AIConnectionProfile] = []
   let ledgerFileURL: URL
 
   @State private var additionalRecords: [AIUsageRecord] = []
+  @State private var ledgerPendingRemoval: URL?
   @State private var statusMessage: String?
 
   private var summary: AIUsageDashboardSummary {
     AIUsageLedgerService().summarize(
       conversations: conversations,
-      additionalRecords: additionalRecords
+      additionalRecords: additionalRecords, connections: connections
     )
   }
 
@@ -250,9 +253,25 @@ struct AIUsageSummarySection: View {
 
       if !additionalRecords.isEmpty {
         Button(String(localized: "清除附加账本记录"), role: .destructive) {
-          clearLedger()
+          ledgerPendingRemoval = ledgerFileURL
         }
         .buttonStyle(.bordered)
+        .confirmationDialog(
+          String(localized: "清除附加账本记录"),
+          isPresented: Binding(
+            get: { ledgerPendingRemoval != nil },
+            set: { if !$0 { ledgerPendingRemoval = nil } }
+          ),
+          titleVisibility: .visible, presenting: ledgerPendingRemoval
+        ) { pendingURL in
+          Button(String(localized: "清除附加账本记录"), role: .destructive) {
+            guard pendingURL == ledgerFileURL else { return }
+            clearLedger()
+          }
+          Button(String(localized: "取消"), role: .cancel) {}
+        } message: { _ in
+          Text(String(localized: "清除后无法恢复。已保存的对话及其用量记录会保留。"))
+        }
       }
 
       Text(

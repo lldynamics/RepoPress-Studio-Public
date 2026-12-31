@@ -130,6 +130,7 @@ extension AIChatContextInspectorView {
 
         HStack(spacing: 8) {
           contextReferenceMenu
+          writingPresetButton
 
           let isGeneralMode = ai.chatContextMode == .general
           AIChatImageAttachmentPicker(

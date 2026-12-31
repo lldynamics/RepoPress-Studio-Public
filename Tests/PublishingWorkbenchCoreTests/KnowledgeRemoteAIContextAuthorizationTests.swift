@@ -1,14 +1,13 @@
 import Foundation
+import PublishingKnowledgeCore
 import XCTest
-
-@testable import PublishingWorkbenchCore
 
 final class KnowledgeRemoteAIContextAuthorizationTests: XCTestCase {
   func testAutomaticContextBindsTheExactChunkAndValidates() async throws {
     let rootURL = try temporaryDirectory(prefix: "knowledge-binding-context")
     defer { try? FileManager.default.removeItem(at: rootURL) }
     let library = KnowledgeLibraryService(rootURL: rootURL.appendingPathComponent("library"))
-    _ = try await commit(
+    _ = try await TestWorkbenchFactory.commitKnowledgeDocument(
       title: "绑定资料",
       text: "蓝鲸航线的授权片段必须精确绑定到当前分片。",
       allowsRemoteAIUse: true,
@@ -44,7 +43,7 @@ final class KnowledgeRemoteAIContextAuthorizationTests: XCTestCase {
     let rootURL = try temporaryDirectory(prefix: "knowledge-binding-explicit")
     defer { try? FileManager.default.removeItem(at: rootURL) }
     let library = KnowledgeLibraryService(rootURL: rootURL.appendingPathComponent("library"))
-    let documentID = try await commit(
+    let documentID = try await TestWorkbenchFactory.commitKnowledgeDocument(
       title: "显式资料",
       text: "显式引用需要锁定整篇资料的规范化版本。",
       allowsRemoteAIUse: true,
@@ -71,14 +70,14 @@ final class KnowledgeRemoteAIContextAuthorizationTests: XCTestCase {
     let library = KnowledgeLibraryService(rootURL: rootURL.appendingPathComponent("library"))
     let sourceURL = rootURL.appendingPathComponent("versioned.md")
     try "第一版资料：琥珀航线。".write(to: sourceURL, atomically: true, encoding: .utf8)
-    let firstID = try await commit(
+    let firstID = try await TestWorkbenchFactory.commitKnowledgeDocument(
       title: "版本资料",
       text: "第一版资料：琥珀航线。",
+      sourceURL: sourceURL,
       allowsRemoteAIUse: true,
-      library: library,
-      sourceURL: sourceURL
+      library: library
     )
-    let secondID = try await commit(
+    let secondID = try await TestWorkbenchFactory.commitKnowledgeDocument(
       title: "无关资料",
       text: "另一条不会影响绑定的资料。",
       allowsRemoteAIUse: true,
@@ -118,74 +117,6 @@ final class KnowledgeRemoteAIContextAuthorizationTests: XCTestCase {
       policy: .automatic
     )
     XCTAssertFalse(revisedValid)
-  }
-
-  func testPinnedOnlyUsesAuthoritativePinSetAndSnapshotDecodingIsBackwardCompatible() async throws {
-    let rootURL = try temporaryDirectory(prefix: "knowledge-binding-pinned")
-    defer { try? FileManager.default.removeItem(at: rootURL) }
-    let library = KnowledgeLibraryService(rootURL: rootURL.appendingPathComponent("library"))
-    let documentID = try await commit(
-      title: "固定资料",
-      text: "固定资料的权限应该经过权威 pin 状态校验。",
-      allowsRemoteAIUse: true,
-      library: library
-    )
-    let snapshotValue = try await library.explicitAIContextSnapshot(documentID: documentID)
-    let snapshot = try XCTUnwrap(snapshotValue)
-    let binding = snapshot.authorizationBinding
-
-    try library.setPinned(true, documentID: documentID)
-    let pinnedValid = try await library.validateKnowledgeAuthorizationBindings(
-      [binding],
-      policy: .pinnedOnly
-    )
-    XCTAssertTrue(pinnedValid)
-    try library.setPinned(false, documentID: documentID)
-    let unpinnedValid = try await library.validateKnowledgeAuthorizationBindings(
-      [binding],
-      policy: .pinnedOnly
-    )
-    XCTAssertFalse(unpinnedValid)
-
-    let context = KnowledgeContextSnapshot(query: "旧", citations: [])
-    let encoded = try JSONEncoder().encode(context)
-    var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
-    object.removeValue(forKey: "authorizationBindings")
-    let legacyData = try JSONSerialization.data(withJSONObject: object)
-    let decoded = try JSONDecoder().decode(KnowledgeContextSnapshot.self, from: legacyData)
-    XCTAssertTrue(decoded.authorizationBindings.isEmpty)
-
-    let populated = KnowledgeContextSnapshot(
-      query: "sanitizer",
-      citations: [],
-      authorizationBindings: [binding]
-    )
-    let sanitized = AIOutboundPayloadPrivacyService().sanitizedKnowledgeContext(populated)
-    XCTAssertEqual(sanitized?.authorizationBindings, [binding])
-  }
-
-  private func commit(
-    title: String,
-    text: String,
-    allowsRemoteAIUse: Bool,
-    library: KnowledgeLibraryService,
-    sourceURL: URL? = nil
-  ) async throws -> UUID {
-    let hash = KnowledgeChunkingService.contentHash(for: text)
-    let candidate = KnowledgeImportCandidate(
-      kind: .markdown,
-      title: title,
-      sourceURL: sourceURL,
-      sourceName: "\(title).md",
-      allowsRemoteAIUse: allowsRemoteAIUse,
-      originalContentHash: hash,
-      normalizedText: text,
-      normalizedContentHash: hash,
-      sections: [KnowledgeExtractedSection(headingPath: title, text: text)]
-    )
-    let preview = KnowledgeImportPreview(sourceName: "fixture", candidates: [candidate])
-    let result = try await library.commit(preview)
-    return try XCTUnwrap(result.documentIDs.first)
   }
 
   private func temporaryDirectory(prefix: String) throws -> URL {

@@ -6,7 +6,7 @@ extension AIChatContextInspectorView {
     guard let windowID = workspaceWindowSession?.windowID else { return [] }
     if ai.chatContextMode == .general {
       return ai.availableGeneralChatContextReferences(
-        windowID: windowID
+        windowID: windowID, connection: selectedGeneralConnectionProfile
       )
     }
     guard let draft = inspectorDraft else { return [] }

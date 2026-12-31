@@ -18,10 +18,13 @@ struct AIGeneralChatRetryAttempt: Equatable {
 }
 
 /// Stream updates for a regeneration are visible in chat without changing the saved transcript.
-struct AIGeneralChatRetryPreview: Equatable {
-  let operationID: UUID
+@MainActor
+struct AIGeneralChatRetryPreview {
   let attempt: AIGeneralChatRetryAttempt
-  let message: AIPublishingChatMessage
+  let reply: AIChatStreamingReply
+
+  var operationID: UUID { reply.operationID }
+  var message: AIPublishingChatMessage { reply.message }
 
   func applying(to conversation: AIConversation) -> AIConversation {
     guard !conversation.isArchived, conversation.id == attempt.previousState.conversationID,
@@ -113,6 +116,7 @@ extension WorkbenchAIStore {
       store.setAIChatMessage("当前通用对话绑定的 AI 连接档案已不存在，请先重新绑定。")
       return nil
     }
+    guard allowsChatHistory(conversation, config: connection.config) else { return nil }
     do {
       _ = try aiChatAvailableAPIKey(for: connection)
     } catch {

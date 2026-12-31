@@ -32,6 +32,9 @@ public final class WorkspaceBackupScheduler: ObservableObject {
 
   @Published public private(set) var latestBackup: BackupRecord?
   private let latestBackupKey: String
+  @Published public private(set) var lastBackupFailureDetail: String?
+  private let scopedSettingsKey: String
+  private let snapshotPrefix: String
 
   public func recordCompletedBackup(_ preview: WorkspaceBackupPreview, isAutomatic: Bool) {
     let record = BackupRecord(
@@ -68,9 +71,12 @@ public final class WorkspaceBackupScheduler: ObservableObject {
     self.defaults = defaults
     self.fileManagerDependency = SendableFileManager(fileManager)
     self.defaultDestinationFolderURL = defaultDestinationFolderURL?.standardizedFileURL
-    self.settings = Self.loadSettings(from: defaults)
-    let root = store.persistenceStore.persistence.fileURL.standardizedFileURL.path
-    latestBackupKey = Self.settingsKey + ".latest." + root
+    scopedSettingsKey = Self.settingsKey(for: store)
+    latestBackupKey = Self.latestKey(for: store)
+    snapshotPrefix = Self.automaticBackupFilePrefix(for: store)
+    self.settings = Self.loadScopedSettings(
+      from: defaults, key: scopedSettingsKey, latestKey: latestBackupKey,
+      defaultFolder: self.defaultDestinationFolderURL, hasDataID: store.workspaceDataID != nil)
     if let data = defaults.data(forKey: latestBackupKey),
       let record = try? JSONDecoder().decode(BackupRecord.self, from: data)
     {
@@ -299,9 +305,10 @@ public final class WorkspaceBackupScheduler: ObservableObject {
     }
     let appVersion = currentApplicationVersion
     let inventoryFileManager = fileManagerDependency
+    let prefix = snapshotPrefix
     let task = Task.detached(priority: .utility) {
       WorkspaceBackupInventoryWorker.refresh(
-        folderURL: folderURL,
+        folderURL: folderURL, prefix: prefix,
         applicationVersion: appVersion,
         fileManager: inventoryFileManager.value
       )
@@ -432,11 +439,12 @@ public final class WorkspaceBackupScheduler: ObservableObject {
           )
         }.value
       }
+      let prefix = snapshotPrefix
       let finalBackupURL = await Task.detached(priority: .utility) {
         WorkspaceBackupScheduler.nextAvailableBackupURL(
           in: folderURL, fileManager: dependency.value
         ) {
-          WorkspaceBackupScheduler.makeAutomaticBackupFilename()
+          WorkspaceBackupScheduler.makeAutomaticBackupFilename(prefix: prefix)
         }
       }.value
       let backupURL =
@@ -499,6 +507,7 @@ public final class WorkspaceBackupScheduler: ObservableObject {
         recentBackups.removeAll { removedPaths.contains($0.backupURL.standardizedFileURL.path) }
         settings.lastBackupAt = Date()
         settings.lastError = nil
+        lastBackupFailureDetail = nil
         _ = persistSettings()
         setStatus(CoreL10n.text("所选数据没有变化，已跳过本次自动备份"), level: .info)
         return
@@ -553,6 +562,7 @@ public final class WorkspaceBackupScheduler: ObservableObject {
       settings.lastBackupPath = committedPreview.backupURL.path
       settings.lastContentFingerprint = fingerprint
       settings.lastError = nil
+      lastBackupFailureDetail = nil
       settings.deferAutomaticBackupPruningUntilNextBackup = false
       guard persistSettings() else { return }
       setStatus(
@@ -574,7 +584,11 @@ public final class WorkspaceBackupScheduler: ObservableObject {
           do { try dependency.value.removeItem(at: candidateURL) } catch {}
         }.value
       }
-      settings.lastError = backupErrorDescription(error)
+      // The live message may list private article titles and source paths.
+      // Persist only its single-line summary across launches.
+      lastBackupFailureDetail = backupErrorDescription(error)
+      settings.lastError = lastBackupFailureDetail?.split(whereSeparator: \.isNewline)
+        .first.map(String.init)
       guard persistSettings() else { return }
       setStatus(
         isAutomatic
@@ -590,7 +604,9 @@ public final class WorkspaceBackupScheduler: ObservableObject {
       let path = settings.lastBackupPath
     else { return nil }
     let existingURL = URL(fileURLWithPath: path).standardizedFileURL
-    guard existingURL.deletingLastPathComponent().path == folderURL.standardizedFileURL.path else {
+    guard existingURL.lastPathComponent.hasPrefix(snapshotPrefix),
+      existingURL.deletingLastPathComponent().path == folderURL.standardizedFileURL.path
+    else {
       return nil
     }
     let version = currentApplicationVersion
@@ -624,6 +640,7 @@ public final class WorkspaceBackupScheduler: ObservableObject {
     let requiresVolumeValidation = settings.destinationPath != nil && !isICloudDestination
     let expectedVolumeUUID = settings.destinationVolumeUUID
     let dependency = fileManagerDependency
+    let prefix = snapshotPrefix
     return try await Task.detached(priority: .utility) {
       if requiresVolumeValidation {
         try WorkspaceBackupInventoryWorker.validateSelectedBackupVolume(
@@ -631,7 +648,8 @@ public final class WorkspaceBackupScheduler: ObservableObject {
         )
       }
       return WorkspaceBackupRetentionWorker.pruneAutomaticBackups(
-        in: folderURL, keeping: backupURL, now: Date(), fileManager: dependency.value
+        in: folderURL, prefix: prefix, keeping: backupURL, now: Date(),
+        fileManager: dependency.value
       )
     }.value
   }
@@ -725,7 +743,7 @@ public final class WorkspaceBackupScheduler: ObservableObject {
     }
 
     let activity = NSBackgroundActivityScheduler(
-      identifier: "com.jinfang.PersonalSitePublisherMac.workspace-backup"
+      identifier: "com.jinfang.PersonalSitePublisherMac." + scopedSettingsKey
     )
     activity.interval = interval
     activity.tolerance = min(interval * 0.2, 6 * 60 * 60)
@@ -844,30 +862,6 @@ public final class WorkspaceBackupScheduler: ObservableObject {
       uploadErrorDescriptions: uploadErrors
     )
   }
-
-  nonisolated static func makeAutomaticBackupFilename() -> String {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.dateFormat = "yyyyMMdd-HHmmss"
-    let suffix = UUID().uuidString.lowercased()
-    let timestamp = formatter.string(from: Date())
-    return
-      "\(WorkspaceBackupService.automaticBackupFilePrefix)\(timestamp)-\(suffix).psworkspacebackup"
-  }
-
-  nonisolated static func nextAvailableBackupURL(
-    in folderURL: URL,
-    fileManager: FileManager,
-    makeFilename: () -> String
-  ) -> URL {
-    // A final package path may be used as the manual backup's creation target.
-    // Never arm cleanup for a path that existed before this operation.
-    while true {
-      let candidate = folderURL.appendingPathComponent(makeFilename(), isDirectory: true)
-      guard fileManager.fileExists(atPath: candidate.path) else { return candidate }
-    }
-  }
-
 }
 
 extension WorkspaceBackupScheduler {
@@ -899,7 +893,7 @@ extension WorkspaceBackupScheduler {
   private func persistSettings() -> Bool {
     do {
       let data = try JSONEncoder().encode(settings)
-      defaults.set(data, forKey: Self.settingsKey)
+      defaults.set(data, forKey: scopedSettingsKey)
       return true
     } catch {
       setStatus(
@@ -916,14 +910,5 @@ extension WorkspaceBackupScheduler {
   ) {
     statusMessage = message
     statusLevel = level
-  }
-
-  private static func loadSettings(from defaults: UserDefaults) -> WorkspaceBackupScheduleSettings {
-    guard let data = defaults.data(forKey: settingsKey),
-      let settings = try? JSONDecoder().decode(WorkspaceBackupScheduleSettings.self, from: data)
-    else {
-      return WorkspaceBackupScheduleSettings()
-    }
-    return settings
   }
 }

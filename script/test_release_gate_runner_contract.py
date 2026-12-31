@@ -11,6 +11,7 @@ import os
 import plistlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -25,6 +26,73 @@ def load_runner(path: Path) -> object:
     module = importlib.util.module_from_spec(specification)
     specification.loader.exec_module(module)
     return module
+
+
+def check_linux_child_reaping(fixture: Path) -> None:
+    script = fixture / "script"
+    manifest_path = script / "release_checks.json"
+    manifest = json.loads(manifest_path.read_text())
+    check = next(item for item in manifest["checks"] if item["id"] == "standard")
+    helper = script / "orphan.py"
+    helper.write_text(
+        """import os, signal, sys, time
+from pathlib import Path
+
+# A double fork leaves a short-lived process while the check is still running.
+mode = sys.argv[1]
+early = Path(mode + ".early")
+bridge = os.fork()
+if not bridge:
+    os.setsid()
+    if not os.fork():
+        early.write_text(str(os.getpid()))
+    os._exit(19)
+os.waitpid(bridge, 0)
+deadline = time.monotonic() + 2
+while not early.exists() or not early.read_text() or Path("/proc", early.read_text()).exists():
+    assert time.monotonic() < deadline, "orphan not collected during check"
+    time.sleep(0.02)
+
+# This child starts a new session and outlives the check, retaining stdout.
+parent = os.getpid()
+if not os.fork():
+    os.setsid()
+    if mode in ("timeout", "leak"):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        time.sleep(12)
+    while os.getppid() == parent:
+        time.sleep(0.01)
+    time.sleep(0.08)
+    os._exit(23)
+if mode == "timeout":
+    time.sleep(12)
+sys.exit(7 if mode == "failure" else 0)
+""",
+        encoding="utf-8",
+    )
+    for mode, status, code, forced in (
+        ("normal", "passed", 0, False),
+        ("failure", "failed", 7, False),
+        ("timeout", "timed_out", 124, True),
+        ("leak", "failed", 1, True),
+    ):
+        check["command"] = [sys.executable, "script/orphan.py", mode]
+        check["timeoutSeconds"] = 3 if mode == "timeout" else 5
+        manifest_path.write_text(json.dumps(manifest))
+        result = fixture / ".build" / f"reaper-{mode}.json"
+        completed = subprocess.run(
+            [sys.executable, str(script / "release_gate_runner.py"), "--check", "standard",
+             "--result-json", str(result)],
+            cwd=fixture, text=True, capture_output=True, timeout=10,
+        )
+        assert completed.returncode == int(code != 0), (completed.stdout, completed.stderr)
+        assert f"reaped 2 adopted children, forced={forced}" in completed.stdout, completed.stdout
+        payload = json.loads(result.read_text())
+        assert payload["runState"] == "complete", payload
+        [actual] = payload["checks"]
+        assert (actual["status"], actual["returnCode"]) == (status, code), actual
+        if mode == "leak":
+            assert "running descendants" in actual["executionError"], actual
 
 
 def main() -> int:
@@ -75,6 +143,9 @@ def main() -> int:
             "#!/bin/sh\n"
             f"printf 'token={synthetic_github_token} %s /Users/fixture/private /private/tmp/fixture\\n' "
             "\"$RELEASE_RUNNER_SECRET\"\n"
+            "printf '%s\\n' '-----BEGIN RSA " "PRIVATE KEY-----' 'fixture-private-material' "
+            "'-----END RSA PRIVATE KEY-----'\n"
+            f"printf '%s\\n' 'ASIA{'1' * 16}' 'gho_{'2' * 28}'\n"
             "printf 'warning artifact.json\\n'\n"
             "yes x | head -c 70000\n"
             "exit 7\n",
@@ -261,6 +332,9 @@ def main() -> int:
         for forbidden in (
             "fixture-environment-secret",
             synthetic_github_token,
+            "fixture-private-material",
+            "ASIA" + "1" * 16,
+            "gho_" + "2" * 28,
             "/Users/fixture",
             "/private/tmp/fixture",
         ):
@@ -333,7 +407,13 @@ def main() -> int:
         assert artifact["identity"]["versionMatchesConfiguration"] is True, artifact
         assert artifact["identity"]["buildMatchesConfiguration"] is True, artifact
         assert artifact["observedAt"], artifact
-        assert artifact["codeSignature"]["status"] in {"inspected", "inspection_failed"}, artifact
+        if sys.platform == "linux" and not Path("/usr/bin/codesign").is_file():
+            assert artifact["codeSignature"] == {
+                "status": "tool_unavailable", "codeDirectory": None, "cdHash": None,
+                "teamIdentifier": None, "authorities": [], "verified": None,
+            }, artifact
+        else:
+            assert artifact["codeSignature"]["status"] in {"inspected", "inspection_failed"}, artifact
         paths = {entry["path"] for entry in artifact["content"]["entries"]}
         assert "Contents/MacOS/PersonalSitePublisherMac" in paths, artifact
         assert "Contents/Info.plist" in paths, artifact
@@ -544,6 +624,9 @@ def main() -> int:
         unhashable_payload = json.loads(unhashable_result_path.read_text(encoding="utf-8"))
         assert unhashable_payload["artifacts"]["packagedApp"]["status"] == "unhashable", unhashable_payload
         assert any("not hashable" in blocker for blocker in unhashable_payload["blockers"]), unhashable_payload
+
+        if sys.platform == "linux":
+            check_linux_child_reaping(fixture)
 
     print("release gate runner contract test: passed")
     return 0

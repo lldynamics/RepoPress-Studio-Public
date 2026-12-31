@@ -76,6 +76,7 @@ struct InspectorSection<Content: View>: View {
 }
 
 struct InspectorDisclosureSection<Content: View>: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   let title: String
   let detail: String?
   @Binding var isExpanded: Bool
@@ -94,7 +95,16 @@ struct InspectorDisclosureSection<Content: View>: View {
   }
 
   var body: some View {
-    DisclosureGroup(isExpanded: $isExpanded) {
+    // Scope the transaction to a user's toggle. Programmatic navigation and
+    // article switches must not animate an old inspector into a new document.
+    let expansion = Binding(
+      get: { isExpanded },
+      set: { value in
+        withTransaction(WorkbenchMotion.disclosureTransaction(reduceMotion: reduceMotion)) {
+          isExpanded = value
+        }
+      })
+    DisclosureGroup(isExpanded: expansion) {
       VStack(alignment: .leading, spacing: 9) {
         content
       }
